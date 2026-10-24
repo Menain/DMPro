@@ -96,6 +96,16 @@ public interface DmApprovalMapper extends BaseMapper<DmApprovalDO> {
      */
     int clearOutboundForNewRound(@Param("ticketId") Long ticketId);
 
+    /**
+     * D-02 (ADR-012 Decision 3): carry the PREVIOUS approval round onto a fresh resubmit
+     * approval row (single-column UPDATE, gmt_modified neutralized — never a whole-row
+     * write-back, the ApprovalMO/ticket_info read-modify-write trap). The subsequent
+     * {@link #clearOutboundForNewRound} (+1) then lands on previousRound+1, so the round
+     * strictly increases ACROSS resubmit generations (1,2,3,…) instead of collapsing to a
+     * constant 2 — stale-generation late commands reliably hit the ROUND_MISMATCH guard.
+     */
+    int carryOverApprovalRound(@Param("approvalId") Long approvalId, @Param("previousRound") int previousRound);
+
     /** Compensation sweep candidates: FAILED ∧ retry_count < maxRetry ∧ next_retry_at due. */
     List<Long> listOutboundRetryDue(@Param("maxRetry") int maxRetry, @Param("limit") int limit);
 

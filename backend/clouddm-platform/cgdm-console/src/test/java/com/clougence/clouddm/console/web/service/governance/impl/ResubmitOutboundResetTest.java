@@ -194,6 +194,15 @@ public class ResubmitOutboundResetTest {
     }
 
     private void stubResubmittableRelease(long releaseId) {
+        stubResubmittableRelease(releaseId, 699L, 700L);
+    }
+
+    /**
+     * D-02 parameterization: {@code previousApprovalId} = the OLD-generation approval row the
+     * release still points at (the carry-over source), {@code newTicketId} = the fresh row
+     * createSqlTicket produces (the carry-over + reset target).
+     */
+    private void stubResubmittableRelease(long releaseId, long previousApprovalId, long newTicketId) {
         DmProdReleaseDO release = new DmProdReleaseDO();
         release.setId(releaseId);
         release.setReleaseNo("REL-" + releaseId);
@@ -201,7 +210,7 @@ public class ResubmitOutboundResetTest {
         release.setStatus(ProdReleaseStatus.RETURNED.name());
         release.setPrimaryUid(PUID);
         release.setCreatorUid(UID);
-        release.setApprovalId(699L); // the OLD round approval row
+        release.setApprovalId(previousApprovalId); // the OLD round approval row
         Map<String, Object> gateResult = new LinkedHashMap<>();
         gateResult.put("sourceTicketCount", 1);
         List<Map<String, Object>> stmts = new java.util.ArrayList<>();
@@ -252,15 +261,23 @@ public class ResubmitOutboundResetTest {
 
         // the NEW round approval row (round 2)
         DmTicketResultVO ticketResult = new DmTicketResultVO();
-        ticketResult.setTicketId(700L);
+        ticketResult.setTicketId(newTicketId);
         when(approvalControlService.createSqlTicket(any(), any(), any(), eq(ApprovalBiz.DM_PROD_RELEASE)))
             .thenReturn(ticketResult);
         DmApprovalDO newApproval = new DmApprovalDO();
-        newApproval.setId(700L);
+        newApproval.setId(newTicketId);
         newApproval.setTicketInfo(JsonUtils.toJson(new ApprovalMO()));
-        when(approvalMapper.queryById(700L)).thenReturn(newApproval);
+        when(approvalMapper.queryById(newTicketId)).thenReturn(newApproval);
         when(releaseStateMachine.transit(eq(releaseId),
             eq(Set.of(ProdReleaseStatus.RETURNED)), eq(ProdReleaseStatus.APPROVING))).thenReturn(true);
+    }
+
+    /** D-02: stubs the OLD-generation approval row whose round the fresh row must carry over. */
+    private void stubPreviousApprovalRound(long previousApprovalId, Integer round) {
+        DmApprovalDO previous = new DmApprovalDO();
+        previous.setId(previousApprovalId);
+        previous.setApprovalRound(round);
+        when(approvalMapper.queryById(previousApprovalId)).thenReturn(previous);
     }
 
     @Test
@@ -300,6 +317,99 @@ public class ResubmitOutboundResetTest {
                         && stmt.contains("outbound_next_retry_at = NULL"));
             assertTrue("gmt_modified neutralization discipline",
                     stmt.contains("gmt_modified = gmt_modified"));
+        }
+    }
+
+    // ==================== D-02: the round strictly increases ACROSS approval rows ====================
+
+    /**
+     * D-02 (task 10-25-exec-safety-identity-guards M4.3): the fresh resubmit row is born at the
+     * migration default round=1, so the reset's +1 alone collapsed every generation to 2
+     * (1,2,2,2…). The carry-over must write the PREVIOUS row's round onto the fresh row BEFORE
+     * the untouched +1 reset lands — generation 2 = 1+1 = 2 — and the outbound re-trigger then
+     * reads the incremented value off the row (buildCreateRequest, protocol unchanged).
+     */
+    @Test
+    public void releaseResubmit_firstGeneration_carriesPreviousRound_beforeResetIncrement() {
+        setUpReleaseFixture();
+        stubResubmittableRelease(510L, 699L, 700L);
+        stubPreviousApprovalRound(699L, 1); // the generation-1 row: born at 1
+
+        releaseService.resubmitRelease(PUID, UID, true, resubmitFO(510L));
+
+        InOrder order = inOrder(approvalMapper, bridge);
+        order.verify(approvalMapper).carryOverApprovalRound(700L, 1);
+        order.verify(bridge).resetForNewApprovalRound(700L);   // the untouched +1 → round 2
+        order.verify(bridge).triggerCreateFlow(PUID, 700L);    // context.round reads the row
+    }
+
+    /**
+     * The second resubmit generation: the old row (700) carries round 2 → carryOver(701, 2) →
+     * reset +1 → generation 3 = 3. Together with the first-generation test this pins the
+     * 1,2,3 sequence across THREE approval rows (pre-fix: 1,2,2 — the stale round-2 late
+     * command compared equal inside the identity-empty window; ExternalCommandTest pins the
+     * ROUND_MISMATCH rejection side).
+     */
+    @Test
+    public void releaseResubmit_secondGeneration_roundSequenceStrictlyIncreases_1_2_3() {
+        setUpReleaseFixture();
+        stubResubmittableRelease(511L, 700L, 701L);
+        stubPreviousApprovalRound(700L, 2); // generation 2 as left by the first resubmit
+
+        releaseService.resubmitRelease(PUID, UID, true, resubmitFO(511L));
+
+        InOrder order = inOrder(approvalMapper, bridge);
+        order.verify(approvalMapper).carryOverApprovalRound(701L, 2);
+        order.verify(bridge).resetForNewApprovalRound(701L);   // → round 3
+    }
+
+    @Test
+    public void releaseResubmit_previousRowMissing_fallsBackToRound1() {
+        setUpReleaseFixture();
+        stubResubmittableRelease(512L, 699L, 700L);
+        when(approvalMapper.queryById(699L)).thenReturn(null); // the old row vanished / legacy
+
+        releaseService.resubmitRelease(PUID, UID, true, resubmitFO(512L));
+
+        verify(approvalMapper).carryOverApprovalRound(700L, 1);
+        verify(bridge).resetForNewApprovalRound(700L);
+    }
+
+    @Test
+    public void releaseResubmit_previousRoundNullUnmigratedRow_treatedAsRound1() {
+        setUpReleaseFixture();
+        stubResubmittableRelease(513L, 699L, 700L);
+        stubPreviousApprovalRound(699L, null); // an unmigrated pre-V202610110002 row reads null
+
+        releaseService.resubmitRelease(PUID, UID, true, resubmitFO(513L));
+
+        verify(approvalMapper).carryOverApprovalRound(700L, 1);
+    }
+
+    /**
+     * D-02 SQL pin: carryOverApprovalRound is a SINGLE-COLUMN round write with the gmt_modified
+     * neutralization discipline — no identity/outbound/ticket_info column may ride along (the
+     * ApprovalMO read-modify-write trap, database-guidelines #5). Read off the mapper XML on the
+     * classpath (mock-level tests cannot observe SQL content).
+     */
+    @Test
+    public void carryOverApprovalRound_sqlSingleColumnRoundWrite_gmtNeutralized() throws Exception {
+        try (java.io.InputStream in = getClass().getClassLoader()
+                .getResourceAsStream("mybatis/mapper/DmApprovalMapper.xml")) {
+            assertNotNull("DmApprovalMapper.xml must be on the test classpath", in);
+            String xml = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            int start = xml.indexOf("<update id=\"carryOverApprovalRound\">");
+            assertTrue("carryOverApprovalRound statement missing", start >= 0);
+            String stmt = xml.substring(start, xml.indexOf("</update>", start)).replaceAll("\\s+", " ");
+            assertTrue("the previous round lands on the fresh row",
+                    stmt.contains("approval_round = #{previousRound}"));
+            assertTrue("gmt_modified neutralization discipline",
+                    stmt.contains("gmt_modified = gmt_modified"));
+            assertTrue("keyed on the new approval row", stmt.contains("id = #{approvalId}"));
+            assertFalse("never a whole-row write-back (the ticket_info trap)",
+                    stmt.contains("ticket_info"));
+            assertFalse("identity/outbound columns belong to clearOutboundForNewRound alone",
+                    stmt.contains("appro_identity") || stmt.contains("outbound_"));
         }
     }
 

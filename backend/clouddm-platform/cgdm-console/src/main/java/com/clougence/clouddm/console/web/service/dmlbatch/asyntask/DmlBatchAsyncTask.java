@@ -335,6 +335,7 @@ public class DmlBatchAsyncTask extends AsyncTask {
             throw new TickFailure(false, "datasource " + cfg.getDsId() + " not found");
         }
         boolean postgres = dsDO.getDataSourceType() == DataSourceType.PostgreSQL;
+        boolean mysql = dsDO.getDataSourceType() == DataSourceType.MySQL;
         DataSourceConfig dsConfig = dmDsConfigService.fetchDsConfigFromExists(dsDO.getId());
 
         // rewrite SPI resolution (the SqlRowEstimator acquisition precedent; per-call context —
@@ -388,7 +389,19 @@ public class DmlBatchAsyncTask extends AsyncTask {
                                                     // console wrapper — the batch size is the
                                                     // real lever for longer statements)
             .autoCommit(true)                       // every batch commits independently — the core lock-free win
-            .catalog(cfg.getDbName())               // PG connects ON the target database; MySQL ignores it
+            .catalog(cfg.getDbName())               // PG connects ON the target database
+            // D-08 target-db binding: MySQL ignores the catalog carrier (DEFAULT_DATABASE is not a
+            // MyConfig key and MyHooks only issues USE for rdbSchema) — the REAL MySQL session
+            // carrier of the frozen ticket target db is ctx.rdbSchema. The tick's levelsParam
+            // (parseLevels maps dbName into the Schema key for the MySQL levelsDef [Env,Instance,
+            // Schema]) switches createDiagnosticSession to DmDsUtils.createSessionCtx, so the lag
+            // probe, the boundary SELECT and the range DML all resolve unprefixed table names in
+            // the ticket target db, never the datasource default. USE failure (missing db / no
+            // privilege) propagates as a session-creation failure → the loud SAFE_FAILED class
+            // below — NEVER a silent fallback to the datasource default db. PG deliberately keeps
+            // the levelsParam-free shape (zero change): it connects ON the target database via
+            // catalog and its rdbSchema carries the configured search_path.
+            .levelsParam(mysql ? dsLevels.levelsParam() : null)
             .build();
 
         final boolean[] intentInFlight = { false }; // batch DML may have executed → UNKNOWN class

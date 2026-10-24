@@ -1013,7 +1013,13 @@ public class RdpUserServiceImpl implements RdpUserService, DmUserService {
         if (StringUtils.isBlank(ak)) {
             return null;
         } else {
-            return authDal.userMapper().queryByAccessKey(ak);
+            // D-05: the AK/SK authentication-chain single point (Open API + MCP session managers
+            // and the worker-heartbeat identity check all consume this method) — a disabled
+            // account (or a sub-account whose primary is disabled) resolves to null, so every
+            // consumer rejects through its pre-existing USER_NOT_EXIST path (the disable state is
+            // never disclosed; web login parity with LoginServiceImpl.checkAccountStatus).
+            // queryByAccessKey (all rows incl. disabled) stays for AK-uniqueness generation.
+            return authDal.userMapper().queryActiveByAccessKey(ak);
         }
     }
 

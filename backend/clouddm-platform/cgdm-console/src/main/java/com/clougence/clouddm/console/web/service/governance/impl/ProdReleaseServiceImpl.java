@@ -994,8 +994,29 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             }
         }
 
-        // Backfill release.approval_id with the new approval ticket
+        // Backfill release.approval_id with the new approval ticket (the in-memory release DO
+        // still carries the OLD-generation approval id — the row lock from Step 1 covers it)
+        Long previousApprovalId = release.getApprovalId();
         prodReleaseDal.releaseMapper().updateApprovalId(releaseId, ticketResult.getTicketId());
+
+        // D-02 (ADR-012 Decision 3): the approval round must STRICTLY INCREASE across resubmit
+        // generations. Each resubmit creates a FRESH dm_approval row (migration default
+        // approval_round=1), so resetForNewApprovalRound's +1 alone collapsed the sequence to
+        // 1,2,2,2,… — a stale round-2 late command compared equal inside the identity-backfill
+        // empty window and could decide the current round. Carry the previous row's round onto
+        // the fresh row HERE (after the ticketInfo whole-row write-back above, before the reset
+        // below), so the untouched +1 semantics land on previousRound+1 (1,2,3,…). A missing or
+        // legacy old row counts as round 1. Single-column UPDATE — never a whole-row write-back
+        // (the ApprovalMO/ticket_info read-modify-write trap, database-guidelines #5).
+        int previousRound = 1;
+        if (previousApprovalId != null) {
+            DmApprovalDO previousApproval = approvalDal.approvalMapper().queryById(previousApprovalId);
+            if (previousApproval != null && previousApproval.getApprovalRound() != null
+                && previousApproval.getApprovalRound() > 0) {
+                previousRound = previousApproval.getApprovalRound();
+            }
+        }
+        approvalDal.approvalMapper().carryOverApprovalRound(ticketResult.getTicketId(), previousRound);
 
         // Step 9b: DingTalk bridge new approval round (task 10-09, design boundary #15): resubmit
         // rebuilds the approval surface — clear appro_identity + the four outbound columns (the

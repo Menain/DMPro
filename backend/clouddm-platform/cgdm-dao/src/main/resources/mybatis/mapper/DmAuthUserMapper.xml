@@ -361,6 +361,37 @@
             access_key = #{accessKey}
     </select>
 
+    <!-- D-05 (2026-10-25): the AK/SK AUTHENTICATION-chain variant — an account resolves only
+         when its own row is enabled AND (sub-accounts) its owning primary row exists and is
+         enabled; a missing parent row fails CLOSED (auth chain). Callers map a null result into
+         the pre-existing USER_NOT_EXIST rejection (the disable state is never disclosed).
+         queryByAccessKey above stays untouched: AK-uniqueness generation
+         (NamingDaoImpl.genAccessKey) must keep seeing ALL rows including disabled ones. -->
+    <select id="queryActiveByAccessKey" resultMap="rdpUserDO">
+        SELECT
+            <include refid="rdpUser"/>
+        FROM
+            dm_auth_user
+        WHERE
+            access_key = #{accessKey}
+            AND
+            disable    = 0
+            AND
+            (
+                parent_id IS NULL OR parent_id &lt;= 0
+                OR EXISTS (
+                    SELECT
+                        1
+                    FROM
+                        dm_auth_user p
+                    WHERE
+                        p.id      = dm_auth_user.parent_id
+                        AND
+                        p.disable = 0
+                )
+            )
+    </select>
+
     <select id="listByUids" resultMap="rdpUserDO">
         SELECT
             <include refid="rdpUser"/>

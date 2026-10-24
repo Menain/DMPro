@@ -2,7 +2,7 @@
 
 > 长期有效文档;所有证据字段留位,统一联调执行时回填(红线 3)。三分类中本文件全部属**③联调场景**(硬判据:凡 prd「留统一联调/留项目末尾」字样一律归此,不得以①②冲抵——README §4)。
 > 五元组留位统一格式:`日期____|执行人____|结果____|证据指针____|豁免____`(豁免记录引用 dingtalk_bridge.md 附录 A 模板;执行记录表沿用其附录 B 形态)。
-> 结构:§1 D3 联调债 14 项全收编 → §2 C7 真库六场景成文(G1 缺口修复)→ §3 真库场景 5/6(原 C9 范围收编,G4)+场景 1~4 载体指引 → §4 九迁移首启+重跑幂等(裁决 5:升级/安装域承载)→ §5 桥接 M5+5A 索引(不复制)。
+> 结构:§1 D3 联调债 14 项全收编 → §2 C7 真库六场景成文(G1 缺口修复)→ §3 真库场景 5/6(原 C9 范围收编,G4)+场景 1~4 载体指引 → §4 九迁移首启+重跑幂等(裁决 5:升级/安装域承载)→ §5 桥接 M5+5A 索引(不复制)→ §6 C11 执行安全与身份门禁真库场景(IS-DMLBATCH-1/IS-ROUND-3)。
 > 本文件 IS-*/MIG-* 场景编号被 `traceability-matrix.md`(C 级主表「验收方式③」列+§2 硬门槛对照表)反向引用——执行结果同时回填两处(场景块五元组+矩阵行证据列);硬门槛 Go/No-Go 汇总见矩阵 §2。
 > 环境红线(全体场景适用,继承 dingtalk_bridge.md ⛔ 红线):真库操作只在腾讯云/阿里云 MySQL 8.0 与 PG 15 测试实例;生产禁破坏性测试;密码/令牌/AK-SK/桥接 token 不写入任何记录(验证 SQL 只写口径不回显值,curl 凭据环境变量注入);钉钉联调只用测试群/测试审批模板。
 
@@ -320,3 +320,29 @@
 4. 尽量携带 flowId(strict 档灰度前提,IS-D3-13 采集携带率)。
 
 **OA 模板「恢复类型」控件对齐**(与桥接联调同轮,O-C10-4):钉钉/飞书模板配置同名控件「恢复类型」→IS-D3-8② 验证;企微位置式契约本期未接,加控件需同步追加位置值(评估记录回流 O-C10-4)。
+
+---
+
+## 6. C11 执行安全与身份门禁修复真库场景(10-25-exec-safety-identity-guards,只成文不执行)
+
+> 本节为 W5 批 1(D-02/D-04/D-05/D-08)修复中「必须真库/真实联调才能闭环」的用例成文载体(prd 红线 5:本任务不连真库,执行留统一联调)。五元组留位同头部统一格式。
+
+### IS-DMLBATCH-1 D-08 MySQL 分批目标库绑定(A≠B 同名表)
+
+- 场景:数据源默认库 A ≠ 工单目标库 B,A/B 存在同名兼容表(如 `t_order`,均有 INT 主键 `id` 与 `status` 列),工单 SQL 为**无前缀** `UPDATE t_order SET status=1 WHERE status=0`(超阈值触发 DML_BATCH 路由)——修复前批次写入落在 A.t_order(静默写错库),修复后必须全部落 B.t_order。
+- 前置:腾讯云/阿里云 MySQL 8.0 测试实例;数据源配置 defaultSchema=A;工单目标库 B;账号对 A/B 均可写(为暴露错写,不回收 A 权限);分批 DML 六 KV 默认。
+- 步骤:1)记录 A.t_order 与 B.t_order 的 `SELECT status, COUNT(*)` 分组计数(口径查询);2)提交工单→预检路由 DML_BATCH(dmlBatchRoutes 留痕);3)人工确认链执行至分批完成;4)复查两库计数:**B.t_order 全部 status=1,A.t_order 计数零变化**;5)核对 dm_mon_biz_log DML_BATCH_TASK 行 seq/lo/hi/affectRows 与 B 库行数吻合;6)核对会话形状(应用日志/work 侧):分批会话 `USE \`B\`` 生效(rdbSchema 载体)。
+- 预期:批次写入只落 B.t_order;A.t_order 零变化;进度/审计与 B 库对账一致。
+- 变体(loud fail):将工单目标库改为账号无权限或不存在的库 C→分批首 tick 会话创建失败(USE C 报错)→段 SAFE_FAILED(exec_detail 含目标库拒绝信息),**严禁**回退 A 执行任何语句(A.t_order 零变化)。
+- 变体(显式前缀对照):SQL 写 `UPDATE B.t_order …`→行为与无前缀一致(REJECT_SCHEMA_MISMATCH 只拒 prefix≠dbName)。
+- 证据留位:日期____|执行人____|结果____|证据指针____|豁免____
+- 出处:requirements-scoped-static-review.md D-08;prd §1 D-08;implement.md M1.5;lockfree-dml.md §2/§3(会话形状契约)。
+
+### IS-ROUND-3 D-02 发布单三轮重提迟到回调(轮次跨行严格递增)
+
+- 场景:同一发布单连续两次退回+重提(共三轮审批),验证轮次序列 1→2→3 跨审批行严格递增;第三轮审批期间携带 `externalRound=2` 的旧轮迟到命令必须 ROUND_MISMATCH 拒绝+EXTERNAL_COMMAND_REJECTED 审计。
+- 前置:IS-D3-1 桥接途径 2 基本通(或 open API 直接以 AK/SK 模拟命令);测试发布单可走 External 审批流。
+- 步骤:1)首轮提交→出站 context.round=1;2)退回→重提→新审批行 approval_round=**2**(DB 口径查询 dm_approval,不回显身份值);出站 context.round=2;3)再退回→再重提→approval_round=**3**;出站 context.round=3;4)第三轮 WAIT_APPROVAL 期间发送携 externalRound=2(+旧 flowId 或无 flowId 两种形态)的 approve 命令→拒绝 reason=ROUND_MISMATCH,审计行落库(REQUIRES_NEW);工单状态不受影响;5)携 externalRound=3 的正常命令→通过;6)identity 空窗形态:第三轮出站前(flowId 未回填)重放 round=2 命令→仍 ROUND_MISMATCH(修复前该空窗两侧均为 2 而放行——核心漏洞场景)。
+- 预期:轮次跨行严格递增;旧轮命令一律拒绝+审计;宽松档对不携 externalRound 的命令保持容忍(契约冻结面不变)。
+- 证据留位:日期____|执行人____|结果____|证据指针____|豁免____
+- 出处:requirements-scoped-static-review.md D-02;ADR-012 Decision 3/5;prd §3 A3;implement.md M4.4;与手册 §5A(5A.3 旧 flow 场景)同轮执行。

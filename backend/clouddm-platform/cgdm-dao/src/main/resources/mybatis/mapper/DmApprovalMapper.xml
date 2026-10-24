@@ -276,6 +276,22 @@
             id = #{ticketId}
     </update>
 
+    <!-- D-02 (ADR-012 Decision 3, task 10-25-exec-safety-identity-guards): carry the PREVIOUS
+         approval round onto the fresh resubmit approval row (born at the migration default 1),
+         so the clearOutboundForNewRound increment above lands on previousRound+1 — the round
+         strictly increases ACROSS resubmit generations (1,2,3,…) instead of a constant 2.
+         Single-column UPDATE + gmt_modified neutralization (scheduler lease); NEVER a
+         whole-row write-back (the ApprovalMO/ticket_info read-modify-write trap). -->
+    <update id="carryOverApprovalRound">
+        UPDATE
+            dm_approval
+        SET
+            approval_round = #{previousRound},
+            gmt_modified   = gmt_modified
+        WHERE
+            id = #{approvalId}
+    </update>
+
     <select id="listOutboundRetryDue" resultType="java.lang.Long">
         SELECT
             id

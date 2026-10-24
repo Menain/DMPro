@@ -82,6 +82,15 @@ public interface DmAuthUserMapper extends BaseMapper<DmAuthUserDO> {
 
     DmAuthUserDO queryByAccessKey(String accessKey);
 
+    /**
+     * D-05: the AK/SK AUTHENTICATION-chain lookup — returns the user only when the account row
+     * itself is enabled AND (sub-accounts) its owning primary row exists and is enabled;
+     * otherwise null (the auth callers reject with the pre-existing USER_NOT_EXIST error — the
+     * disable state is never disclosed). AK-uniqueness generation keeps using
+     * {@link #queryByAccessKey}, which must see ALL rows including disabled ones.
+     */
+    DmAuthUserDO queryActiveByAccessKey(String accessKey);
+
     long queryCountByParentId(Long parentId);
 
     List<DmAuthUserDO> listByUids(@Param("uids") List<String> uids);

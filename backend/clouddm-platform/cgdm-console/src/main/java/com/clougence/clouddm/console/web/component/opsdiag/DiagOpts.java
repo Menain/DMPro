@@ -50,7 +50,11 @@ public final class DiagOpts {
      * DEFAULT_DATABASE config override — the session connects to that database instead of the
      * datasource default (the same mechanism the workbench uses when switching database). PG is
      * single-database per connection, so the B4 table-level drill-down needs this to reach the
-     * selected database; MySQL ignores it (cross-database queries work from any connection).
+     * selected database. MySQL does NOT consume DEFAULT_DATABASE (no such MyConfig key, and
+     * MyHooks only issues {@code USE} for {@code ctx.rdbSchema}) — a MySQL caller that must bind
+     * the session's default database (e.g. the DML_BATCH tick executing unprefixed statements,
+     * D-08) passes {@link #levelsParam} with the Schema key so createSessionCtx lands the target
+     * db on {@code ctx.rdbSchema}; catalog alone leaves the session on the datasource default.
      */
     private final String                  catalog;
 

@@ -36,11 +36,13 @@ import static org.mockito.Mockito.when;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
@@ -55,11 +57,14 @@ import com.clougence.clouddm.console.web.component.execute.QueryService;
 import com.clougence.clouddm.console.web.component.execute.asyntask.InterruptedType;
 import com.clougence.clouddm.console.web.component.execute.asyntask.ScheduleTask;
 import com.clougence.clouddm.console.web.component.governance.TicketSegment;
+import com.clougence.clouddm.console.web.component.opsdiag.DiagOpts;
 import com.clougence.clouddm.console.web.component.opsdiag.DiagTimeoutException;
 import com.clougence.clouddm.console.web.component.opsdiag.OpsDiagnosticExecutor;
 import com.clougence.clouddm.console.web.service.asyntask.AsyncTaskServiceService;
 import com.clougence.clouddm.console.web.service.dmlbatch.DmlBatchEffectiveParams;
 import com.clougence.clouddm.console.web.service.dmlbatch.DmlBatchService;
+import com.clougence.clouddm.console.web.util.DmDsUtils;
+import com.clougence.clouddm.dsfamily.execute.RdbSessionSpi;
 import com.clougence.clouddm.platform.dal.access.DataSourceDal;
 import com.clougence.clouddm.platform.dal.access.ExecutionDal;
 import com.clougence.clouddm.platform.dal.access.MonitorDal;
@@ -114,6 +119,11 @@ public class DmlBatchAsyncTaskTest {
     private DmMonBizLogMapper            bizLogMapper;
     private RewriteSpi                   rewriteSpi;
     private com.clougence.clouddm.console.web.component.governance.DmlBatchCompletionService completion;
+    private DmDsMapper                   dsMapper;
+    private DmDsConfigService            dmDsConfigService;
+    private DmDsDO                       dsDO;
+    /** the DiagOpts of the tick's runInSession call (the D-08 session-shape pin capture). */
+    private volatile DiagOpts            capturedOpts;
 
     private static final String BIZ_ID   = "batch-biz-1";
     private static final long   TASK_ID  = 55L;
@@ -175,6 +185,13 @@ public class DmlBatchAsyncTaskTest {
 
         OpsDiagnosticExecutor diagnosticExecutor = new OpsDiagnosticExecutor() {
             @Override
+            public <T> T runInSession(String uid, DmDsDO ds, DataSourceConfig cfg, DiagOpts opts,
+                                      java.util.function.Function<com.clougence.clouddm.console.web.component.opsdiag.DiagSession, T> body) {
+                capturedOpts = opts; // D-08 pin capture — the task-side DiagOpts decision
+                return super.runInSession(uid, ds, cfg, opts, body);
+            }
+
+            @Override
             protected SessionSpi findSessionSpi(DataSourceType dsType) {
                 return fakeSpi;
             }
@@ -198,22 +215,27 @@ public class DmlBatchAsyncTaskTest {
         when(monitorDal.bizLogMapper()).thenReturn(bizLogMapper);
 
         DataSourceDal dsDal = mock(DataSourceDal.class);
-        DmDsMapper dsMapper = mock(DmDsMapper.class);
+        dsMapper = mock(DmDsMapper.class);
         when(dsDal.dsMapper()).thenReturn(dsMapper);
-        DmDsDO dsDO = new DmDsDO();
+        dsDO = new DmDsDO();
         dsDO.setId(DS_ID);
         dsDO.setDsEnvId(1L);
         dsDO.setDataSourceType(DataSourceType.MySQL);
         dsDO.setVersion("8.0");
         when(dsMapper.queryDsIdentityById(DS_ID)).thenReturn(dsDO);
 
-        DmDsConfigService dmDsConfigService = mock(DmDsConfigService.class);
+        dmDsConfigService = mock(DmDsConfigService.class);
         DataSourceConfig dsConfig = new DataSourceConfig();
         dsConfig.setDataSourceType(DataSourceType.MySQL);
         when(dmDsConfigService.fetchDsConfigFromExists(anyLong())).thenReturn(dsConfig);
-        when(dmDsConfigService.parseLevels(anyList())).thenReturn(
-            mock(com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels.class));
+        stubDsLevels(DataSourceType.MySQL);
         when(dmDsConfigService.fetchSqlParserParameters(any(), any())).thenReturn(SqlParserParameters.empty());
+        // D-08: seed the DmDsUtils SPI cache with the REAL RdbSessionSpi (the MySessionSpi base
+        // class, on the console test classpath via dsc-common) so the levelsParam branch runs the
+        // production mapping DmDsUtils.createSessionCtx → RdbSessionSpi.createSessionContext
+        // (params DEFAULT_SCHEMA → ctx.rdbSchema) without any PluginManager lookup. Removed in
+        // tearDown so the shared static cache never leaks into other test classes.
+        spiCache().put(DataSourceType.MySQL, new RdbSessionSpi());
         SqlEngineSpi sqlEngine = mock(SqlEngineSpi.class);
         rewriteSpi = mock(RewriteSpi.class);
         when(dmDsConfigService.fetchSqlEngineSpi(any(DataSourceConfig.class))).thenReturn(sqlEngine);
@@ -284,6 +306,38 @@ public class DmlBatchAsyncTaskTest {
         taskDO.setBizId(BIZ_ID);
         taskDO.setShowInDock(false);
         ReflectionTestUtils.setField(task, "taskDO", taskDO);
+    }
+
+    @After
+    public void tearDown() {
+        spiCache().remove(DataSourceType.MySQL); // never leak the seed into other test classes
+    }
+
+    /**
+     * Stubs parseLevels with the REAL DsLevels record shape DmDsConfigServiceImpl.parseLevels
+     * produces for the tick's [envId, dsId, dbName] (M1.1 verification): MySQL levelsDef
+     * [Env,Instance,SCHEMA] → dbName lands in the Schema key; PG levelsDef
+     * [Env,Instance,CATALOG,SCHEMA] → dbName lands in the Catalog key (the batch carrier freezes
+     * only the db level).
+     */
+    private void stubDsLevels(DataSourceType dsType) {
+        UmiTypes levelKey = dsType == DataSourceType.PostgreSQL ? UmiTypes.Catalog : UmiTypes.Schema;
+        Map<UmiTypes, Object> levelsParam = new HashMap<>();
+        levelsParam.put(levelKey, DB);
+        when(dmDsConfigService.parseLevels(anyList())).thenReturn(new DsLevels("1", dsDO,
+            List.of("1", String.valueOf(DS_ID), DB), List.of(DB), List.of(levelKey), levelsParam));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<DataSourceType, SessionSpi> spiCache() {
+        return (Map<DataSourceType, SessionSpi>) ReflectionTestUtils.getField(DmDsUtils.class, "DS_SESSION_SPI_CACHE");
+    }
+
+    /** flips the harness datasource to PG 15 (the other batch-supported dialect) + its levels shape. */
+    private void switchDsToPostgres() {
+        dsDO.setDataSourceType(DataSourceType.PostgreSQL);
+        dsDO.setVersion("15");
+        stubDsLevels(DataSourceType.PostgreSQL);
     }
 
     /** the launch bootstrap configData (what the framework passes into executeTask). */
@@ -797,6 +851,7 @@ public class DmlBatchAsyncTaskTest {
 
     // ==================================================================================
     // session shape (R10 per-tick session; each batch commits independently)
+    // + D-08 target-db binding (MySQL rdbSchema carrier / PG zero change)
     // ==================================================================================
 
     @Test
@@ -808,6 +863,15 @@ public class DmlBatchAsyncTaskTest {
         assertEquals(DB, ctxCaptor.getValue().getRdbCatalog());   // PG reaches the target database
         assertTrue(ctxCaptor.getValue().isRdbAutoCommit());       // 每批独立提交 — the lock-free win
         assertFalse(ctxCaptor.getValue().isRdbReadOnly());
+        // D-08: the MySQL target-db session carrier is ctx.rdbSchema (MyHooks.configSession only
+        // issues USE for rdbSchema; the catalog/DEFAULT_DATABASE key does not exist in MyConfig) —
+        // the tick's levelsParam (Schema key = the frozen target db) must ride DiagOpts and land
+        // on the session context through the real DmDsUtils.createSessionCtx → RdbSessionSpi chain
+        assertEquals("the MySQL batch session carries the frozen ticket target db as rdbSchema (USE B — "
+            + "unprefixed boundary/range SQL must never resolve in the datasource default db)",
+            DB, ctxCaptor.getValue().getRdbSchema());
+        assertNotNull("MySQL passes its levelsParam (Schema key) on DiagOpts", capturedOpts.getLevelsParam());
+        assertEquals(DB, capturedOpts.getLevelsParam().get(UmiTypes.Schema));
 
         ArgumentCaptor<QueryRequest> reqCaptor = ArgumentCaptor.forClass(QueryRequest.class);
         // N2 explicit adjudication (the ONLY frozen-pin touch of this delivery): design §5.2-2a
@@ -820,6 +884,53 @@ public class DmlBatchAsyncTaskTest {
         verify(queryService, org.mockito.Mockito.times(3))
             .syncExecuteQuery(eq(UID), eq(DIAG_SESSION), reqCaptor.capture());
         assertEquals(Requester.TICKET, reqCaptor.getAllValues().get(0).getRequester());
+    }
+
+    @Test
+    public void tick_sessionShape_postgres_levelsParamNotPassed_catalogOnlyShapeUnchanged() {
+        switchDsToPostgres();
+
+        invokeTick(bootstrapConfig(new DmlBatchCheckpoint(), 5_000_000L));
+
+        // D-08 PG zero-change pin: the batch task must NOT pass levelsParam for PG — its levels
+        // shape ({Catalog: db}) would run createSessionCtx with a NULL Schema key and wipe the
+        // configured PgConfig defaultSchema search_path carrier off the session context. PG
+        // reaches the target database through the catalog carrier alone (connect-on-target-db).
+        assertNull("PG keeps the levelsParam-free session shape (zero-change contract)",
+            capturedOpts.getLevelsParam());
+        assertEquals(DB, capturedOpts.getCatalog());
+        ArgumentCaptor<SessionContextDTO> ctxCaptor = ArgumentCaptor.forClass(SessionContextDTO.class);
+        verify(queryService).createSession(eq(UID), any(), ctxCaptor.capture());
+        assertEquals(DB, ctxCaptor.getValue().getRdbCatalog());  // connects ON the target database
+        assertNull("the executor must not invent an rdbSchema for PG", ctxCaptor.getValue().getRdbSchema());
+        assertTrue(ctxCaptor.getValue().isRdbAutoCommit());
+        assertFalse(ctxCaptor.getValue().isRdbReadOnly());
+        // the tick ran the PG-shaped lag probe on that session (the dialect switch is live)
+        assertEquals(1, lagSqls.size());
+        assertEquals(com.clougence.clouddm.console.web.service.dmlbatch.DmlBatchLagProbe.PG_LAG_SQL, lagSqls.get(0));
+        assertEquals(2, executedSqls.size()); // boundary + range as usual
+    }
+
+    @Test
+    public void tick_sessionCreationFailure_loudSafeFailed_neverFallsBackToDefaultDb() {
+        // D-08 failure semantics (M1.3): a USE target-db failure (missing db / no privilege)
+        // surfaces as a session-creation failure BEFORE any statement — the loud SAFE_FAILED
+        // class, and NOT ONE statement may run on a silently-fallback datasource-default session
+        when(queryService.createSession(anyString(), any(), any()))
+            .thenThrow(new RuntimeException("Unknown database 'prod_db'"));
+
+        invokeTick(bootstrapConfig(new DmlBatchCheckpoint(), 5_000_000L));
+
+        assertTrue("no statement runs on any fallback session", executedSqls.isEmpty());
+        assertTrue(lagSqls.isEmpty());
+        ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
+        verify(completion).onBatchTerminal(anyLong(), anyLong(), any(), any(), eq(false), detail.capture(), any());
+        assertTrue("the target-db rejection surfaces in the segment detail",
+            detail.getValue().contains("Unknown database"));
+        assertEquals(ScheduleTask.TaskStatus.Failed, ReflectionTestUtils.getField(task, "status"));
+        // no intent was ever written (the failure precedes the window) → the clean safe class
+        assertTrue(persistedConfigs.isEmpty()
+            || persistedCheckpoint(persistedConfigs.size() - 1).getIntent() == null);
     }
 
     // ==================================================================================

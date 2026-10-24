@@ -587,6 +587,13 @@ public class RdpOpAuditServiceImpl implements RdpOpAuditService {
 
     @Override
     public void exportAuditLog(ExportOpAuditFO fo, HttpServletResponse response) {
+        // D-04 layer 1 (request-level rejection, 400 semantics): the caller-supplied exportId is
+        // a plain correlation token for the frontend progress poller — it must match
+        // [A-Za-z0-9_-]{1,64} (exactly the shape OperationLog.vue generates). Path metacharacters
+        // (/, \, ., NUL, …) are rejected BEFORE any File object is constructed; blank keeps the
+        // pre-existing server-side UUID allocation.
+        String exportId = sanitizeExportId(fo.getExportId());
+
         String formatName = fo.getFormatName();
         if (StringUtils.isBlank(formatName)) {
             throw new IllegalArgumentException("Export formatName must not be empty.");
@@ -597,12 +604,18 @@ public class RdpOpAuditServiceImpl implements RdpOpAuditService {
             throw new IllegalArgumentException("Unsupported export formatName : " + formatName);
         }
 
-        String exportId = StringUtils.isBlank(fo.getExportId()) ? UUID.randomUUID().toString() : fo.getExportId();
         String requesterUid = StringUtils.isBlank(fo.getRequesterUid()) ? fo.getPuid() : fo.getRequesterUid();
         String baseName = new SimpleDateFormat("yyyyMMddHHmmss").format(new Date()) + "_operation_audit";
         File exportDir = new File(GlobalConfUtils.getAppDataHome(), "export");
         File resultFile = new File(exportDir, exportId + ".resultset");
         File exportFile = new File(exportDir, exportId + "." + convert.extension());
+        // D-04 layer 2 (defense in depth): both temp files must canonically sit strictly INSIDE
+        // the app export directory before any I/O — the check guards the try block, so the
+        // finally cleanup below can only ever see contained files (a deleteQuietly of an escaped
+        // path is structurally unreachable).
+        if (!isInsideExportDir(resultFile, exportDir) || !isInsideExportDir(exportFile, exportDir)) {
+            throw new IllegalArgumentException("Export file path escapes the export directory.");
+        }
 
         try {
             if (!exportDir.exists() && !exportDir.mkdirs()) {
@@ -770,6 +783,40 @@ public class RdpOpAuditServiceImpl implements RdpOpAuditService {
             } catch (Exception e) {
                 log.warn("Delete temporary operation audit export file failed: " + file.getAbsolutePath(), e);
             }
+        }
+    }
+
+    /** D-04 layer 1: the exportId whitelist (the frontend correlation-token shape). */
+    static final java.util.regex.Pattern EXPORT_ID_PATTERN = java.util.regex.Pattern.compile("[A-Za-z0-9_-]{1,64}");
+
+    /**
+     * D-04 entry validation: a blank exportId keeps the pre-existing server-side UUID allocation;
+     * a supplied one must be a plain correlation token — anything carrying path semantics
+     * ({@code ../}, absolute paths, NUL bytes, separators, dots, overlong values) is rejected at
+     * request level (IllegalArgumentException → the shared 400-semantics handler). Package-private
+     * for the OpAuditExportPathSafetyTest matrix.
+     */
+    static String sanitizeExportId(String rawExportId) {
+        if (StringUtils.isBlank(rawExportId)) {
+            return UUID.randomUUID().toString();
+        }
+        if (!EXPORT_ID_PATTERN.matcher(rawExportId).matches()) {
+            throw new IllegalArgumentException("Illegal exportId: only [A-Za-z0-9_-]{1,64} is allowed.");
+        }
+        return rawExportId;
+    }
+
+    /**
+     * D-04 layer 2 (defense in depth): canonical-path containment — {@code file} must normalize
+     * STRICTLY inside {@code dir} (the directory itself does not pass; a sibling sharing the dir
+     * name prefix like {@code exportEvil/} does not pass because the prefix includes the
+     * separator). An unnormalizable path fails closed. Package-private for the test matrix.
+     */
+    static boolean isInsideExportDir(File file, File dir) {
+        try {
+            return file.getCanonicalPath().startsWith(dir.getCanonicalPath() + File.separator);
+        } catch (IOException e) {
+            return false; // cannot normalize → treat as outside (fail-closed)
         }
     }
 }

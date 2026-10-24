@@ -301,6 +301,43 @@ public class ExternalCommandTest {
         assertEquals("flow-round2", data.get("externalFlowId"));
     }
 
+    /**
+     * D-02 (task 10-25-exec-safety-identity-guards M4.3): round 3 — a generation reachable ONLY
+     * through the strict cross-row increment (resubmit carryOverApprovalRound + the reset's +1;
+     * pre-fix every resubmit generation collapsed to round 2, so a stale generation's late
+     * round-2 command compared EQUAL inside the identity-empty window and could decide the
+     * current round). The round-2 token against a round-3 row must reject EVEN WHEN
+     * appro_identity is still blank (the §10.6 empty window — exactly the hole the round token
+     * exists to close), with the durable ROUND_MISMATCH audit trail and zero state side effects.
+     */
+    @Test
+    public void externalRound_staleRound2OnRound3Row_identityEmptyWindow_rejectedWithRoundMismatch() {
+        DmApprovalDO ticket = buildExternalTicket(ApprovalStatus.WAIT_APPROVAL);
+        ticket.setApprovalRound(3);    // the second resubmit generation (1 → 2 → 3)
+        ticket.setApproIdentity(null); // identity-empty window — the flowId guard cannot decide
+        when(approvalMapper.selectByIdForUpdate(TICKET_ID)).thenReturn(ticket);
+
+        ExternalCommandMeta meta = new ExternalCommandMeta(OPERATOR, null, null, null, 2);
+        try {
+            service.applyExternalApprovalResult(TICKET_ID, ApprovalInstanceStatus.COMPLETED, meta);
+            fail("Expected ErrorMessageException for the stale round-2 command");
+        } catch (ErrorMessageException ex) {
+            // ok — guard 5 rejects
+        }
+
+        verify(approvalStateService, never()).updateProcessStatus(anyLong(), any(), any(), any());
+        assertFalse(testHandler.approvedCalled);
+
+        ArgumentCaptor<DmDbChangeEventDO> eventCaptor = ArgumentCaptor.forClass(DmDbChangeEventDO.class);
+        verify(eventMapper).insert(eventCaptor.capture());
+        DmDbChangeEventDO event = eventCaptor.getValue();
+        assertEquals(GovEventType.EXTERNAL_COMMAND_REJECTED.name(), event.getEventType());
+        assertNull("a rejected command never moves the ticket", event.getToStatus());
+        Map<String, Object> data = JsonUtils.toObj(event.getEventData(), Map.class);
+        assertEquals("approve", data.get("command"));
+        assertEquals("ROUND_MISMATCH", data.get("reason"));
+    }
+
     @Test
     public void externalRound_matching_passesGuard() {
         DmApprovalDO ticket = buildExternalTicket(ApprovalStatus.WAIT_APPROVAL);
