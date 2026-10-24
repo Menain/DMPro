@@ -172,6 +172,18 @@
             </if>
             AND
             owner_uid = #{ownerUid}
+            <!-- D-03 (C13, 2026-10-25): the additive uid-set predicate — the tenant-scoped
+                 resolution result of the searched userName
+                 (RdpOpAuditServiceImpl.resolveTenantUidsByUserName). null/empty renders
+                 byte-identical SQL to the pre-fix shape (pinned by OpAuditUserNameQueryTest);
+                 the sole caller NEVER reaches this statement with an empty set (empty
+                 resolution → empty page, no whole-tenant degradation). -->
+            <if test="uids != null and uids.size() > 0">
+                AND uid IN
+                <foreach collection="uids" item="item" separator="," open="(" close=")">
+                    #{item}
+                </foreach>
+            </if>
             <if test="dateStart != null">
                 <![CDATA[ AND operate_date >= #{dateStart} ]]>
             </if>

@@ -53,8 +53,21 @@ public interface DmMonOpAuditMapper extends BaseMapper<DmMonOpAuditDO> {
     List<DmMonOpAuditDO> queryByUidJoinUrlAuth(String uid, SecurityLevel securityLevel, String auditType, String resourceType, Date dateStart, Date dateEnd, long startId,
                                                int pageSize);
 
-    List<DmMonOpAuditDO> queryByUidsJoinUrlAuth(String ownerUid, SecurityLevel securityLevel, String auditType, String resourceType, Date dateStart, Date dateEnd, long startId,
-                                                int pageSize);
+    /**
+     * D-03 (C13, 2026-10-25): the parameter list finally matches the statement name — {@code uids}
+     * is the caller-resolved, tenant-scoped UID set of the searched user name and renders an
+     * additive {@code AND uid IN (…)} predicate. null/empty keeps the rendered SQL byte-identical
+     * to the pre-fix shape (BoundSql-pinned); the sole caller —
+     * {@code RdpOpAuditServiceImpl.findAuditByUserName} — short-circuits an empty resolution to an
+     * empty page and NEVER reaches this statement, so the guard is a shape-pinnable defense, not a
+     * silent whole-tenant fallback. All other predicates (owner_uid tenant boundary, dates, level,
+     * type, resource, startId paging) are untouched.
+     *
+     * @param ownerUid not null — the tenant boundary (unchanged)
+     * @param uids     the resolved UID set; never empty when called (see above)
+     */
+    List<DmMonOpAuditDO> queryByUidsJoinUrlAuth(String ownerUid, List<String> uids, SecurityLevel securityLevel, String auditType, String resourceType, Date dateStart, Date dateEnd,
+                                                long startId, int pageSize);
 
     /**
      * C8 M2 (design D4): the trailing four parameters are the additive audit-chain filter

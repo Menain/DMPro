@@ -54,6 +54,12 @@ public interface RdpOpAuditService {
 
     /**
      * query audit by userName and basic condition. if startId not specified, fill it with 0. if pageSize not specified, fill it with DEFAULT_PAGE_SIZE.
+     * <p>
+     * D-03 (C13, 2026-10-25): the userName filter is REAL — the name is resolved to the UID set of
+     * the current tenant (primary account + sub-accounts; DB-side exact match, so the case caliber
+     * follows the DB collation; disabled accounts included — audit is history) and the query carries
+     * an additive uid IN (…) predicate on top of the untouched owner_uid tenant boundary. An empty
+     * resolution returns an EMPTY list — never the whole-tenant page (no degradation).
      *
      * @param userName      not be null
      * @param securityLevel optional

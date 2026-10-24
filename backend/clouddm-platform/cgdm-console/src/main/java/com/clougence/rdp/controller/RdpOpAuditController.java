@@ -18,9 +18,7 @@ package com.clougence.rdp.controller;
 import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.RDP_OP_AUDIT_EXPORT;
 import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.RDP_OP_AUDIT_READ;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -38,7 +36,6 @@ import com.clougence.clouddm.console.web.model.fo.QueryOpAuditFO;
 import com.clougence.clouddm.console.web.model.vo.DmPageVO;
 import com.clougence.clouddm.console.web.model.vo.RdpOpAuditVO;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
-import com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO;
 import com.clougence.rdp.service.RdpOpAuditService;
 
 import jakarta.annotation.Resource;
@@ -57,8 +54,6 @@ public class RdpOpAuditController {
 
     @Resource
     private RdpOpAuditService auditService;
-    @Resource
-    private RdpUserService    rdpUserService;
 
     @RequestAuth(RDP_OP_AUDIT_READ)
     @RequestMapping(value = "/queryAll", method = RequestMethod.POST)
@@ -85,14 +80,10 @@ public class RdpOpAuditController {
     @RequestMapping(value = "/queryByUserName", method = RequestMethod.POST)
     public ResWebData<?> queryByUserName(@RequestBody @Valid QueryOpAuditByNameFO auditByNameFO, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
-        List<DmAuthUserDO> subAccounts = rdpUserService.listSubAccounts(puid);
-        if (subAccounts == null) {
-            subAccounts = new ArrayList<>();
-        }
-
-        List<String> uids = subAccounts.stream().map(DmAuthUserDO::getUid).collect(Collectors.toList());
-        uids.add(puid);
-
+        // D-03 (C13): the userName→UID resolution lives in the service (tenant-scoped, DB-side
+        // exact match). This method used to build the tenant uid list HERE and then never pass it
+        // down — the filter silently degraded to the whole-tenant page. The dead build is removed;
+        // request/response shape is unchanged (frontend contract untouched).
         List<RdpOpAuditVO> auditVos = auditService
             .findAuditByUserName(puid, auditByNameFO.getUserName(), auditByNameFO.getSecurityLevel(), auditByNameFO.getAuditType(), auditByNameFO.getResourceType(), auditByNameFO
                 .getOpStart(), auditByNameFO.getOpEnd(), auditByNameFO.getPageData().getStartId(), auditByNameFO.getPageData().getPageSize());

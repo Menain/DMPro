@@ -210,7 +210,16 @@ public class RdpOpAuditServiceImpl implements RdpOpAuditService {
             pageSize = MAX_PAGE_SIZE;
         }
 
-        List<DmMonOpAuditDO> auditDOs = monitorDal.opAuditMapper().queryByUidsJoinUrlAuth(puid, securityLevel, type, resType, start, end, startId, pageSize);
+        // D-03 (C13): the userName filter finally takes effect — the name is resolved to the
+        // tenant-scoped UID set and handed to the (name-at-last-real) queryByUidsJoinUrlAuth.
+        // An empty resolution returns an EMPTY page directly and NEVER degrades to the
+        // whole-tenant query (prd §2.2 — the pre-fix behavior returned the whole tenant page).
+        List<String> uids = resolveTenantUidsByUserName(puid, userName);
+        if (uids.isEmpty()) {
+            return new ArrayList<>();
+        }
+
+        List<DmMonOpAuditDO> auditDOs = monitorDal.opAuditMapper().queryByUidsJoinUrlAuth(puid, uids, securityLevel, type, resType, start, end, startId, pageSize);
 
         if (auditDOs == null || auditDOs.isEmpty()) {
             return new ArrayList<>();
@@ -228,6 +237,47 @@ public class RdpOpAuditServiceImpl implements RdpOpAuditService {
         fillExtraVO(auditVOs);
 
         return auditVOs;
+    }
+
+    /**
+     * D-03 (C13, 2026-10-25): resolve the searched userName to the UID set of the CURRENT tenant
+     * (the primary account itself + its sub-accounts). Calibers, pinned by OpAuditUserNameQueryTest:
+     * <ul>
+     * <li>exact match rides the DB via the existing {@code listByUserName} statement
+     *     ({@code username = #{userName}}) — so the case-sensitivity caliber follows the DB
+     *     collation (a real-DB concern, left to the integration round; the unit face pins the
+     *     tenant scoping, not the collation);</li>
+     * <li>tenant scoping is the Java-side filter below: a cross-tenant namesake NEVER contributes
+     *     a uid (uid==puid ∨ parentId==the tenant root id); the audit statement additionally keeps
+     *     its owner_uid = #{puid} boundary untouched (double isolation);</li>
+     * <li>disabled accounts are INCLUDED on purpose — audit is a historical record, a disabled
+     *     account's past operations stay searchable (the same scope as the controller's former
+     *     listSubAccounts build, which was constructed but never passed down);</li>
+     * <li>fail-closed: a missing tenant root yields an empty set (the caller then returns an empty
+     *     page without touching the audit mapper).</li>
+     * </ul>
+     */
+    private List<String> resolveTenantUidsByUserName(String puid, String userName) {
+        DmAuthUserDO primary = authDal.userMapper().queryByUid(puid);
+        if (primary == null || primary.getId() == null) {
+            return new ArrayList<>();
+        }
+        List<DmAuthUserDO> nameMatches = authDal.userMapper().listByUserName(userName);
+        if (nameMatches == null || nameMatches.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<String> uids = new ArrayList<>();
+        for (DmAuthUserDO match : nameMatches) {
+            if (StringUtils.isBlank(match.getUid())) {
+                continue;
+            }
+            boolean inTenant = puid.equals(match.getUid()) // the primary account itself
+                || (match.getParentId() != null && match.getParentId().equals(primary.getId())); // its sub-accounts
+            if (inTenant) {
+                uids.add(match.getUid());
+            }
+        }
+        return uids;
     }
 
     @Override
