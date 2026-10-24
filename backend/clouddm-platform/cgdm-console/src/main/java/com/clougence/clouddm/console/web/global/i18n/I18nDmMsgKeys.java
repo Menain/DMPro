@@ -726,4 +726,8 @@ public enum I18nDmMsgKeys {
     RECOVERY_TYPE_LABEL_UNSPECIFIED,
     /** 恢复类型标注恒常后缀:未演练(红线 3——平台无恢复物验证/演练机制,O-C10-1) */
     RECOVERY_TYPE_UNVERIFIED_SUFFIX,
+
+    // -- C12 D-06 risk impact-scope copy (task 10-25-risk-recovery-signal-integrity, design D3) --
+    /** 影响范围:表对象未解析时如实降级为库级范围(库名永不冒充表对象),{0}=库名列表 */
+    RISK_IMPACT_DATABASES_UNRESOLVED,
 }

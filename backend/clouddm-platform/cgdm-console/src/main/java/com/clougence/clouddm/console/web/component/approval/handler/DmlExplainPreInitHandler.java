@@ -105,9 +105,14 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
             state.setExplainResults(sortedResults);
         });
 
+        // C12 D-07 (design D2): this-round real per-statement types — collected by the split pass
+        // below (zero extra analysis: the same iteration that picks the EXPLAIN candidates), so
+        // the final write-back stops rebuilding signals from the deduplicated stored summary.
+        List<Set<SplitQueryType>> actualStmtTypes = new ArrayList<>();
+
         File requestCache = this.createRequestCache(context);
         try {
-            this.buildRequests(context, requestCache, statistics);
+            this.buildRequests(context, requestCache, statistics, actualStmtTypes);
             this.executeRequests(context, requestCache, statistics, results);
         } finally {
             try {
@@ -122,7 +127,7 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
 
         // Risk level writeback (design D2: PRE_INIT completion → final level with rows).
         // Re-reads ticketInfo, re-assesses with estimatedRows, writes back final riskLevel/impactScope.
-        writeBackFinalRiskLevel(context, expectedAffectedRows);
+        writeBackFinalRiskLevel(context, expectedAffectedRows, actualStmtTypes);
     }
 
     /**
@@ -154,11 +159,29 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
 
     /**
      * Writes back the final risk level to ticketInfo after EXPLAIN row estimation (design D2).
-     * Reconstructs statement types and rule hits from the stored ImpactScope, re-assesses with
-     * the estimated row count, and updates riskLevel/impactScope/impactScopeText in ticketInfo.
-     * Follows the releaseId/releaseNo writeback precedent (ProdReleaseServiceImpl pattern).
+     * Re-assesses with the estimated row count and updates riskLevel/impactScope/impactScopeText
+     * in ticketInfo. Follows the releaseId/releaseNo writeback precedent (ProdReleaseServiceImpl
+     * pattern): the LATEST ticketInfo is re-read right before the targeted three-field update
+     * (ApprovalMO read-modify-write discipline — no new keys, no blind stale-row overwrite).
+     * <p>
+     * C12 D-07 (task 10-25-risk-recovery-signal-integrity, design D2): the statement-type input
+     * is THIS PRE_INIT ROUND's real per-statement type sets ({@code actualStmtTypes}, collected
+     * by the split pass) whenever available — an ATTACHMENT ticket's destructive DDL (created
+     * with zero signals) now grades from the real analysis instead of the empty stored summary,
+     * and INLINE tickets keep their true statement count (the stored stmtTypes list has the
+     * deduplicated DISPLAY semantics — N same-type statements are never collapsed to 1). Only
+     * when the split pass never ran (no EXPLAIN SPI for the dialect) does the write-back fall
+     * back to the stored-scope rebuild (legacy behavior), and in that fallback the stmtCount is
+     * restored independently — NEVER derived from the deduplicated list: an INLINE ticket keeps
+     * its creation-time real count; an ATTACHMENT ticket's count is structurally unknown and
+     * stays null (C3 discipline: 禁止伪造 0, 不猜测). The rule dimension keeps the stored hitRules
+     * in BOTH paths — this round's rule product lives in the PARALLEL sibling activity
+     * (TYPE_SECURITY_RULE), structurally unavailable at explain-writeback time without a
+     * completion-order race (registered observation: joining it needs an after-all-PRE_INIT
+     * writeback point).
      */
-    private void writeBackFinalRiskLevel(PreInitContext context, Long expectedAffectedRows) {
+    private void writeBackFinalRiskLevel(PreInitContext context, Long expectedAffectedRows,
+                                         List<Set<SplitQueryType>> actualStmtTypes) {
         try {
             DmApprovalDO approval = context.getApproval();
             // Re-read latest ticketInfo (may have changed since createSqlTicket)
@@ -171,17 +194,21 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
                 return;
             }
 
-            // Reconstruct inputs from stored ImpactScope (avoids re-analysis)
-            java.util.List<java.util.Set<SplitQueryType>> stmtTypes = new java.util.ArrayList<>();
             com.clougence.clouddm.console.web.component.governance.ImpactScope storedScope = null;
             if (StringUtils.isNotBlank(mo.getImpactScope())) {
                 storedScope = JsonUtils.toObj(mo.getImpactScope(),
                     com.clougence.clouddm.console.web.component.governance.ImpactScope.class);
             }
-            SecRulesCheckResult reconstructedRules = new SecRulesCheckResult();
-            java.util.List<String> tables = new java.util.ArrayList<>();
-            if (storedScope != null) {
-                if (storedScope.getStmtTypes() != null) {
+
+            // C12 D-07: this-round real types win; the stored-scope rebuild is the fallback only.
+            java.util.List<java.util.Set<SplitQueryType>> stmtTypes;
+            boolean realTypesThisRound = actualStmtTypes != null && !actualStmtTypes.isEmpty();
+            Integer fallbackStmtCount = null;
+            if (realTypesThisRound) {
+                stmtTypes = actualStmtTypes;
+            } else {
+                stmtTypes = new java.util.ArrayList<>();
+                if (storedScope != null && storedScope.getStmtTypes() != null) {
                     for (String typeName : storedScope.getStmtTypes()) {
                         java.util.Set<SplitQueryType> types = new java.util.HashSet<>();
                         try {
@@ -192,6 +219,19 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
                         stmtTypes.add(types);
                     }
                 }
+                // the count is restored independently of the deduplicated rebuild: ATTACHMENT
+                // tickets had NO creation-time analysis (the stored 0 is a structural fake —
+                // C3: unknown stays null); INLINE keeps its creation-time real count.
+                fallbackStmtCount = latest.getContentType() == com.clougence.clouddm.platform.dal.model.approval.SqlContentType.ATTACHMENT
+                    ? null
+                    : (storedScope != null ? storedScope.getStmtCount() : null);
+            }
+
+            // Rule hits + tables: the stored-scope carriers (see the javadoc — this round's rule
+            // product lives in the parallel sibling activity and is not safely reusable here).
+            SecRulesCheckResult reconstructedRules = new SecRulesCheckResult();
+            java.util.List<String> tables = new java.util.ArrayList<>();
+            if (storedScope != null) {
                 if (storedScope.getHitRules() != null) {
                     for (com.clougence.clouddm.console.web.component.governance.ImpactScope.HitRuleRef hr : storedScope.getHitRules()) {
                         try {
@@ -224,6 +264,12 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
                     stmtTypes, reconstructedRules, expectedAffectedRows,
                     approval.getEnvName(), dsType, tables);
 
+            if (!realTypesThisRound) {
+                // C3: the structured carrier never derives the count from the deduplicated list
+                // (the readable text keeps the legacy rendering on this degraded path).
+                finalRisk.getScope().setStmtCount(fallbackStmtCount);
+            }
+
             mo.setRiskLevel(finalRisk.getLevel().name());
             mo.setImpactScope(JsonUtils.toJson(finalRisk.getScope()));
             mo.setImpactScopeText(finalRisk.getReadableText());
@@ -249,12 +295,13 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
     // buildRequests
     //
 
-    private void buildRequests(PreInitContext context, File requestCache, DmlExplainStatistics statistics) throws IOException {
+    private void buildRequests(PreInitContext context, File requestCache, DmlExplainStatistics statistics,
+                               List<Set<SplitQueryType>> stmtTypeCollector) throws IOException {
         context.startPhase(ApprovalAnalysisStateMO.PHASE_PREPARING, null);
         try (BufferedWriter writer = Files.newBufferedWriter(requestCache.toPath(), StandardCharsets.UTF_8)) {
             this.approvalService.consumeSqlFile(context.getApproval().getId(), sql -> {
                 try {
-                    this.buildRequests4File(context, sql, writer, statistics);
+                    this.buildRequests4File(context, sql, writer, statistics, stmtTypeCollector);
                 } catch (AntlerSyntaxException e) {
                     throw this.sqlAnalysisError(e);
                 }
@@ -263,7 +310,8 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
         }
     }
 
-    private void buildRequests4File(PreInitContext context, Path sql, BufferedWriter writer, DmlExplainStatistics statistics) throws IOException {
+    private void buildRequests4File(PreInitContext context, Path sql, BufferedWriter writer, DmlExplainStatistics statistics,
+                                    List<Set<SplitQueryType>> stmtTypeCollector) throws IOException {
         ExplainPlanSpi explainSpi = findExplainSpi(context.getDsConfig().getDataSourceType());
         if (explainSpi == null) {
             return;
@@ -292,6 +340,7 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
             .writer(writer)
             .maxStatements(maxStatements)
             .maxStatementBytes(maxStatementBytes)
+            .stmtTypeCollector(stmtTypeCollector)
             .build();
         try (Reader reader = context.openReader(sql)) {
             try (Stream<SplitScript> scripts = this.queryAnalysisService.analysisSplitStream(context.getDsConfig(), reader, Collections.emptyList(), 1, 0)) {
@@ -304,6 +353,13 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
     private void buildRequest4Script(DmlExplainPreInitHandlerState buildState, SplitScript script) {
         try {
             Set<SplitQueryType> queryTypes = script.getType();
+            // C12 D-07 (design D2): EVERY statement contributes its real type set to this round's
+            // collector — the isDml gate below filters EXPLAIN candidates only, never the risk
+            // signal (an ATTACHMENT's DROP TABLE must reach the final write-back). A null type set
+            // still consumes its slot: the statement COUNT stays real, its types stay unknown (C3).
+            if (buildState.getStmtTypeCollector() != null) {
+                buildState.getStmtTypeCollector().add(queryTypes);
+            }
             if (!isDml(queryTypes)) {
                 return;
             }

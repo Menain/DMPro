@@ -21,6 +21,8 @@ import java.util.Map;
 import java.util.Set;
 
 import com.clougence.clouddm.console.web.component.detectrule.SecRulesCheckResult;
+import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
+import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
 import com.clougence.clouddm.sdk.service.secrules.RuleLevel;
 import com.clougence.clouddm.sdk.sql.parser.SplitQueryType;
 import com.clougence.utils.StringUtils;
@@ -72,6 +74,27 @@ public final class RiskAssessor {
         String envName,
         String dsType,
         List<String> tables) {
+        return assess(statementTypes, ruleCheckResult, estimatedRows, config, envName, dsType, tables, null);
+    }
+
+    /**
+     * C12 D-06 (task 10-25-risk-recovery-signal-integrity, design D3) additive overload: the
+     * database-level context carrier. {@code tables} must carry ONLY provable table objects;
+     * {@code databases} feeds the ImpactScope.databases key and the honest 「涉及库 …(表对象未解析)」
+     * fallback copy when no table object could be resolved. The 7-arg shape above delegates here
+     * with databases=null (every pre-C12 call site and pin stays byte-identical).
+     *
+     * @param databases        database-level scope context; null/empty = none (no fallback copy)
+     */
+    public static RiskAssessment assess(
+        List<Set<SplitQueryType>> statementTypes,
+        SecRulesCheckResult ruleCheckResult,
+        Long estimatedRows,
+        RiskLevelConfig config,
+        String envName,
+        String dsType,
+        List<String> tables,
+        List<String> databases) {
 
         if (config == null) {
             config = new RiskLevelConfig();
@@ -104,7 +127,7 @@ public final class RiskAssessor {
         RiskLevel finalLevel = RiskLevel.max(typeLevel, hitLevel, rowLevel);
 
         // ---- Build ImpactScope ----
-        ImpactScope scope = buildScope(statementTypes, ruleCheckResult, estimatedRows, envName, dsType, tables);
+        ImpactScope scope = buildScope(statementTypes, ruleCheckResult, estimatedRows, envName, dsType, tables, databases);
 
         // ---- Human-readable text ----
         String readableText = buildReadableText(finalLevel, scope, ruleCheckResult);
@@ -269,7 +292,8 @@ public final class RiskAssessor {
         Long estimatedRows,
         String envName,
         String dsType,
-        List<String> tables) {
+        List<String> tables,
+        List<String> databases) {
 
         ImpactScope scope = new ImpactScope();
         scope.setEnvName(envName);
@@ -308,6 +332,13 @@ public final class RiskAssessor {
         if (tables != null) {
             for (String table : tables) {
                 scope.addTable(table);
+            }
+        }
+        // C12 D-06 (design D3): the database-level context rides its OWN additive carrier —
+        // it never enters tables (a dbName masquerading as a table object was the D-06 defect).
+        if (databases != null) {
+            for (String database : databases) {
+                scope.addDatabase(database);
             }
         }
 
@@ -376,9 +407,15 @@ public final class RiskAssessor {
             sb.append("，预估影响").append(formatNumber(scope.getEstimatedRows())).append("行");
         }
 
-        // Tables
+        // Tables — C12 D-06 (design D3): real table objects only; when none could be resolved but
+        // the database context is known, the honest DB-level fallback copy renders instead (a
+        // dbName is never presented as a table object). Stock scopes (tables=[库名] historical
+        // rows) render through the unchanged 涉及表 branch — read-side compatible, no special case.
         if (scope.getTables() != null && !scope.getTables().isEmpty()) {
             sb.append("，涉及表 ").append(String.join(", ", scope.getTables()));
+        } else if (scope.getDatabases() != null && !scope.getDatabases().isEmpty()) {
+            sb.append(DmI18nUtils.getMessage(I18nDmMsgKeys.RISK_IMPACT_DATABASES_UNRESOLVED.name(),
+                String.join(", ", scope.getDatabases())));
         }
 
         // Hit rules

@@ -19,8 +19,10 @@ import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.After;
 import org.junit.Before;
@@ -48,7 +50,10 @@ import com.clougence.clouddm.platform.dal.mapper.approval.DmApprovalProcessMappe
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalProcessActivityDO;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalProcessDO;
+import com.clougence.clouddm.platform.dal.model.approval.SqlContentType;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
+import com.clougence.clouddm.sdk.sql.parser.SplitQueryType;
+import com.clougence.clouddm.sdk.sql.parser.SplitScript;
 import com.clougence.utils.JsonUtils;
 
 /**
@@ -188,6 +193,168 @@ public class DmlExplainPreInitHandlerTest {
         ImpactScope writtenScope = JsonUtils.toObj(written.getImpactScope(), ImpactScope.class);
         assertEquals(Boolean.FALSE, writtenScope.getRowsEstimated());
         assertNull(writtenScope.getEstimatedRows());
+    }
+
+    // ==================== C12 D-07: the write-back consumes THIS ROUND's real signals ====================
+    // (task 10-25-risk-recovery-signal-integrity, design D2 — the split pass collects every
+    // statement's real type set; the stored-scope rebuild is the fallback ONLY, and its stmtCount
+    // is restored independently — never derived from the deduplicated display list, C3: a missing
+    // signal stays unknown, never a fake 0.)
+
+    @Test
+    public void writeBack_attachmentDropTable_consumesThisRoundTypes_finalLevelLifted() {
+        stubRealAssessor();
+        // ATTACHMENT creation shape: zero structural signals, the creation-time fake stmtCount=0
+        DmApprovalDO approval = attachmentTicket(creationFakeZeroScope());
+        when(approvalMapper.queryById(TICKET_ID)).thenReturn(approval);
+
+        List<Set<SplitQueryType>> actualThisRound = List.of(EnumSet.of(SplitQueryType.DROP_TABLE));
+        ReflectionTestUtils.invokeMethod(handler, "writeBackFinalRiskLevel",
+            newContext(approval), null, actualThisRound);
+
+        ApprovalMO written = captureWrittenMO();
+        // pre-C12 the empty stored summary re-assessed to LOW; the real this-round DROP_TABLE
+        // type lifts the final level (the type dimension reaches its honest CRITICAL arm)
+        assertEquals("CRITICAL", written.getRiskLevel());
+        ImpactScope writtenScope = JsonUtils.toObj(written.getImpactScope(), ImpactScope.class);
+        // the type signal comes from THIS round (the stored scope had none), count is real
+        assertEquals(List.of("DROP_TABLE"), writtenScope.getStmtTypes());
+        assertEquals(Integer.valueOf(1), writtenScope.getStmtCount());
+    }
+
+    @Test
+    public void writeBack_sameTypeThreeStatements_stmtCountRealNotDeduped() {
+        stubRealAssessor();
+        DmApprovalDO approval = attachmentTicket(creationFakeZeroScope());
+        when(approvalMapper.queryById(TICKET_ID)).thenReturn(approval);
+
+        List<Set<SplitQueryType>> actualThisRound = List.of(
+            EnumSet.of(SplitQueryType.UPDATE), EnumSet.of(SplitQueryType.UPDATE), EnumSet.of(SplitQueryType.UPDATE));
+        ReflectionTestUtils.invokeMethod(handler, "writeBackFinalRiskLevel",
+            newContext(approval), null, actualThisRound);
+
+        ImpactScope writtenScope = JsonUtils.toObj(captureWrittenMO().getImpactScope(), ImpactScope.class);
+        // the true statement count — NEVER the deduplicated stmtTypes list length
+        assertEquals(Integer.valueOf(3), writtenScope.getStmtCount());
+        // the display list keeps its dedup semantics (unchanged contract)
+        assertEquals(List.of("UPDATE"), writtenScope.getStmtTypes());
+    }
+
+    @Test
+    public void writeBack_signalsUnavailable_attachment_stmtCountUnknownNeverFakeZero() {
+        stubRealAssessor();
+        DmApprovalDO approval = attachmentTicket(creationFakeZeroScope());
+        when(approvalMapper.queryById(TICKET_ID)).thenReturn(approval);
+
+        // the split pass never ran (no EXPLAIN SPI for the dialect) → empty this-round signals
+        ReflectionTestUtils.invokeMethod(handler, "writeBackFinalRiskLevel",
+            newContext(approval), null, new ArrayList<Set<SplitQueryType>>());
+
+        ApprovalMO written = captureWrittenMO();
+        assertEquals("LOW", written.getRiskLevel()); // the legacy fallback level behavior
+        ImpactScope writtenScope = JsonUtils.toObj(written.getImpactScope(), ImpactScope.class);
+        // C3: an ATTACHMENT had NO creation-time analysis — the count is structurally unknown;
+        // neither the creation fake 0 nor the assess-derived 0 may land on the carrier
+        assertNull(writtenScope.getStmtCount());
+    }
+
+    @Test
+    public void writeBack_signalsUnavailable_inline_keepsCreationTimeRealCount() {
+        stubRealAssessor();
+        // INLINE creation shape: real types analyzed at creation (deduplicated display list of
+        // ONE distinct type) + the REAL creation-time count of 5 same-type statements
+        ImpactScope stored = new ImpactScope();
+        stored.addStmtType("UPDATE");
+        stored.setStmtCount(5);
+        stored.addTable("db.t1");
+        stored.setRowsEstimated(false);
+        DmApprovalDO approval = new DmApprovalDO();
+        approval.setId(TICKET_ID);
+        approval.setPrimaryUid("puid-001");
+        approval.setEnvName("dev");
+        approval.setLevels(List.of("5"));
+        approval.setContentType(SqlContentType.INLINE);
+        ApprovalMO mo = new ApprovalMO();
+        mo.setRiskLevel("MEDIUM");
+        mo.setImpactScope(JsonUtils.toJson(stored));
+        approval.setTicketInfo(JsonUtils.toJson(mo));
+        when(approvalMapper.queryById(TICKET_ID)).thenReturn(approval);
+
+        ReflectionTestUtils.invokeMethod(handler, "writeBackFinalRiskLevel",
+            newContext(approval), null, new ArrayList<Set<SplitQueryType>>());
+
+        ApprovalMO written = captureWrittenMO();
+        assertEquals("LOW", written.getRiskLevel()); // legacy fallback level behavior unchanged
+        ImpactScope writtenScope = JsonUtils.toObj(written.getImpactScope(), ImpactScope.class);
+        // pre-C12 the rebuild collapsed the count to the deduplicated list length (1); the
+        // creation-time real count is restored independently instead
+        assertEquals(Integer.valueOf(5), writtenScope.getStmtCount());
+        assertEquals(List.of("db.t1"), writtenScope.getTables());
+    }
+
+    @Test
+    public void splitPass_collectsEveryStatementType_dmlGateFiltersExplainCandidatesOnly() {
+        // the collection seam: EVERY split statement contributes its real type set (a non-DML
+        // DROP TABLE is the D-07 headline case); the isDml gate filters EXPLAIN candidates only
+        DmApprovalDO approval = new DmApprovalDO();
+        approval.setId(TICKET_ID);
+        PreInitContext context = newContext(approval);
+        List<Set<SplitQueryType>> collector = new ArrayList<>();
+        DmlExplainPreInitHandlerState state = DmlExplainPreInitHandlerState.builder()
+            .context(context)
+            .statistics(new DmlExplainStatistics())
+            .maxStatements(0) // every DML candidate skips by count → no async explain submit
+            .maxStatementBytes(1024L * 1024)
+            .stmtTypeCollector(collector)
+            .build();
+        SplitScript drop = new SplitScript(EnumSet.of(SplitQueryType.DROP_TABLE), "DROP TABLE t", null);
+        SplitScript update = new SplitScript(EnumSet.of(SplitQueryType.UPDATE), "UPDATE t SET a=1 WHERE id=1", null);
+        update.setIndex(1);
+
+        ReflectionTestUtils.invokeMethod(handler, "buildRequest4Script", state, drop);
+        ReflectionTestUtils.invokeMethod(handler, "buildRequest4Script", state, update);
+
+        assertEquals(2, collector.size());
+        assertTrue(collector.get(0).contains(SplitQueryType.DROP_TABLE)); // non-DML collected too
+        assertTrue(collector.get(1).contains(SplitQueryType.UPDATE));
+        assertEquals(1, state.getStatistics().getDmlCount());
+        assertEquals(1, state.getStatistics().getSkippedByCount());
+    }
+
+    private void stubRealAssessor() {
+        when(riskAssessmentService.assess(any(), anyLong(), anyList(), any(), any(), any(), any(), anyList()))
+            .thenAnswer(inv -> RiskAssessor.assess(inv.getArgument(2), inv.getArgument(3), inv.getArgument(4),
+                new RiskLevelConfig(), inv.getArgument(5), inv.getArgument(6), inv.getArgument(7)));
+    }
+
+    private ApprovalMO captureWrittenMO() {
+        ArgumentCaptor<DmApprovalDO> updateCaptor = ArgumentCaptor.forClass(DmApprovalDO.class);
+        verify(approvalMapper).updateById(updateCaptor.capture());
+        return JsonUtils.toObj(updateCaptor.getValue().getTicketInfo(), ApprovalMO.class);
+    }
+
+    private static DmApprovalDO attachmentTicket(ImpactScope creationScope) {
+        DmApprovalDO approval = new DmApprovalDO();
+        approval.setId(TICKET_ID);
+        approval.setPrimaryUid("puid-001");
+        approval.setEnvName("dev");
+        approval.setLevels(List.of("5"));
+        approval.setContentType(SqlContentType.ATTACHMENT);
+        ApprovalMO mo = new ApprovalMO();
+        mo.setRiskLevel("LOW");
+        mo.setImpactScope(JsonUtils.toJson(creationScope));
+        approval.setTicketInfo(JsonUtils.toJson(mo));
+        return approval;
+    }
+
+    /** the v1 ATTACHMENT creation shape: no analysis ran → the fake stmtCount=0 empty scope. */
+    private static ImpactScope creationFakeZeroScope() {
+        ImpactScope scope = new ImpactScope();
+        scope.setStmtCount(0);
+        scope.setDdlCount(0);
+        scope.setDmlCount(0);
+        scope.setRowsEstimated(false);
+        return scope;
     }
 
     // ==================== fixtures ====================

@@ -181,8 +181,14 @@ public final class RecoveryTypeInferrer {
                 List<String> types = new ArrayList<>();
                 for (Object s : stmtList) {
                     if (s instanceof Map<?, ?> sm) {
+                        // C12 D-01 (design D1): consume the additive "types" full set with the
+                        // single-point fallback to the legacy "type" single value (stock JSON has
+                        // no "types" key → [type], behavior byte-identical to the pre-C12 read);
+                        // the positional entry stays ONE per statement (gradingType representative)
+                        // so the companion-view alignment is preserved.
                         Object t = sm.get("type");
-                        types.add(t != null ? String.valueOf(t) : null);
+                        types.add(gradingType(stmtTypeNames(toStringList(sm.get("types")),
+                            t != null ? String.valueOf(t) : null)));
                     }
                 }
                 group.setStatementTypes(types);
@@ -203,6 +209,71 @@ public final class RecoveryTypeInferrer {
             log.warn("[RecoveryTypeInferrer] unparsable precheck_result for recovery grading (group signals degraded)", e);
         }
         return group;
+    }
+
+    // ==================== C12 signal-carrier read side (task 10-25-risk-recovery-signal-integrity, design D1) ====================
+
+    /**
+     * The SINGLE-POINT full-set fallback rule of the per-statement type carrier: the additive
+     * ordered {@code types} full set when present, else the legacy single {@code type} projection
+     * wrapped as a one-element list. Stock precheck JSON / VO shapes (no "types" key) read
+     * EXACTLY as before (read-time fallback, never backfilled — the C10 stock discipline).
+     * Every reader of precheck statement types (the fresh-GroupResult path and the stored-JSON
+     * path in the risk AND recovery consumers) calls this one method — the fallback rule is
+     * deliberately never re-implemented per consumer (禁止三处各写一份). Never throws:
+     * null/blank input degrades to an empty list (honest "no signal").
+     */
+    public static List<String> stmtTypeNames(List<String> types, String type) {
+        if (types != null) {
+            List<String> names = new ArrayList<>(types.size());
+            for (String t : types) {
+                if (StringUtils.isNotBlank(t)) {
+                    names.add(t);
+                }
+            }
+            if (!names.isEmpty()) {
+                return names;
+            }
+        }
+        if (StringUtils.isNotBlank(type)) {
+            return List.of(type);
+        }
+        return List.of();
+    }
+
+    /**
+     * The grading representative of ONE statement's full type set for the positional
+     * {@link Group#statementTypes} carrier: the arm-1 DATA-DESTRUCTION member when present (the
+     * grading-decisive sub-operation — this is what makes the IRREVERSIBLE first-hit branch
+     * reachable for a compound {@code ALTER TABLE … DROP COLUMN} WITHOUT touching the ladder),
+     * else the main (first) type. Exactly ONE entry per statement keeps the positional contract,
+     * so the per-statement companion view stays aligned 1:1 with the generator entries and the
+     * routed segments (the C10 M2 view contract — the full-set DISPLAY is a registered future UI
+     * increment, design D5). Never throws: null/empty → null (the positional placeholder of a
+     * statement without any type signal keeps its pre-C12 semantics).
+     */
+    public static String gradingType(List<String> fullTypes) {
+        if (fullTypes == null || fullTypes.isEmpty()) {
+            return null;
+        }
+        for (String t : fullTypes) {
+            if (t != null && IRREVERSIBLE_STMT_TYPES.contains(t)) {
+                return t;
+            }
+        }
+        return fullTypes.get(0);
+    }
+
+    /** Lenient JSON-array → String-list read for the stored precheck_result carrier. */
+    private static List<String> toStringList(Object raw) {
+        if (!(raw instanceof List<?> list)) {
+            return null;
+        }
+        List<String> names = new ArrayList<>(list.size());
+        for (Object o : list) {
+            names.add(o != null ? String.valueOf(o) : null);
+        }
+        return names;
     }
 
     // ==================== ladder ====================

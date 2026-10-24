@@ -45,6 +45,13 @@ public class GovTicketV2CheckVO {
         private Long    estimatedRows;    // sum of per-statement EXPLAIN estimates
         private Boolean rowsEstimated;    // false if any statement failed/unsupported
 
+        // C12 D-06 (task 10-25-risk-recovery-signal-integrity, design D3): the PROVABLE change
+        // target table objects (dot-joined qualified names from the precheck behavior analysis) —
+        // additive; null/empty = unresolved. The risk ImpactScope "涉及表" is built from this list
+        // ONLY; dbName is the database context and must never masquerade as a table object (the
+        // D-06 defect) — it rides the additive ImpactScope.databases carrier instead.
+        private List<String> tables;
+
         // B6 M1 ghost auto-route evaluation (additive; null/empty = no ghost evaluation took
         // place — non-PRE_DDL, switch off, non-MySQL or no ALTER candidate). Display carrier:
         // serialized into the group's precheck_result JSON under the same "ghostRoutes" key.
@@ -208,7 +215,18 @@ public class GovTicketV2CheckVO {
     @Setter
     public static class StmtPreview {
         private int     index;
-        private String  type;     // SplitQueryType name
+        /** SplitQueryType name — the DISPLAY main-type projection (first item of the full set;
+         *  the frontend/detail contract stays on this single value, C12 design D1). */
+        private String  type;
+        /**
+         * C12 (task 10-25-risk-recovery-signal-integrity, design D1): the ORDERED FULL type set
+         * (SplitQueryType names, parser LinkedHashSet order) — the risk/recovery DECISION carrier
+         * (a compound {@code ALTER TABLE … DROP COLUMN} keeps BOTH ALTER_TABLE and DROP_COLUMN
+         * instead of collapsing to the first item). Additive: null on stock shapes; readers fall
+         * back to {@code [type]} via the single-point
+         * {@code RecoveryTypeInferrer.stmtTypeNames} rule (no backfill, read-time fallback).
+         */
+        private List<String> types;
         private String  sql;      // truncated for display
     }
 

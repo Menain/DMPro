@@ -337,6 +337,33 @@ public class GhostGroupListTest {
         assertEquals("db-1", list.get(0).getDbName());
     }
 
+    // ==================== C12 D-01: read-time projection consumes the "types" full set ====================
+
+    @Test
+    public void recoveryStatements_compoundAlterTypesJson_gradingRepresentativeRowAligned() {
+        // C12 (task 10-25-risk-recovery-signal-integrity, design D1): the read-time recompute
+        // inherits the additive "types" full set — a compound ALTER…DROP COLUMN surfaces its
+        // GRADING REPRESENTATIVE (the arm-1 destructive member) with the IRREVERSIBLE row, and
+        // exactly ONE row per statement stays positionally aligned (the full-set per-type display
+        // is the registered future UI increment, design D5 — not this projection). The legacy
+        // single-value statement next to it reads through the [type] fallback unchanged.
+        DmTicketDbStmtDO g = group(GHOST_GROUP_ID);
+        g.setPrecheckResult("{\"checkStatus\":\"PASS\",\"changeType\":\"MIXED\","
+            + "\"statements\":[{\"index\":0,\"type\":\"ALTER_TABLE\",\"types\":[\"ALTER_TABLE\",\"DROP_COLUMN\"],\"sql\":\"…\"},"
+            + "{\"index\":1,\"type\":\"UPDATE\",\"sql\":\"…\"}]}");
+        when(stmtMapper.queryByTicketId(TICKET_ID)).thenReturn(List.of(g, group(PLAIN_GROUP_ID)));
+
+        List<GovTicketV2GroupVO.RecoveryStmtVO> views = service.groupList(PUID, UID, TICKET_ID).get(0).getRecoveryStatements();
+
+        assertEquals(2, views.size());
+        assertEquals(Integer.valueOf(0), views.get(0).getIndex());
+        assertEquals("DROP_COLUMN", views.get(0).getType());
+        assertEquals("IRREVERSIBLE", views.get(0).getInferredRecovery());
+        // alignment intact: the stock-shaped statement keeps its own position and main type
+        assertEquals(Integer.valueOf(1), views.get(1).getIndex());
+        assertEquals("UPDATE", views.get(1).getType());
+    }
+
     // ==================== fixtures ====================
 
     private DmApprovalDO ticket(List<Boolean> ghostFlags) {

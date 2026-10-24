@@ -34,11 +34,16 @@ import lombok.Setter;
  *   "stmtCount": 3, "ddlCount": 1, "dmlCount": 2,
  *   "estimatedRows": 50000, "rowsEstimated": true,
  *   "tables": ["db.t1"], "stmtTypes": ["DELETE","UPDATE"],
+ *   "databases": ["db"],
  *   "hitRules": [{"rule":"rule_delete_001","level":"FAILURE","message":"..."}]
  * }
  * }</pre>
  * <p>
  * Old rows without this field are null-safe (@JsonIgnoreProperties precedent from ApprovalMO).
+ * <p>
+ * C12 D-06 (task 10-25-risk-recovery-signal-integrity, design D3): {@code tables} carries ONLY
+ * provable table objects; the database-level context rides the additive {@code databases} key
+ * (stock rows without it stay null — read-side compatible, never backfilled).
  */
 @Getter
 @Setter
@@ -57,6 +62,12 @@ public class ImpactScope {
     private Boolean rowsEstimated;
 
     private List<String>     tables;
+    /**
+     * C12 D-06 (design D3): the database-level scope context (additive) — rendered as the honest
+     * 「涉及库 …(表对象未解析)」fallback copy ONLY when {@link #tables} is empty; never a table
+     * substitute in the tables carrier itself.
+     */
+    private List<String>     databases;
     private List<String>     stmtTypes;
     private List<HitRuleRef> hitRules;
 
@@ -69,6 +80,18 @@ public class ImpactScope {
         }
         if (!this.tables.contains(table)) {
             this.tables.add(table);
+        }
+    }
+
+    public void addDatabase(String database) {
+        if (database == null || database.isEmpty()) {
+            return;
+        }
+        if (this.databases == null) {
+            this.databases = new ArrayList<>();
+        }
+        if (!this.databases.contains(database)) {
+            this.databases.add(database);
         }
     }
 
@@ -131,6 +154,11 @@ public class ImpactScope {
         if (other.tables != null) {
             for (String t : other.tables) {
                 this.addTable(t);
+            }
+        }
+        if (other.databases != null) {
+            for (String d : other.databases) {
+                this.addDatabase(d);
             }
         }
         if (other.stmtTypes != null) {

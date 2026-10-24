@@ -66,9 +66,30 @@ public class RiskAssessmentService {
         String envName,
         String dsType,
         List<String> tables) {
+        return assess(puid, envId, statementTypes, ruleCheckResult, estimatedRows, envName, dsType, tables, null);
+    }
+
+    /**
+     * C12 D-06 (task 10-25-risk-recovery-signal-integrity, design D3) additive overload: the
+     * database-level context carrier for the honest 「涉及库」 fallback copy — {@code tables} must
+     * carry ONLY provable table objects (never dbName placeholders). The 8-arg shape above
+     * delegates here with databases=null (every pre-C12 call site keeps its exact behavior).
+     *
+     * @param databases        database-level scope context; null/empty = none
+     * @return non-null {@link RiskAssessment}
+     */
+    public RiskAssessment assess(
+        String puid, long envId,
+        List<Set<SplitQueryType>> statementTypes,
+        SecRulesCheckResult ruleCheckResult,
+        Long estimatedRows,
+        String envName,
+        String dsType,
+        List<String> tables,
+        List<String> databases) {
 
         RiskLevelConfig config = resolveConfig(puid, envId);
-        return RiskAssessor.assess(statementTypes, ruleCheckResult, estimatedRows, config, envName, dsType, tables);
+        return RiskAssessor.assess(statementTypes, ruleCheckResult, estimatedRows, config, envName, dsType, tables, databases);
     }
 
     /**

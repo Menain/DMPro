@@ -35,7 +35,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
+import com.clougence.clouddm.console.web.component.analysis.AnalysisQueryOptions;
 import com.clougence.clouddm.console.web.component.analysis.AnalysisRuleOptions;
+import com.clougence.clouddm.console.web.component.analysis.QueryAnalysisFeature;
 import com.clougence.clouddm.console.web.component.analysis.QueryAnalysisService;
 import com.clougence.clouddm.console.web.component.approval.ApprovalFlowService;
 import com.clougence.clouddm.console.web.component.approval.model.ApprovalMO;
@@ -87,10 +89,14 @@ import com.clougence.clouddm.platform.dal.model.govticket.DmTicketStmtRevisionDO
 import com.clougence.clouddm.platform.dal.model.secrule.WarnLevel;
 import com.clougence.clouddm.platform.dal.model.system.DmSysEnvDO;
 import com.clougence.clouddm.sdk.execute.session.QueryArg;
+import com.clougence.clouddm.sdk.execute.session.QueryRequest;
 import com.clougence.clouddm.sdk.security.auth.AuthKind;
 import com.clougence.clouddm.sdk.security.auth.def.SecDataAuthLabel;
 import com.clougence.clouddm.sdk.service.secrules.Requester;
 import com.clougence.clouddm.sdk.service.secrules.RuleLevel;
+import com.clougence.clouddm.sdk.sql.analysis.behavior.BehaviorAction;
+import com.clougence.clouddm.sdk.sql.analysis.behavior.BehaviorRelation;
+import com.clougence.clouddm.sdk.sql.analysis.behavior.TargetType;
 import com.clougence.clouddm.sdk.sql.parser.SplitScript;
 import com.clougence.clouddm.sdk.sql.parser.SplitQueryType;
 import com.clougence.schema.umi.struts.UmiTypes;
@@ -346,8 +352,9 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             }
         }
         // C10 (design D3/D4): recovery-type grading — the pure ladder over the in-transaction
-        // signals (statements[].type / segments / merged changeType / material source), landed on
-        // the SAME INSERT row (dm_approval.recovery_type). Never throws (inferrer degrades).
+        // signals (statements[].types full set — C12 D-01 / segments / merged changeType /
+        // material source), landed on the SAME INSERT row (dm_approval.recovery_type). Never
+        // throws (inferrer degrades).
         ticket.setRecoveryType(inferRecoveryTypeFromPrechecks(prechecks, mo.getRollBackSqlGenerated(),
             rollbackUserProvided, rollbackGen).getRecoveryType());
         // Risk assessment (design D2: synchronous in submit transaction)
@@ -1984,6 +1991,18 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             GovTicketV2CheckVO.StmtPreview sp = new GovTicketV2CheckVO.StmtPreview();
             sp.setIndex((int) script.getIndex());
             sp.setType(types != null && !types.isEmpty() ? types.iterator().next().name() : "UNKNOWN");
+            // C12 D-01 (design D1): the ORDERED FULL type set is the decision/persistence carrier —
+            // a compound ALTER…DROP COLUMN keeps BOTH members (the old first-item collapse made the
+            // DROP_COLUMN risk dimension and the IRREVERSIBLE recovery branch unreachable in the
+            // production chain). `type` above stays the first item (display main-type projection,
+            // frontend contract unchanged).
+            if (types != null && !types.isEmpty()) {
+                List<String> typeNames = new ArrayList<>(types.size());
+                for (SplitQueryType t : types) {
+                    typeNames.add(t.name());
+                }
+                sp.setTypes(typeNames);
+            }
             String sqlPreview = script.getScript();
             sp.setSql(sqlPreview.length() > 500 ? sqlPreview.substring(0, 500) : sqlPreview);
             stmtPreviews.add(sp);
@@ -2044,6 +2063,16 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             }
             result.setErrorMessage(String.join("; ", failures));
             return result;
+        }
+
+        // Step 3.5 (C12 D-06, design D3): the PROVABLE change-target table objects — one local
+        // behavior-analysis pass over the same SQL (the QueryAnalysisService seam the row
+        // estimator already uses; zero remote calls). Degradation contract like Step 4: a
+        // failure leaves the tables unresolved (the honest 「涉及库」 fallback copy owns the
+        // unknown), NEVER blocks submission, and dbName is never substituted as a table object.
+        List<String> targetTables = collectTargetTables(dsConfig, sqlContent, uid, dsId, levelsParam);
+        if (!targetTables.isEmpty()) {
+            result.setTables(targetTables);
         }
 
         // Step 4: EXPLAIN row estimation (design D3) — degradation contract: never blocks submission.
@@ -2708,6 +2737,74 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
     }
 
     /**
+     * C12 D-06 (task 10-25-risk-recovery-signal-integrity, design D3): the provable change-target
+     * TABLE objects of one group's SQL — the behavior-analysis subjects (the same
+     * {@code analysisRequestsStream} product the PRE_INIT behavior handler and the row estimator
+     * consume), filtered to objectType == Table and non-READ actions, rendered as dot-joined
+     * qualified names ({@code /db/t1/} → {@code db.t1}; the parser resolves unqualified names
+     * against the group's levels, so the qualifier context is carried). NEVER THROWS: any
+     * analysis failure degrades to the tables collected so far (possibly empty = unresolved —
+     * the C3 honest-unknown discipline; a dbName placeholder is FORBIDDEN). Deduplicated,
+     * statement order preserved.
+     */
+    private List<String> collectTargetTables(DataSourceConfig dsConfig, String sqlContent, String uid,
+                                             long dsId, Map<UmiTypes, Object> levelsParam) {
+        List<String> tables = new ArrayList<>();
+        try {
+            AnalysisQueryOptions options = AnalysisQueryOptions.builder()
+                .currentUid(uid)
+                .dataSourceId(dsId)
+                .levels(levelsParam)
+                .skip(QueryAnalysisFeature.REWRITE, QueryAnalysisFeature.LINEAGE, QueryAnalysisFeature.MASKING)
+                .build();
+            try (StringReader reader = new StringReader(sqlContent);
+                 Stream<QueryRequest> requests = queryAnalysisService.analysisRequestsStream(
+                     dsConfig, reader, Collections.emptyList(), 1, 0, options)) {
+                if (requests == null) {
+                    return tables;
+                }
+                requests.forEachOrdered(request -> {
+                    if (request == null || request.getRelations() == null) {
+                        return;
+                    }
+                    for (BehaviorRelation relation : request.getRelations()) {
+                        if (relation == null || relation.getSubject() == null
+                                || relation.getSubject().getObjectType() != TargetType.Table
+                                || relation.getAction() == BehaviorAction.READ) {
+                            continue;
+                        }
+                        String name = targetTableDisplayName(relation.getSubject().getObjectPath());
+                        if (name != null && !tables.contains(name)) {
+                            tables.add(name);
+                        }
+                    }
+                });
+            }
+        } catch (Exception e) {
+            log.warn("[GovTicketV2] target table collection degraded, tables stay unresolved", e);
+        }
+        return tables;
+    }
+
+    /** {@code /db/schema/t1/} → {@code db.schema.t1} (blank/root path → null = unresolved). */
+    private static String targetTableDisplayName(String objectPath) {
+        if (StringUtils.isBlank(objectPath)) {
+            return null;
+        }
+        String normalized = objectPath.trim();
+        while (normalized.startsWith("/")) {
+            normalized = normalized.substring(1);
+        }
+        while (normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        if (normalized.isEmpty()) {
+            return null;
+        }
+        return normalized.replace('/', '.');
+    }
+
+    /**
      * Precheck FAIL → the whole-ticket rejection exception (submit + resubmit loops share this
      * single shape). N2 (design §8.2, 未决⑦ 定形): a DML_NO_KEY failure is thrown TYPED — the
      * submit boundaries (GovTicketV2Controller + the open-API submitTicket) catch the type to
@@ -2737,6 +2834,13 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
                 Map<String, Object> s = new HashMap<>();
                 s.put("index", sp.getIndex());
                 s.put("type", sp.getType());
+                // C12 D-01 (design D1): additive "types" full set — the decision carrier persisted
+                // alongside the legacy "type" main-type projection (old readers untouched; stock
+                // rows without the key fall back to [type] at read time via the single-point
+                // RecoveryTypeInferrer.stmtTypeNames rule — no backfill).
+                if (sp.getTypes() != null && !sp.getTypes().isEmpty()) {
+                    s.put("types", sp.getTypes());
+                }
                 s.put("sql", sp.getSql());
                 stmts.add(s);
             }
@@ -3198,7 +3302,15 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         if (gr.getStatements() != null) {
             List<String> types = new ArrayList<>();
             for (GovTicketV2CheckVO.StmtPreview sp : gr.getStatements()) {
-                types.add(sp != null ? sp.getType() : null);
+                // C12 D-01 (design D1): the full-set read via the single-point fallback
+                // (stmtTypeNames) + ONE positional grading representative per statement
+                // (gradingType — the arm-1 destructive member wins, so a compound
+                // ALTER…DROP COLUMN grades IRREVERSIBLE; view alignment preserved).
+                types.add(sp != null
+                    ? com.clougence.clouddm.console.web.component.governance.RecoveryTypeInferrer.gradingType(
+                        com.clougence.clouddm.console.web.component.governance.RecoveryTypeInferrer
+                            .stmtTypeNames(sp.getTypes(), sp.getType()))
+                    : null);
             }
             g.setStatementTypes(types);
         }
@@ -3317,19 +3429,25 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         long totalEstimatedRows = 0;
         boolean anyRowsEstimated = false;
         java.util.List<String> tables = new java.util.ArrayList<>();
+        java.util.List<String> databases = new java.util.ArrayList<>();
 
         for (GroupPrecheck pc : prechecks) {
             GovTicketV2CheckVO.GroupResult gr = pc.result;
             if (gr == null) {
                 continue;
             }
-            // Reconstruct statement types
+            // Reconstruct statement types — C12 D-01 (design D1): the FULL per-statement type set
+            // (additive "types" carrier; the stock single-value shape falls back via the
+            // single-point stmtTypeNames rule). RiskAssessor's type dimension takes the max
+            // severity across each statement's set (its DROP_COLUMN→HIGH switch arm becomes
+            // reachable; the assessor body is untouched).
             if (gr.getStatements() != null) {
                 for (GovTicketV2CheckVO.StmtPreview sp : gr.getStatements()) {
                     java.util.Set<SplitQueryType> types = new java.util.HashSet<>();
-                    if (sp.getType() != null) {
+                    for (String name : com.clougence.clouddm.console.web.component.governance.RecoveryTypeInferrer
+                            .stmtTypeNames(sp != null ? sp.getTypes() : null, sp != null ? sp.getType() : null)) {
                         try {
-                            types.add(SplitQueryType.valueOf(sp.getType()));
+                            types.add(SplitQueryType.valueOf(name));
                         } catch (Exception ignored) {
                             // unknown type
                         }
@@ -3353,14 +3471,25 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
                 totalEstimatedRows += gr.getEstimatedRows();
                 anyRowsEstimated = true;
             }
-            // Collect table names (use dbName as context)
-            if (StringUtils.isNotBlank(gr.getDbName())) {
-                tables.add(gr.getDbName());
+            // C12 D-06 (design D3): the impact scope's tables carry ONLY the provable change
+            // target objects resolved at precheck — the old `tables.add(gr.getDbName())`
+            // placeholder made every group "involve" its own database name as a fake table
+            // object. The database context rides the additive databases carrier instead; an
+            // unresolved group honestly contributes no tables (the 「涉及库」 fallback copy).
+            if (gr.getTables() != null) {
+                for (String t : gr.getTables()) {
+                    if (StringUtils.isNotBlank(t) && !tables.contains(t)) {
+                        tables.add(t);
+                    }
+                }
+            }
+            if (StringUtils.isNotBlank(gr.getDbName()) && !databases.contains(gr.getDbName())) {
+                databases.add(gr.getDbName());
             }
         }
 
         Long estimatedRows = anyRowsEstimated ? totalEstimatedRows : null;
         return riskAssessmentService.assess(
-            puid, envId, allStmtTypes, mergedRules, estimatedRows, envName, dsType, tables);
+            puid, envId, allStmtTypes, mergedRules, estimatedRows, envName, dsType, tables, databases);
     }
 }
