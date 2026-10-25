@@ -119,7 +119,7 @@
 #### E9-10 MCP 注册面抽查(@McpTool 全集)
 
 - 出处:survey E9(McpToolsController `/api/mcp`,@McpTool 注册面);DbChangeOpenApi 源码(15 端点均带 @McpTool 注解,i18n key M_DBCHANGE_* 实存)。
-- **C14 修复注记(2026-10-25,D-09=静态审查 F-89)**:修复前 MCP 内部转发客户端(OpenApiHttpClient)仅携三参签名(无 Timestamp/BodyDigest),tools/call 一律被开放面五参硬切拒绝(HTTP 499)——**步骤 2「经 MCP 面调一读端点」在修复前必失败**(tools/list 不受影响);修复后转发对实际发送 body 求 SHA-256 摘要+当前时间戳、五参签名与服务器端 OpenApiSigner 同源,服务端校验零改动(旧协议照拒);MCP 入站面三参签名(F-90)本期裁决不动。自动化 pin=OpenApiHttpClientSignatureTest 9(五参形状/真拦截器通过/修复前三参 499 判别臂/篡改 497 判别臂);步骤 2 真调用执行载体=IS-MCP-1(integration-scenarios §7),commit 留位____。
+- **C14 修复注记(2026-10-25,D-09=静态审查 F-89)**:修复前 MCP 内部转发客户端(OpenApiHttpClient)仅携三参签名(无 Timestamp/BodyDigest),tools/call 一律被开放面五参硬切拒绝(HTTP 499)——**步骤 2「经 MCP 面调一读端点」在修复前必失败**(tools/list 不受影响);修复后转发对实际发送 body 求 SHA-256 摘要+当前时间戳、五参签名与服务器端 OpenApiSigner 同源,服务端校验零改动(旧协议照拒);MCP 入站面三参签名(F-90)本期裁决不动。自动化 pin=OpenApiHttpClientSignatureTest 9(五参形状/真拦截器通过/修复前三参 499 判别臂/篡改 497 判别臂);步骤 2 真调用执行载体=IS-MCP-1(integration-scenarios §7),commit `194c7f3d`。
 - Purpose:15 端点的 MCP 工具注册完整(i18n key 无缺失=启动无 log.error 噪声,database-guidelines i18n Gotcha 同族);MCP 面调用与 HTTP 面同守卫(签名/租户/前置状态不因入口不同而放松)。
 - Steps:1)MCP 工具清单口径核对(注册数=15,i18n 键双语存在);2)经 MCP 面(如环境可达)调一读端点→与 HTTP 面同响应;3)MCP 面不可达→SKIP 登记(替代验证=@McpTool 注解与 HTTP 端点一一对账,源码口径)。
 - Expected:注册全集齐;守卫同构或 SKIP 有替代。
