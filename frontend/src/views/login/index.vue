@@ -20,11 +20,21 @@
 
     <div class="login-panel">
       <div class="panel-header">
-        <h2 class="panel-title">{{ showMfa ? $t('duo-yin-zi-ren-zheng-yan-zheng-ma') : currentLoginTitle }}</h2>
-        <p class="panel-subtitle" v-if="!showMfa && !isCompletionMode">{{ $t('deng-lu-miao-shu') }}</p>
+        <h2 class="panel-title">{{ panelTitle }}</h2>
+        <p class="panel-subtitle" v-if="!showMfa && !isCompletionMode && !isDirectOidcMode">{{ $t('deng-lu-miao-shu') }}</p>
       </div>
       <div class="panel-body">
-        <div class="input-wrapper mt-4" :class="{ 'is-completion': isCompletionMode }" v-if="!showMfa">
+        <div class="direct-oidc-panel" v-if="isDirectOidcMode">
+          <template v-if="directOidcError">
+            <p class="direct-oidc-error">{{ directOidcError }}</p>
+            <router-link class="direct-oidc-fallback" :to="{ name: 'DoLogin' }">{{ $t('shi-yong-zhang-hao-mi-ma-deng-lu') }}</router-link>
+          </template>
+          <div class="direct-oidc-loading" v-else>
+            <a-spin size="large" />
+            <p class="direct-oidc-loading-text">{{ $t('zheng-zai-tiao-zhuan-tong-yi-ren-zheng') }}</p>
+          </div>
+        </div>
+        <div class="input-wrapper mt-4" :class="{ 'is-completion': isCompletionMode }" v-if="!showMfa && !isDirectOidcMode">
           <template v-if="isCompletionMode">
             <div class="floating-field" :class="{ 'has-value': loginForm.registerInfo.name }">
               <span class="floating-label">{{ optionalLabel($t('yong-hu-ming')) }}</span>
@@ -105,7 +115,7 @@
           </a-button>
         </div>
         <a-button
-          v-if="!showMfa && !isCompletionMode && !isJumpLogin(currentLoginType)"
+          v-if="!showMfa && !isCompletionMode && !isDirectOidcMode && !isJumpLogin(currentLoginType)"
           :disabled="loginLoading || !currentLoginDef.available"
           :loading="loginLoading"
           type="primary"
@@ -131,7 +141,7 @@
             {{ $t('shao-hou-chu-li') }}
           </a-button>
         </div>
-        <div class="login-provider-switcher" v-if="!showMfa && !isCompletionMode && loginDef.length > 1">
+        <div class="login-provider-switcher" v-if="!showMfa && !isCompletionMode && !isDirectOidcMode && loginDef.length > 1">
           <button
             v-for="item in loginDef"
             :key="item.loginType"
@@ -190,6 +200,22 @@ export default {
     currentLoginTitle() {
       return this.$t('huan-ying-hui-lai');
     },
+    panelTitle() {
+      if (this.showMfa) {
+        return this.$t('duo-yin-zi-ren-zheng-yan-zheng-ma');
+      }
+      if (this.isDirectOidcMode) {
+        return this.$t('tong-yi-ren-zheng-deng-lu');
+      }
+      return this.currentLoginTitle;
+    },
+    isDirectOidcMode() {
+      return Boolean(this.$route.meta.directOidc) && !this.showMfa && !this.isCompletionMode;
+    },
+    hasCallbackQuery() {
+      const query = this.$route.query || {};
+      return Boolean(query.token || query.mfa === '1' || query.error);
+    },
     accountLabel() {
       if (this.currentLoginType === LOGIN_TYPE.LOGIN_PASSWORD) {
         return `${this.$t('zhang-hao')}/${this.$t('you-xiang')}/${this.$t('shou-ji-hao')}`;
@@ -221,6 +247,9 @@ export default {
       showMfa: false,
       mfaInvalidMode: false,
       loginCallbackData: {},
+      directOidcTriggered: false,
+      directOidcError: '',
+      loginDefResolved: false,
       completionErrors: {
         phone: '',
         email: ''
@@ -237,6 +266,18 @@ export default {
         features: {}
       }
     };
+  },
+  watch: {
+    // /login 与 /dologin 复用同一组件实例,路由互跳不会重跑 created;
+    // 切入直跳模式时重置守卫并重新触发一次 OIDC 跳转
+    '$route.meta.directOidc'(directOidc) {
+      if (!directOidc) {
+        return;
+      }
+      this.directOidcTriggered = false;
+      this.directOidcError = '';
+      this.startDirectOidcJump();
+    }
   },
   beforeUnmount() {
     this.loginLoading = false;
@@ -306,6 +347,50 @@ export default {
       }
       const rawMsg = error.msgContent || error.msg || error.message;
       return formatError(rawMsg) || this.$t('xi-tong-yi-chang-qing-lian-xi-guan-li-yuan');
+    },
+    startDirectOidcJump() {
+      if (!this.$route.meta.directOidc) {
+        return;
+      }
+      // loginDef 尚未就绪时不判定 OIDC 缺失,getGlobalSettings 完成后会再次调用
+      if (!this.loginDefResolved) {
+        return;
+      }
+      // 只触发一次;带回调参数时交由 applyCallbackQuery 处理,MFA/补全/错误态下不得再自动跳转
+      if (this.directOidcTriggered || this.hasCallbackQuery) {
+        return;
+      }
+      if (this.showMfa || this.isCompletionMode || this.directOidcError) {
+        return;
+      }
+      this.directOidcTriggered = true;
+      this.requestDirectOidcJump();
+    },
+    async requestDirectOidcJump() {
+      const oidcDef = this.loginDef.find((item) => item.loginType === LOGIN_TYPE.OIDC);
+      if (!oidcDef || !oidcDef.available) {
+        if (oidcDef && oidcDef.errorInfo) {
+          this.directOidcError = this.resolveErrorMessage({ message: oidcDef.errorInfo });
+        } else {
+          this.directOidcError = this.$t('tong-yi-ren-zheng-deng-lu-bu-ke-yong');
+        }
+        return;
+      }
+      try {
+        const res = await this.$services.requestJumpUrl({
+          data: {
+            type: LOGIN_TYPE.OIDC
+          },
+          modal: false
+        });
+        if (res && res.success && res.data) {
+          window.location.href = res.data;
+          return;
+        }
+        this.directOidcError = this.resolveErrorMessage(res);
+      } catch (error) {
+        this.directOidcError = this.resolveErrorMessage(error);
+      }
     },
     showCompleteForm(loginData, submittedForm) {
       const moreInfo = loginData.moreInfo || {};
@@ -509,7 +594,14 @@ export default {
         email: false
       };
       this.setCurrentLoginType(LOGIN_TYPE.LOGIN_PASSWORD, false);
-      await this.$router.replace({ name: 'Login', query: {} });
+      // 重置到当前路由自身(选择页 DoLogin / 直跳页 Login),避免选择页「重新登录」误跳直跳页
+      await this.$router.replace({ name: this.$route.name, query: {} });
+      if (this.$route.meta.directOidc) {
+        // 直跳页「重新登录」= 清空回调后重新进 OIDC,不回退到账密表单
+        this.directOidcTriggered = false;
+        this.directOidcError = '';
+        this.startDirectOidcJump();
+      }
     },
     handleEnter(arg) {
       if (arg.keyCode === 13) {
@@ -525,7 +617,7 @@ export default {
       const query = this.$route.query || {};
       if (query.mfa === '1') {
         const challengeToken = Array.isArray(query.mfaPreActionToken) ? query.mfaPreActionToken[0] : query.mfaPreActionToken;
-        await this.$router.replace({ name: 'Login', query: {} });
+        await this.$router.replace({ name: this.$route.name, query: {} });
         this.loginCallbackData = {};
         this.mfaInvalidMode = false;
         this.mfaCode = '';
@@ -533,6 +625,9 @@ export default {
           this.mfaPreActionToken = '';
           this.showMfa = false;
           Toast.error(this.$t('mfa-deng-lu-zhuang-tai-wu-xiao-qing-zhong-xin-deng-lu'));
+          if (this.$route.meta.directOidc) {
+            this.directOidcError = this.$t('mfa-deng-lu-zhuang-tai-wu-xiao-qing-zhong-xin-deng-lu');
+          }
           return;
         }
         this.mfaPreActionToken = challengeToken;
@@ -556,11 +651,19 @@ export default {
       } else if (query.error) {
         this.loginCallbackData = query;
         Toast.error(`${query.error}:${query.error_description}`);
+        if (this.$route.meta.directOidc) {
+          // 直跳页无账密表单可落,错误同时呈现为面板错误态 + 回退链接
+          this.directOidcError = `${query.error}:${query.error_description}`;
+        }
       }
     },
     async getGlobalSettings() {
       const res = await this.$services.getGlobalSettings({ data: {} });
       if (!res.success) {
+        this.loginDefResolved = true;
+        if (this.$route.meta.directOidc) {
+          this.directOidcError = this.resolveErrorMessage(res);
+        }
         return;
       }
 
@@ -574,7 +677,8 @@ export default {
         }
         this.loginDef = Array.isArray(dmRes.data.loginDef) ? dmRes.data.loginDef : [];
         this.setCurrentLoginType(dmRes.data.loginDefault || this.loginDef[0]?.loginType || LOGIN_TYPE.LOGIN_PASSWORD, false);
-        if (dmRes.data.personal) {
+        // dev 便利分支:自动账密登录仅在选择页生效,直跳页忽略
+        if (dmRes.data.personal && !this.$route.meta.directOidc) {
           this.$i18n.global.locale.value = 'zh-CN';
           this.loginForm.account = dmRes.data.personal.account;
           this.loginForm.password = dmRes.data.personal.password;
@@ -582,10 +686,12 @@ export default {
         }
       }
 
+      this.loginDefResolved = true;
       setPageIcon(WEBSIDE_FAVICON);
       document.title = 'CloudDM';
       this.$store.dispatch('setTheme', 'light');
       await this.applyCallbackQuery();
+      this.startDirectOidcJump();
     }
   },
   created() {
@@ -845,6 +951,53 @@ export default {
         font-size: 12px;
         line-height: 18px;
         text-align: left;
+      }
+
+      .direct-oidc-panel {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+        padding: 16px 0;
+        text-align: center;
+
+        .direct-oidc-loading {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 16px;
+
+          :deep(.ant-spin-dot-item) {
+            background-color: var(--login-emerald-deep);
+          }
+        }
+
+        .direct-oidc-loading-text {
+          margin: 0;
+          color: var(--login-muted);
+          font-size: 14px;
+          line-height: 22px;
+        }
+
+        .direct-oidc-error {
+          margin: 0;
+          color: #ff2201;
+          font-size: 14px;
+          line-height: 22px;
+          white-space: pre-line;
+          word-break: break-word;
+        }
+
+        .direct-oidc-fallback {
+          color: var(--login-emerald-deep);
+          font-size: 14px;
+          line-height: 22px;
+          text-decoration: none;
+
+          &:hover {
+            text-decoration: underline;
+          }
+        }
       }
 
       .login-submit {

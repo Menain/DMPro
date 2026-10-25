@@ -29,6 +29,10 @@ import { UPDATE_DM_GLOBAL_SETTING, UPDATE_PUBLIC_KEY } from '@/store/mutationTyp
 
 const SYSTEM_READY_POLL_INTERVAL_MS = 2000;
 
+// #/login(OIDC 直跳页)与 #/dologin(账密/OIDC 选择页)都是登录入口:
+// bootstrap 时跳过 getUserInfo 探测,否则未登录访问会被 401 重定向劫持,选择页无法直达
+const isLoginEntryHash = (hash) => hash === '#/login' || hash.startsWith('#/login?') || hash === '#/dologin' || hash.startsWith('#/dologin?');
+
 export default {
   name: 'App',
   components: {
@@ -110,7 +114,7 @@ export default {
     },
     isHomeEntryRoute() {
       const hash = window.location.hash || '#/';
-      return hash === '#/' || hash === '' || hash === '#/login' || hash.startsWith('#/login?');
+      return hash === '#/' || hash === '' || isLoginEntryHash(hash);
     },
     sleep(ms) {
       return new Promise((resolve) => {
@@ -189,7 +193,7 @@ export default {
         return;
       }
 
-      if (window.location.hash === '#/login' || window.location.hash.startsWith('#/login?')) {
+      if (isLoginEntryHash(window.location.hash)) {
         this.showChild = true;
         this.removeLoadingEle();
         return;

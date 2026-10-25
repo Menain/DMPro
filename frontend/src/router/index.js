@@ -45,6 +45,12 @@ const routes = [
   {
     path: '/login',
     name: 'Login',
+    component: () => import(/* webpackChunkName: "login" */ '@/views/login/index'),
+    meta: { directOidc: true }
+  },
+  {
+    path: '/dologin',
+    name: 'DoLogin',
     component: () => import(/* webpackChunkName: "login" */ '@/views/login/index')
   },
   {
