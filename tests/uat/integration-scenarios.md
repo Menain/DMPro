@@ -2,7 +2,7 @@
 
 > 长期有效文档;所有证据字段留位,统一联调执行时回填(红线 3)。三分类中本文件全部属**③联调场景**(硬判据:凡 prd「留统一联调/留项目末尾」字样一律归此,不得以①②冲抵——README §4)。
 > 五元组留位统一格式:`日期____|执行人____|结果____|证据指针____|豁免____`(豁免记录引用 dingtalk_bridge.md 附录 A 模板;执行记录表沿用其附录 B 形态)。
-> 结构:§1 D3 联调债 14 项全收编 → §2 C7 真库六场景成文(G1 缺口修复)→ §3 真库场景 5/6(原 C9 范围收编,G4)+场景 1~4 载体指引 → §4 九迁移首启+重跑幂等(裁决 5:升级/安装域承载)→ §5 桥接 M5+5A 索引(不复制)→ §6 C11 执行安全与身份门禁真库场景(IS-DMLBATCH-1/IS-ROUND-3)。
+> 结构:§1 D3 联调债 14 项全收编 → §2 C7 真库六场景成文(G1 缺口修复)→ §3 真库场景 5/6(原 C9 范围收编,G4)+场景 1~4 载体指引 → §4 九迁移首启+重跑幂等(裁决 5:升级/安装域承载)→ §5 桥接 M5+5A 索引(不复制)→ §6 C11 执行安全与身份门禁真库场景(IS-DMLBATCH-1/IS-ROUND-3)→ §7 C14 MCP 转发签名对齐联调场景(IS-MCP-1)。
 > 本文件 IS-*/MIG-* 场景编号被 `traceability-matrix.md`(C 级主表「验收方式③」列+§2 硬门槛对照表)反向引用——执行结果同时回填两处(场景块五元组+矩阵行证据列);硬门槛 Go/No-Go 汇总见矩阵 §2。
 > 环境红线(全体场景适用,继承 dingtalk_bridge.md ⛔ 红线):真库操作只在腾讯云/阿里云 MySQL 8.0 与 PG 15 测试实例;生产禁破坏性测试;密码/令牌/AK-SK/桥接 token 不写入任何记录(验证 SQL 只写口径不回显值,curl 凭据环境变量注入);钉钉联调只用测试群/测试审批模板。
 
@@ -346,3 +346,18 @@
 - 预期:轮次跨行严格递增;旧轮命令一律拒绝+审计;宽松档对不携 externalRound 的命令保持容忍(契约冻结面不变)。
 - 证据留位:日期____|执行人____|结果____|证据指针____|豁免____
 - 出处:requirements-scoped-static-review.md D-02;ADR-012 Decision 3/5;prd §3 A3;implement.md M4.4;与手册 §5A(5A.3 旧 flow 场景)同轮执行。
+
+---
+
+## 7. C14 MCP→开放 API 转发签名对齐联调场景(10-25-mcp-openapi-signature-align,只成文不执行)
+
+> 本节为 W5 批 4(D-09=静态审查 F-89)修复中「必须启用 MCP 真实联调才能闭环」的用例成文载体(prd A3)。修复前内部转发客户端(OpenApiHttpClient)仅三参签名→tools/call 一律被开放面五参硬切拒绝(HTTP 499,COMMON_PARAMS_HAS_EMTPY);修复后转发五参齐全(Timestamp+BodyDigest,与服务器端 OpenApiSigner 同源)。参数形状/真拦截器通过/判别负臂已由自动化 pin(OpenApiHttpClientSignatureTest 9),真实 HTTP 转发全链(MCP 开关→tools/list→tools/call→开放端点业务响应)留统一联调。
+
+### IS-MCP-1 MCP tools/call 转发真调用(五参签名端到端)
+
+- 场景:启用 MCP 后经 MCP 面 tools/call 调开放端点,内部转发通过服务器端五参校验并返回与 HTTP 面同构的业务响应(e9-openapi.md E9-10 步骤 2 的真调用载体;修复前该链必 499)。
+- 前置:用户部署重启(cwd=backend/);root KV `dmEnableMCP=true`(系统设置面开启,默认 false);测试服务账号 AK/SK 就绪(**凭据环境变量注入、零入档**——e9 域凭据纪律同款);MCP 客户端(或 curl 构造 tools/call JSON-RPC 报文,入站三参签名照 McpSessionManager 现契约——F-90 本期不动)。
+- 步骤:1)MCP initialize→成功;2)tools/list→注册工具全集口径核对(=E9-10 步骤 1,注册数 15);3)tools/call 调一读端点(如 dbchange tickets)→**非 499/497**,响应与 HTTP 面直调同端点一致(同守卫同响应,E9-10 步骤 2 口径);4)服务端访问日志核对转发请求五参齐全(AccessKeyId/SignatureMethod/SignatureNonce/Timestamp/BodyDigest);5)负臂(可选,与 E9-02 三维同测):转发后篡改 body 重放→497;6)命令端点臂(样本工单可得时):tools/call 调 approve/reject 之一→业务守卫语义与 HTTP 面一致(样本走正常终态链清理)。
+- 预期:tools/call 成功且与 HTTP 面同构;服务器端五参校验零失败、校验规则零改动(旧协议照拒);MCP 入站面行为不变(F-90 边界,观测项)。
+- 证据留位:日期____|执行人____|结果____|证据指针____|豁免____
+- 出处:requirements-scoped-static-review.md D-09;10-25-mcp-openapi-signature-align prd A3;e9-openapi.md E9-10(C14 修复注记);自动化 pin=OpenApiHttpClientSignatureTest 9(客户端五参形状+真 OpenApiSessionManager 通过+修复前三参 499 判别臂+篡改 497 判别臂+handleToolCall 线上字节形状)。
