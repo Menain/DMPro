@@ -15,7 +15,10 @@
  */
 package com.clougence.clouddm.console.web.model.fo.permpgroup;
 
+import java.util.List;
+
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -30,4 +33,11 @@ public class UpdatePermGroupFO {
     private String groupName;
 
     private String description;
+
+    /**
+     * DingTalk department bindings, diff-replaced (design §6): null → keep the current bindings
+     * untouched; empty array → clear all bindings.
+     */
+    @Size(max = 100)
+    private List<@Size(max = 64) String> dingDeptIds;
 }

@@ -39,6 +39,7 @@ import com.clougence.clouddm.console.web.global.jwtsession.RequestAuth;
 import com.clougence.clouddm.console.web.model.fo.LoginFO;
 import com.clougence.clouddm.console.web.service.login.LoginDefService;
 import com.clougence.clouddm.console.web.service.login.LoginService;
+import com.clougence.clouddm.console.web.service.permpgroup.PermGroupDeptService;
 import com.clougence.clouddm.console.web.util.RdpWebUtils;
 import com.clougence.clouddm.platform.dal.access.AuthDal;
 import com.clougence.clouddm.platform.dal.access.NamingDao;
@@ -90,6 +91,8 @@ public class CallbackController {
     private RdpOpAuditService   opAuditService;
     @Resource
     private CsrfTokenService    csrfTokenService;
+    @Resource
+    private PermGroupDeptService permGroupDeptService;
 
     @RequestMapping(value = "/event", method = { RequestMethod.POST, RequestMethod.GET })
     @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
@@ -214,6 +217,21 @@ public class CallbackController {
             }
         }
 
+        // dept dictionary precipitation (design §5): on EVERY successful OIDC-style callback login
+        // (new and existing users) the passively observed DingTalk departments are upserted into
+        // dm_dingtalk_dept. Only the OIDC provider fills UserData.deptIds — for every other
+        // provider it is null and this block stays dormant. A dictionary failure must never
+        // block the login main flow (R2) — log and carry on.
+        if (StringUtils.isNotBlank(fetchUser.getDeptIds())) {
+            try {
+                // no log on the blank-deptIds arm: every non-DingTalk login passes through it (anti spam)
+                log.info("[Callback] dept claims observed on {} callback login — upserting dept dictionary", providerEnum.name());
+                this.permGroupDeptService.upsertDictOnLogin(primaryUser.getUid(), fetchUser.getDeptIds(), fetchUser.getDeptNames());
+            } catch (Exception e) {
+                log.warn("[Callback] dept dictionary upsert failed (login unaffected)", e);
+            }
+        }
+
         // is first login
         AccountBindType bindType = AccountBindType.valueOfProvider(providerEnum);
         DmAuthUserDO bindUser;
@@ -225,7 +243,11 @@ public class CallbackController {
             bindUser = null;
         }
         if (bindUser == null) {
-            String csrfToken = this.csrfTokenService.pushToken(fetchUser.getAccessToken());
+            // R14 (design §13.3): the dept claims ride the one-shot csrf row SERVER-SIDE into the
+            // completion replay (never the browser URL) so first-provision auto grant still sees
+            // them when only the idToken is at hand. This call site is shared by every provider —
+            // all non-OIDC providers carry null depts and observe zero change.
+            String csrfToken = this.csrfTokenService.pushToken(fetchUser.getAccessToken(), fetchUser.getDeptIds(), fetchUser.getDeptNames());
             return redirectToLogin(request, response, csrfToken, LoginAuthType.valueOfProvider(providerEnum).name(), primaryUser.getUid(), fetchUser);
         }
 
@@ -247,6 +269,21 @@ public class CallbackController {
                 return this.redirectToFailed(request, response, I18nRdpMsgKeys.LOGIN_SSO_LOGIN_ERROR.name(), login.getErrMsg());
             } else {
                 this.authDal.userMapper().updateUserName(login.getUid(), fetchUser.getUserName());
+                // dept→permGroup login reconcile, wiring point 2 of 2 (R16, design §14.2): the
+                // EXISTING-user direct login. Placed BEFORE the needMfa branch on purpose — the
+                // identity is already IdP-authenticated and MFA completion goes through a
+                // separate endpoint, so waiting for redirectToHome would leave MFA users never
+                // reconciled. dept claims come from fetchUser (R14 backfills them from the
+                // access_token when the IdP puts them there); every non-OIDC provider carries
+                // null depts and the call stays fully dormant (R16④). The login transaction has
+                // committed and reconcileOnLogin never throws — the catch is belt-and-braces so
+                // the login can never be blocked (R5/R16⑥).
+                try {
+                    this.permGroupDeptService.reconcileOnLogin(primaryUser.getUid(), login.getUid(),
+                        fetchUser.getDeptIds(), fetchUser.getDeptNames());
+                } catch (Exception e) {
+                    log.error("[Callback] dept reconcile failed on sso login (login unaffected)", e);
+                }
             }
 
             if (login.isNeedMfa()) {

@@ -17,9 +17,12 @@ package com.clougence.clouddm.team.provider.oidc.client;
 
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
+import java.util.List;
+import java.util.Map;
 
 import com.alibaba.fastjson2.JSONObject;
 import com.auth0.jwt.JWT;
+import com.auth0.jwt.interfaces.Claim;
 import com.auth0.jwt.interfaces.DecodedJWT;
 import com.clougence.clouddm.sdk.model.exception.ThirdPartyApiException;
 import com.clougence.clouddm.sdk.service.config.UserData;
@@ -132,7 +135,27 @@ public class OidcApi {
                "post_logout_redirect_uri=" + URLEncoder.encode(jumpUrl, "UTF-8");
     }
 
+    /**
+     * The authorization-code exchange result (R14, design §13.1): the verified id_token plus the
+     * raw access_token from the SAME IdP TLS response. The access_token is only consulted as the
+     * department-claim source when the id_token carries none (Logto was observed to put the
+     * dingtalk_dept_* claims exclusively into the access_token) — never for identity.
+     */
+    public record OidcTokens(String idToken, String accessToken) {}
+
     public String fetchIdToken(String code, String jumpUrl) {
+        return fetchTokens(code, jumpUrl).idToken();
+    }
+
+    /**
+     * Same code→token exchange as the historical fetchIdToken (which now delegates here — its
+     * signature and every caller are untouched), additionally returning the response's
+     * access_token. The id_token is still signature-verified before return; the access_token is
+     * passed through unverified because it is NEVER used for authentication — its dept claims are
+     * raw organizational metadata re-validated/truncated console-side (DingDeptClaimParser), and
+     * the token itself comes straight from the IdP's TLS response, not from client input.
+     */
+    public OidcTokens fetchTokens(String code, String jumpUrl) {
         if (StringUtils.isBlank(code)) {
             throw ThirdPartyApiException.as().with(OidcI18nKey.OIDC_API_TOKEN_ERROR);
         }
@@ -161,10 +184,16 @@ public class OidcApi {
         });
 
         String idToken = fetchToken.getString("id_token");
+        String accessToken = fetchToken.getString("access_token");
+
+        // R14 diagnostics: top-level response key names ONLY — the values include the raw tokens
+        // and must never reach the log (R11).
+        log.info("oidc token exchange response — responseKeys: {}, accessTokenPresent: {}",
+            fetchToken.keySet(), StringUtils.isNotBlank(accessToken));
 
         try {
             this.verifier.verify(idToken);
-            return idToken;
+            return new OidcTokens(idToken, accessToken);
         } catch (Exception e) {
             log.error("oidc verify ID Token failed, " + e.getMessage());
             throw ThirdPartyApiException.as().with(e, OidcI18nKey.OIDC_VERIFY_TOKEN_ERROR, e.getMessage());
@@ -181,6 +210,10 @@ public class OidcApi {
     // non-standard "phone" claim and "phone_number" is absent; read it as a fallback.
     private static final String OIDC_Phone_Casdoor = "phone";
     private static final String OIDC_Picture  = "picture";
+    // DingTalk directory department claims relayed by the IdP (e.g. Logto custom claims).
+    // Raw pass-through only — normalization/parsing happens console-side (DingDeptClaimParser).
+    private static final String OIDC_DeptIds   = "dingtalk_dept_ids";
+    private static final String OIDC_DeptNames = "dingtalk_dept_names";
 
     public UserData fetchUserInfo(String idToken) {
         DecodedJWT decodedJWT = JWT.decode(idToken);
@@ -199,7 +232,75 @@ public class OidcApi {
         }
         userData.setPhone(phone);
         userData.setBindAccount(decodedJWT.getClaim(OIDC_Account).asString());
+        userData.setDeptIds(readRawClaim(decodedJWT, OIDC_DeptIds));
+        userData.setDeptNames(readRawClaim(decodedJWT, OIDC_DeptNames));
         userData.setAccessToken(idToken);
         return userData;
+    }
+
+    /**
+     * Reads a claim as a raw string without interpreting its content. The IdP-side assembly of
+     * the department claims is outside this repo (research E15: single value / delimited string /
+     * JSON array shapes all observed in the wild), so every scalar shape is passed through as-is:
+     * string claim → verbatim; numeric scalar claim → its decimal string; array claim (the
+     * dingtalk dept_id_list shape) → re-serialized as a JSON array string. Missing claim → null.
+     * The console-side parser owns all normalization and never trusts this value.
+     */
+    private static String readRawClaim(DecodedJWT decodedJWT, String claimName) {
+        try {
+            String raw = decodedJWT.getClaim(claimName).asString();
+            if (raw != null) {
+                return raw;
+            }
+            Long numeric = decodedJWT.getClaim(claimName).asLong();
+            if (numeric != null) {
+                return String.valueOf(numeric);
+            }
+            List<String> list = decodedJWT.getClaim(claimName).asList(String.class);
+            if (list != null && !list.isEmpty()) {
+                return JsonUtils.toJson(list);
+            }
+        } catch (Exception e) {
+            log.warn("oidc claim {} has an unsupported shape — ignored: {}", claimName, e.getMessage());
+        }
+        return null;
+    }
+
+    /**
+     * R14 claim-source fallback (design §13.1): when the id_token carried no department claims,
+     * read dingtalk_dept_ids/names from the access_token payload of the same code exchange
+     * (observed Logto shape — dept claims live ONLY in the access_token). JWT.decode without
+     * verification mirrors the fetchUserInfo pattern: the token arrives directly from the IdP's
+     * TLS response (not client input), it is never used for identity, and the console-side parser
+     * re-validates/truncates every value. Opaque (non-JWT) access tokens or any decode failure
+     * are swallowed — dept claims simply stay null and the feature stays dormant; login is never
+     * blocked. Only ever called on the first (real code-exchange) path — the completion replay
+     * has no access_token; there the csrf-row carry-through covers provisioning (design §13.3).
+     */
+    public static void fillDeptClaimsFromAccessToken(UserData userData, String accessToken) {
+        // Every gate branch is deliberately SILENT (anti spam): the blank-accessToken branch is hit
+        // by EVERY SPI replay (completion replay AND the sso-login replay of every existing user —
+        // no code exchange there), so a log line on it would be per-login noise; the deptIds-present
+        // branch fires for every id_token-claim IdP. The "claim source missing entirely" negative
+        // signal stays visible via the fetchTokens responseKeys/accessTokenPresent log, which only
+        // the first (real code-exchange) path ever reaches.
+        if (userData == null || StringUtils.isNotBlank(userData.getDeptIds()) || StringUtils.isBlank(accessToken)) {
+            return;
+        }
+        try {
+            DecodedJWT decoded = JWT.decode(accessToken);
+            // R14 diagnostics: claim KEY NAMES only — claim values may carry personal data and
+            // are never logged (R11).
+            Map<String, Claim> claims = decoded.getClaims();
+            log.info("oidc access_token dept claim probe — jwtDecodeOk: true, claimKeys: {}, hasDingtalkDeptIds: {}, hasDingtalkDeptNames: {}",
+                claims.keySet(), claims.containsKey(OIDC_DeptIds), claims.containsKey(OIDC_DeptNames));
+            userData.setDeptIds(readRawClaim(decoded, OIDC_DeptIds));
+            userData.setDeptNames(readRawClaim(decoded, OIDC_DeptNames));
+        } catch (Exception e) {
+            // log the exception CLASS NAME only — some java-jwt decode exceptions embed the raw
+            // token segment in their message (e.g. 3-part dot-separated, base64url-decodable but
+            // not valid JSON), which could leak personal claims (R11).
+            log.warn("oidc access_token dept claim extraction failed — accessTokenPresent: true, jwtDecodeOk: false — ignored (login unaffected): {}", e.getClass().getSimpleName());
+        }
     }
 }

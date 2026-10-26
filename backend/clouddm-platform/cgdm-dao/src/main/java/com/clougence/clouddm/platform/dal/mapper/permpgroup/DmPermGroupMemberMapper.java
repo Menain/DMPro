@@ -27,4 +27,12 @@ public interface DmPermGroupMemberMapper extends BaseMapper<DmPermGroupMemberDO>
     List<DmPermGroupMemberDO> listByGroupId(@Param("groupId") long groupId);
 
     int deleteByGroupId(@Param("groupId") long groupId);
+
+    /**
+     * R16 login-time reconcile — reverse lookup of the user's CURRENT group memberships
+     * (the member table has no such query yet; served by idx_member_uid). uid is globally
+     * unique so no tenant column is needed here — matched groups are tenant-filtered
+     * downstream via the group rows themselves.
+     */
+    List<Long> listGroupIdsByUid(@Param("uid") String uid);
 }

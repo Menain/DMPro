@@ -38,6 +38,18 @@
                 <span v-if="role.aliasName && role.aliasName !== role.roleName" class="role-option-code">{{ role.roleName }}</span>
               </Option>
             </Select>
+            <Select
+              v-else-if="field.widget === 'permGroupSelect'"
+              v-model="formData[field.key]"
+              filterable
+              clearable
+              :placeholder="getPlaceholder(field)"
+            >
+              <Option v-for="group in permGroupOptions" :key="group.id" :value="String(group.id)" :label="group.groupName">
+                <span>{{ group.groupName }}</span>
+                <span class="role-option-code">{{ group.groupCode }}</span>
+              </Option>
+            </Select>
             <Input v-else-if="field.password" v-model="formData[field.key]" type="password" password :placeholder="getPlaceholder(field)" />
             <Input v-else v-model="formData[field.key]" :placeholder="getPlaceholder(field)" />
           </FormItem>
@@ -71,9 +83,16 @@ export default {
       configList: [],
       enabledTypes: [],
       roleList: [],
+      permGroupOptions: [],
+      permGroupOptionsFetched: false,
       selectedProviderType: '',
       formData: {}
     };
+  },
+  watch: {
+    selectedProviderType() {
+      this.ensurePermGroupOptions();
+    }
   },
   computed: {
     ...mapState(['myAuth']),
@@ -151,6 +170,27 @@ export default {
       if (res.success) {
         this.roleList = res.data || [];
       }
+    },
+    ensurePermGroupOptions() {
+      if (this.permGroupOptionsFetched) {
+        return;
+      }
+      const def = this.selectedProvider;
+      const needed = def && def.fields.some((field) => field.widget === 'permGroupSelect');
+      if (!needed) {
+        return;
+      }
+      // 无权限组管理权限时不发请求（避免打开 SSO 表单即弹全局错误框）；
+      // 选项为空时下拉退化为裸显已存的组 ID，保存链路不受影响
+      if (!this.myAuth.includes('RDP_PERM_GROUP_MANAGE')) {
+        return;
+      }
+      this.permGroupOptionsFetched = true;
+      this.$services.permGroupList({}).then((res) => {
+        if (res.success) {
+          this.permGroupOptions = res.data || [];
+        }
+      });
     },
     bootstrapSelection() {
       if (this.isEdit) {

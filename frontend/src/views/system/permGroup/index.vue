@@ -86,6 +86,15 @@
         <FormItem :label="$t('miao-shu')" prop="description">
           <Input v-model.trim="formData.description" type="textarea" :rows="3" />
         </FormItem>
+        <FormItem :label="$t('ding-ding-bu-men')" prop="dingDeptIds">
+          <a-select
+            v-model:value="formData.dingDeptIds"
+            mode="tags"
+            :options="deptOptions"
+            :placeholder="$t('qing-xuan-ze-huo-shu-ru-ding-ding-bu-men')"
+            style="width: 100%"
+          />
+        </FormItem>
       </Form>
       <template #footer>
         <Button @click="handleCloseForm">{{ $t('qu-xiao') }}</Button>
@@ -97,6 +106,7 @@
 
 <script>
 import { mapState } from 'vuex';
+import { buildDeptOptions, normalizeDeptIds } from './deptUtils';
 
 export default {
   name: 'PermGroupList',
@@ -113,6 +123,9 @@ export default {
         { title: this.$t('chuang-jian-shi-jian'), key: 'gmtCreate', width: 170, sortable: true },
         { title: this.$t('cao-zuo'), slot: 'action', width: 280, fixed: 'right' }
       ];
+    },
+    deptOptions() {
+      return buildDeptOptions(this.deptDictList);
     }
   },
   data() {
@@ -126,10 +139,12 @@ export default {
       pageSize: 20,
       formVisible: false,
       submitLoading: false,
+      deptDictList: [],
       formData: {
         groupCode: '',
         groupName: '',
-        description: ''
+        description: '',
+        dingDeptIds: []
       },
       formRules: {
         groupCode: [{ required: true, message: this.$t('qing-shu-ru-zu-bian-ma'), trigger: 'blur' }],
@@ -172,7 +187,7 @@ export default {
       this.$router.push(`/manager/permGroup/${row.id}`);
     },
     handleOpenCreate() {
-      this.formData = { groupCode: '', groupName: '', description: '' };
+      this.formData = { groupCode: '', groupName: '', description: '', dingDeptIds: [] };
       this.formVisible = true;
       this.$nextTick(() => {
         this.$refs.groupForm.resetFields();
@@ -191,7 +206,8 @@ export default {
         data: {
           groupCode: this.formData.groupCode,
           groupName: this.formData.groupName,
-          description: this.formData.description
+          description: this.formData.description,
+          dingDeptIds: normalizeDeptIds(this.formData.dingDeptIds)
         },
         msg: this.$t('cao-zuo-cheng-gong')
       });
@@ -228,10 +244,17 @@ export default {
         this.groupList = res.data || [];
         this.setTableShowData();
       }
+    },
+    async getDeptDict() {
+      const res = await this.$services.permGroupDeptDictList({});
+      if (res.success) {
+        this.deptDictList = res.data || [];
+      }
     }
   },
   mounted() {
     this.getGroupList();
+    this.getDeptDict();
   }
 };
 </script>

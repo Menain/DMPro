@@ -36,5 +36,11 @@ public class UserData {
     private String account;
     private Long   roleId;
     private String bindAccount;
-    private String accessToken; // AccessToken or IdToken
+    private String accessToken;  // AccessToken or IdToken
+    // DingTalk directory department claims, raw pass-through as delivered by the IdP (e.g. Logto
+    // relays dingtalk_dept_ids/dingtalk_dept_names). Only the OIDC provider fills them today —
+    // null for every other provider, which keeps all downstream consumers dormant. Parsing and
+    // normalization happen console-side (DingDeptClaimParser), never in the plugin.
+    private String deptIds;
+    private String deptNames;
 }

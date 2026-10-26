@@ -26,4 +26,13 @@ public class DmAuthCsrfTokenDO {
     private String jumpUrl;
 
     private String secretToken;
+
+    /**
+     * Raw dingtalk_dept_ids claim value carried server-side into the completion replay
+     * (V202610250002, design §13.2) — NULL for every non-OIDC provider.
+     */
+    private String deptIds;
+
+    /** Raw dingtalk_dept_names claim value, same carry-through semantics as {@link #deptIds}. */
+    private String deptNames;
 }

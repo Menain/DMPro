@@ -23,6 +23,16 @@ public interface CsrfTokenService {
 
     String pushToken(String secretToken);
 
+    /**
+     * Additive overload (design §13.2, R14): pushes the secret token together with the raw
+     * DingTalk department claim values observed on the callback, so they travel server-side on
+     * the one-shot row into the completion replay. Blank values are normalized to NULL and both
+     * values are truncated to their column widths (dept_ids varchar(1024) / dept_names
+     * varchar(2048)). Every non-OIDC caller keeps using {@link #pushToken(String)} — identical
+     * behavior, dept columns NULL.
+     */
+    String pushToken(String secretToken, String deptIds, String deptNames);
+
     String randomToken();
 
     String randomTokenWithoutSave();
@@ -30,4 +40,13 @@ public interface CsrfTokenService {
     void storeJumpUrl(String token, String jumpUrl);
 
     void storeSecretToken(String token, String secretToken);
+
+    /**
+     * Additive overload (design §13.2, R14) for the registration-failure retry restore: the row
+     * was already deleted by {@link #pullToken(String)}, so the restore RE-INSERTS — without this
+     * overload the carried dept claims would be lost for the retry. Normalization/truncation as
+     * in {@link #pushToken(String, String, String)}. When the row unexpectedly still exists, the
+     * update path leaves its dept columns untouched (the mapper's updateToken never writes them).
+     */
+    void storeSecretToken(String token, String secretToken, String deptIds, String deptNames);
 }

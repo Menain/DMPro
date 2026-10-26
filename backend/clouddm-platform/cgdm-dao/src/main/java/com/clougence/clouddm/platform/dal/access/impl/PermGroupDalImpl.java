@@ -18,6 +18,8 @@ package com.clougence.clouddm.platform.dal.access.impl;
 import org.springframework.stereotype.Service;
 
 import com.clougence.clouddm.platform.dal.access.PermGroupDal;
+import com.clougence.clouddm.platform.dal.mapper.dingdept.DmDingtalkDeptMapper;
+import com.clougence.clouddm.platform.dal.mapper.dingdept.DmPermGroupDeptMapper;
 import com.clougence.clouddm.platform.dal.mapper.permpgroup.DmPermGroupGrantRecordMapper;
 import com.clougence.clouddm.platform.dal.mapper.permpgroup.DmPermGroupMapper;
 import com.clougence.clouddm.platform.dal.mapper.permpgroup.DmPermGroupMemberMapper;
@@ -38,6 +40,10 @@ public class PermGroupDalImpl implements PermGroupDal {
     private DmPermGroupResourceMapper     permGroupResourceMapper;
     @Resource
     private DmPermGroupGrantRecordMapper  permGroupGrantRecordMapper;
+    @Resource
+    private DmDingtalkDeptMapper          dingtalkDeptMapper;
+    @Resource
+    private DmPermGroupDeptMapper         permGroupDeptMapper;
 
     @Override
     public DmPermGroupMapper permGroupMapper() {
@@ -57,5 +63,15 @@ public class PermGroupDalImpl implements PermGroupDal {
     @Override
     public DmPermGroupGrantRecordMapper permGroupGrantRecordMapper() {
         return permGroupGrantRecordMapper;
+    }
+
+    @Override
+    public DmDingtalkDeptMapper dingtalkDeptMapper() {
+        return dingtalkDeptMapper;
+    }
+
+    @Override
+    public DmPermGroupDeptMapper permGroupDeptMapper() {
+        return permGroupDeptMapper;
     }
 }

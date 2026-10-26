@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.clougence.clouddm.platform.dal.mapper.dingdept.DmPermGroupDeptMapper">
+    <resultMap id="dmPermGroupDeptDO" type="com.clougence.clouddm.platform.dal.model.dingdept.DmPermGroupDeptDO">
+        <result column="id" property="id"/>
+        <result column="gmt_create" property="gmtCreate"/>
+        <result column="gmt_modified" property="gmtModified"/>
+        <result column="creator_uid" property="creatorUid"/>
+        <result column="group_id" property="groupId"/>
+        <result column="dept_id" property="deptId"/>
+    </resultMap>
+
+    <sql id="dmPermGroupDept">
+        id,
+        gmt_create,
+        gmt_modified,
+        creator_uid,
+        group_id,
+        dept_id
+    </sql>
+
+    <!-- first-provision match query, served by idx_tenant_dept (creator_uid, dept_id) -->
+    <select id="listGroupIdsByDepts" resultType="java.lang.Long">
+        SELECT DISTINCT
+            group_id
+        FROM
+            dm_perm_group_dept
+        WHERE
+            creator_uid = #{creatorUid}
+            AND
+            dept_id IN
+            <foreach collection="deptIds" item="deptId" open="(" separator="," close=")">
+                #{deptId}
+            </foreach>
+    </select>
+
+    <select id="listByGroupId" resultMap="dmPermGroupDeptDO">
+        SELECT
+            <include refid="dmPermGroupDept"/>
+        FROM
+            dm_perm_group_dept
+        WHERE
+            group_id = #{groupId}
+    </select>
+
+    <select id="listByGroupIds" resultMap="dmPermGroupDeptDO">
+        SELECT
+            <include refid="dmPermGroupDept"/>
+        FROM
+            dm_perm_group_dept
+        WHERE
+            group_id IN
+            <foreach collection="groupIds" item="groupId" open="(" separator="," close=")">
+                #{groupId}
+            </foreach>
+    </select>
+
+    <delete id="deleteByGroupId">
+        DELETE FROM
+            dm_perm_group_dept
+        WHERE
+            group_id = #{groupId}
+    </delete>
+
+    <delete id="deleteByGroupIdAndDeptIds">
+        DELETE FROM
+            dm_perm_group_dept
+        WHERE
+            group_id = #{groupId}
+            AND
+            dept_id IN
+            <foreach collection="deptIds" item="deptId" open="(" separator="," close=")">
+                #{deptId}
+            </foreach>
+    </delete>
+</mapper>

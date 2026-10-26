@@ -10,5 +10,6 @@ export const permGroupApi = {
   permGroupMemberList: '/api/entry/permGroup/memberList',
   permGroupResourceGrant: '/api/entry/permGroup/resourceGrant',
   permGroupResourceRevoke: '/api/entry/permGroup/resourceRevoke',
-  permGroupResourceList: '/api/entry/permGroup/resourceList'
+  permGroupResourceList: '/api/entry/permGroup/resourceList',
+  permGroupDeptDictList: '/api/entry/permGroup/deptDictList'
 };

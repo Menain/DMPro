@@ -61,7 +61,9 @@ export const SSO_PROVIDERS = [
       { key: 'oidcLoginClientId', labelKey: 'sso-field-oidc-client-id', required: true },
       { key: 'oidcLoginClientSecret', labelKey: 'sso-field-oidc-client-secret', required: true, password: true },
       { key: 'oidcLoginScope', labelKey: 'sso-field-oidc-scope', required: true },
-      { key: 'oidcLoginRoleMap', labelKey: 'sso-field-role-map', widget: 'roleSelect' }
+      { key: 'oidcLoginRoleMap', labelKey: 'sso-field-role-map', widget: 'roleSelect' },
+      // 部门未命中任何绑定组时的兜底权限组（存 dm_perm_group.id；清空=关闭兜底）
+      { key: 'oidcDeptDefaultPermGroupId', labelKey: 'sso-field-oidc-dept-default-perm-group', widget: 'permGroupSelect' }
     ]
   },
   {

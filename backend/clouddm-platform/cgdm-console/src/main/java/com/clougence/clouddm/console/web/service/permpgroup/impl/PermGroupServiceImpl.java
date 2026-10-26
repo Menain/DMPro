@@ -29,6 +29,7 @@ import com.clougence.clouddm.console.web.model.fo.permpgroup.PermGroupMemberFO;
 import com.clougence.clouddm.console.web.model.fo.permpgroup.PermGroupResourceFO;
 import com.clougence.clouddm.console.web.model.fo.permpgroup.PermGroupResourceRevokeFO;
 import com.clougence.clouddm.console.web.model.fo.permpgroup.UpdatePermGroupFO;
+import com.clougence.clouddm.console.web.model.vo.permpgroup.DingDeptVO;
 import com.clougence.clouddm.console.web.model.vo.permpgroup.PermGroupMemberVO;
 import com.clougence.clouddm.console.web.model.vo.permpgroup.PermGroupResourceVO;
 import com.clougence.clouddm.console.web.model.vo.permpgroup.PermGroupVO;
@@ -40,6 +41,8 @@ import com.clougence.clouddm.platform.dal.access.PermGroupDal;
 import com.clougence.clouddm.platform.dal.model.auth.DmAuthResDO;
 import com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
+import com.clougence.clouddm.platform.dal.model.dingdept.DmDingtalkDeptDO;
+import com.clougence.clouddm.platform.dal.model.dingdept.DmPermGroupDeptDO;
 import com.clougence.clouddm.platform.dal.model.permpgroup.DmPermGroupDO;
 import com.clougence.clouddm.platform.dal.model.permpgroup.DmPermGroupGrantRecordDO;
 import com.clougence.clouddm.platform.dal.model.permpgroup.DmPermGroupMemberDO;
@@ -86,7 +89,12 @@ public class PermGroupServiceImpl implements PermGroupService {
         groupDO.setStatus(PermGroupStatus.ACTIVE.name());
         groupDO.setCreatorUid(puid);
         permGroupDal.permGroupMapper().insert(groupDO);
-        return toGroupVO(groupDO);
+        // dept bindings ride the same transaction (design §6); null/empty → no bindings
+        replaceDeptBindings(puid, groupDO.getId(), fo.getDingDeptIds());
+        PermGroupVO vo = toGroupVO(groupDO);
+        vo.setDingDepts(loadDeptBindings(puid, Collections.singletonList(groupDO.getId()))
+            .getOrDefault(groupDO.getId(), Collections.emptyList()));
+        return vo;
     }
 
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
@@ -101,6 +109,10 @@ public class PermGroupServiceImpl implements PermGroupService {
             group.setDescription(fo.getDescription());
         }
         permGroupDal.permGroupMapper().updateById(group);
+        // null → bindings untouched; empty array → clear (design §6)
+        if (fo.getDingDeptIds() != null) {
+            replaceDeptBindings(puid, fo.getGroupId(), fo.getDingDeptIds());
+        }
     }
 
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
@@ -110,9 +122,10 @@ public class PermGroupServiceImpl implements PermGroupService {
 
         // revoke all expanded auth_res rows + grant records
         revokeAllForGroup(groupId);
-        // delete members, resources, and the group itself
+        // delete members, resources, dept bindings, and the group itself
         permGroupDal.permGroupMemberMapper().deleteByGroupId(groupId);
         permGroupDal.permGroupResourceMapper().deleteByGroupId(groupId);
+        permGroupDal.permGroupDeptMapper().deleteByGroupId(groupId);
         permGroupDal.permGroupMapper().deleteById(groupId);
     }
 
@@ -146,6 +159,8 @@ public class PermGroupServiceImpl implements PermGroupService {
             .selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<DmPermGroupDO>()
                 .eq(DmPermGroupDO::getCreatorUid, puid)
                 .orderByDesc(DmPermGroupDO::getGmtCreate));
+        Map<Long, List<DingDeptVO>> deptBindings = loadDeptBindings(puid,
+            groups.stream().map(DmPermGroupDO::getId).collect(Collectors.toList()));
         List<PermGroupVO> vos = new ArrayList<>();
         for (DmPermGroupDO group : groups) {
             PermGroupVO vo = toGroupVO(group);
@@ -157,6 +172,7 @@ public class PermGroupServiceImpl implements PermGroupService {
                 .selectCount(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<DmPermGroupResourceDO>()
                     .eq(DmPermGroupResourceDO::getGroupId, group.getId()))
                 .intValue());
+            vo.setDingDepts(deptBindings.getOrDefault(group.getId(), Collections.emptyList()));
             vos.add(vo);
         }
         return vos;
@@ -170,6 +186,8 @@ public class PermGroupServiceImpl implements PermGroupService {
         List<DmPermGroupResourceDO> resources = permGroupDal.permGroupResourceMapper().listByGroupId(groupId);
         vo.setMemberCount(members.size());
         vo.setResourceCount(resources.size());
+        vo.setDingDepts(loadDeptBindings(puid, Collections.singletonList(groupId))
+            .getOrDefault(groupId, Collections.emptyList()));
         return vo;
     }
 
@@ -346,6 +364,70 @@ public class PermGroupServiceImpl implements PermGroupService {
         requireGroupOwnedBy(puid, groupId);
         List<DmPermGroupResourceDO> resources = permGroupDal.permGroupResourceMapper().listByGroupId(groupId);
         return resources.stream().map(this::toResourceVO).collect(Collectors.toList());
+    }
+
+    // ==================== DingTalk dept bindings (design §6) ====================
+
+    /**
+     * Diff-replace the group's dept bindings inside the caller's transaction: insert the missing
+     * ids, delete the removed ones, keep untouched rows (gmt_create preserved). Manual ids are
+     * accepted without a dictionary row (a new department may have no login record yet); saving
+     * a binding NEVER writes the dictionary — precipitation stays login-only (single duty).
+     */
+    private void replaceDeptBindings(String puid, long groupId, List<String> incomingDeptIds) {
+        LinkedHashSet<String> target = new LinkedHashSet<>();
+        if (incomingDeptIds != null) {
+            for (String deptId : incomingDeptIds) {
+                if (StringUtils.isNotBlank(deptId)) {
+                    target.add(deptId.trim());
+                }
+            }
+        }
+        Set<String> existing = permGroupDal.permGroupDeptMapper().listByGroupId(groupId).stream()
+            .map(DmPermGroupDeptDO::getDeptId)
+            .collect(Collectors.toSet());
+        for (String deptId : target) {
+            if (existing.contains(deptId)) {
+                continue;
+            }
+            DmPermGroupDeptDO bind = new DmPermGroupDeptDO();
+            bind.setCreatorUid(puid);
+            bind.setGroupId(groupId);
+            bind.setDeptId(deptId);
+            permGroupDal.permGroupDeptMapper().insert(bind);
+        }
+        List<String> removed = existing.stream().filter(deptId -> !target.contains(deptId)).collect(Collectors.toList());
+        if (!removed.isEmpty()) {
+            permGroupDal.permGroupDeptMapper().deleteByGroupIdAndDeptIds(groupId, removed);
+        }
+    }
+
+    /**
+     * Batch binding echo for list/detail: bindings by group ids + one dictionary lookup for the
+     * union of dept ids (names left-joined; a manual id without a dictionary row gets a null
+     * name — the frontend shows the bare id).
+     */
+    private Map<Long, List<DingDeptVO>> loadDeptBindings(String puid, List<Long> groupIds) {
+        Map<Long, List<DingDeptVO>> result = new HashMap<>();
+        if (groupIds.isEmpty()) {
+            return result;
+        }
+        List<DmPermGroupDeptDO> binds = permGroupDal.permGroupDeptMapper().listByGroupIds(groupIds);
+        if (binds.isEmpty()) {
+            return result;
+        }
+        List<String> deptIds = binds.stream().map(DmPermGroupDeptDO::getDeptId).distinct().collect(Collectors.toList());
+        Map<String, String> nameByDeptId = new HashMap<>();
+        for (DmDingtalkDeptDO dict : permGroupDal.dingtalkDeptMapper().listByTenantAndDeptIds(puid, deptIds)) {
+            nameByDeptId.put(dict.getDeptId(), dict.getDeptName());
+        }
+        for (DmPermGroupDeptDO bind : binds) {
+            DingDeptVO vo = new DingDeptVO();
+            vo.setDeptId(bind.getDeptId());
+            vo.setDeptName(nameByDeptId.get(bind.getDeptId()));
+            result.computeIfAbsent(bind.getGroupId(), k -> new ArrayList<>()).add(vo);
+        }
+        return result;
     }
 
     // ==================== Expansion engine ====================

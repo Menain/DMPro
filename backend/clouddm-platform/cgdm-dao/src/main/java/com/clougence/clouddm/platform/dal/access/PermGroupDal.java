@@ -15,6 +15,8 @@
  */
 package com.clougence.clouddm.platform.dal.access;
 
+import com.clougence.clouddm.platform.dal.mapper.dingdept.DmDingtalkDeptMapper;
+import com.clougence.clouddm.platform.dal.mapper.dingdept.DmPermGroupDeptMapper;
 import com.clougence.clouddm.platform.dal.mapper.permpgroup.DmPermGroupGrantRecordMapper;
 import com.clougence.clouddm.platform.dal.mapper.permpgroup.DmPermGroupMapper;
 import com.clougence.clouddm.platform.dal.mapper.permpgroup.DmPermGroupMemberMapper;
@@ -29,4 +31,10 @@ public interface PermGroupDal {
     DmPermGroupResourceMapper permGroupResourceMapper();
 
     DmPermGroupGrantRecordMapper permGroupGrantRecordMapper();
+
+    /** DingTalk department dictionary (passively precipitated on OIDC login). */
+    DmDingtalkDeptMapper dingtalkDeptMapper();
+
+    /** Permission-group ↔ DingTalk-department bindings. */
+    DmPermGroupDeptMapper permGroupDeptMapper();
 }

@@ -35,10 +35,12 @@ import com.clougence.clouddm.console.web.model.fo.permpgroup.PermGroupResourceFO
 import com.clougence.clouddm.console.web.model.fo.permpgroup.PermGroupResourceRevokeFO;
 import com.clougence.clouddm.console.web.model.fo.permpgroup.PermGroupStatusFO;
 import com.clougence.clouddm.console.web.model.fo.permpgroup.UpdatePermGroupFO;
+import com.clougence.clouddm.console.web.model.vo.permpgroup.DingDeptVO;
 import com.clougence.clouddm.console.web.model.vo.permpgroup.PermGroupMemberVO;
 import com.clougence.clouddm.console.web.model.vo.permpgroup.PermGroupResourceVO;
 import com.clougence.clouddm.console.web.model.vo.permpgroup.PermGroupVO;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
+import com.clougence.clouddm.console.web.service.permpgroup.PermGroupDeptService;
 import com.clougence.clouddm.console.web.service.permpgroup.PermGroupService;
 import com.clougence.clouddm.platform.dal.model.ResourceType;
 import com.clougence.clouddm.platform.dal.model.monitor.AuditType;
@@ -56,9 +58,11 @@ import lombok.extern.slf4j.Slf4j;
 public class PermissionGroupController {
 
     @Resource
-    private PermGroupService  permGroupService;
+    private PermGroupService     permGroupService;
     @Resource
-    private RdpOpAuditService rdpOpAuditService;
+    private PermGroupDeptService permGroupDeptService;
+    @Resource
+    private RdpOpAuditService    rdpOpAuditService;
 
     @RequestAuth(RDP_PERM_GROUP_MANAGE)
     @RequestMapping(value = "/list", method = RequestMethod.POST)
@@ -179,5 +183,14 @@ public class PermissionGroupController {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         List<PermGroupResourceVO> resources = permGroupService.listResources(puid, fo.getGroupId());
         return ResWebDataUtils.buildSuccess(resources);
+    }
+
+    /** R8 — the passively precipitated DingTalk department dictionary (last_seen desc), the data source of the binding-form dropdown. Read-only, unaudited (list/memberList precedent). */
+    @RequestAuth(RDP_PERM_GROUP_MANAGE)
+    @RequestMapping(value = "/deptDictList", method = RequestMethod.POST)
+    public ResWebData<?> deptDictList(HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        List<DingDeptVO> dict = permGroupDeptService.listDict(puid);
+        return ResWebDataUtils.buildSuccess(dict);
     }
 }

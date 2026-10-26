@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.clougence.clouddm.platform.dal.mapper.dingdept.DmDingtalkDeptMapper">
+    <resultMap id="dmDingtalkDeptDO" type="com.clougence.clouddm.platform.dal.model.dingdept.DmDingtalkDeptDO">
+        <result column="id" property="id"/>
+        <result column="gmt_create" property="gmtCreate"/>
+        <result column="gmt_modified" property="gmtModified"/>
+        <result column="creator_uid" property="creatorUid"/>
+        <result column="dept_id" property="deptId"/>
+        <result column="dept_name" property="deptName"/>
+        <result column="last_seen" property="lastSeen"/>
+    </resultMap>
+
+    <sql id="dmDingtalkDept">
+        id,
+        gmt_create,
+        gmt_modified,
+        creator_uid,
+        dept_id,
+        dept_name,
+        last_seen
+    </sql>
+
+    <!-- login-time passive precipitation: atomic single-statement upsert over uk_tenant_dept
+         (dm_ds_meta_data insertOrUpdate precedent); a NULL observation name keeps the previously
+         precipitated one (COALESCE), last_seen always refreshes -->
+    <insert id="upsertOnLogin">
+        INSERT INTO
+            dm_dingtalk_dept(creator_uid, dept_id, dept_name, last_seen)
+        VALUES
+            (
+                #{creatorUid},
+                #{deptId},
+                #{deptName},
+                #{lastSeen}
+            )
+        ON DUPLICATE KEY UPDATE
+            dept_name    = COALESCE(#{deptName}, dept_name),
+            last_seen    = #{lastSeen},
+            gmt_modified = NOW()
+    </insert>
+
+    <select id="listByTenant" resultMap="dmDingtalkDeptDO">
+        SELECT
+            <include refid="dmDingtalkDept"/>
+        FROM
+            dm_dingtalk_dept
+        WHERE
+            creator_uid = #{creatorUid}
+        ORDER BY
+            last_seen DESC
+    </select>
+
+    <select id="listByTenantAndDeptIds" resultMap="dmDingtalkDeptDO">
+        SELECT
+            <include refid="dmDingtalkDept"/>
+        FROM
+            dm_dingtalk_dept
+        WHERE
+            creator_uid = #{creatorUid}
+            AND
+            dept_id IN
+            <foreach collection="deptIds" item="deptId" open="(" separator="," close=")">
+                #{deptId}
+            </foreach>
+    </select>
+</mapper>

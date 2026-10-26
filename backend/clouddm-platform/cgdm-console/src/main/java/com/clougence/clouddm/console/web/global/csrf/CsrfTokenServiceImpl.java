@@ -32,6 +32,11 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Service
 public class CsrfTokenServiceImpl implements CsrfTokenService, UnifiedPostConstruct {
+
+    /** Column-width caps of the dept carry-through columns (V202610250002) — the write-point truncation of design §13.4. */
+    private static final int DEPT_IDS_COLUMN_WIDTH   = 1024;
+    private static final int DEPT_NAMES_COLUMN_WIDTH = 2048;
+
     @Resource
     private AuthDal authDal;
     private Thread  cleanerTokenThread;
@@ -75,12 +80,27 @@ public class CsrfTokenServiceImpl implements CsrfTokenService, UnifiedPostConstr
 
     @Override
     public String pushToken(String secretToken) {
+        return pushToken(secretToken, null, null);
+    }
+
+    @Override
+    public String pushToken(String secretToken, String deptIds, String deptNames) {
         DmAuthCsrfTokenDO tokenDO = new DmAuthCsrfTokenDO();
         tokenDO.setToken(RandomStrUtils.fixedLenRandomStr(32));
         tokenDO.setJumpUrl(null);
         tokenDO.setSecretToken(secretToken);
+        tokenDO.setDeptIds(normalizeDeptColumn(deptIds, DEPT_IDS_COLUMN_WIDTH));
+        tokenDO.setDeptNames(normalizeDeptColumn(deptNames, DEPT_NAMES_COLUMN_WIDTH));
         this.authDal.csrfTokenMapper().insert(tokenDO);
         return tokenDO.getToken();
+    }
+
+    /** Blank → NULL (no empty-string rows), then cap to the column width (char semantics match varchar(N) under utf8mb4). */
+    private static String normalizeDeptColumn(String value, int columnWidth) {
+        if (StringUtils.isBlank(value)) {
+            return null;
+        }
+        return value.length() > columnWidth ? value.substring(0, columnWidth) : value;
     }
 
     @Override
@@ -109,6 +129,21 @@ public class CsrfTokenServiceImpl implements CsrfTokenService, UnifiedPostConstr
 
     @Override
     public void storeSecretToken(String token, String secretToken) {
+        storeSecretToken(token, secretToken, null, null);
+    }
+
+    /**
+     * storeSecretToken dept-preservation verification (design §13.2 / task G3, checked 2026-10-25):
+     * the mapper's updateToken SET clause only rewrites gmt_modified/jump_url/secret_token, so an
+     * EXISTING row keeps its dept columns on any update (they are never erased). The loss risk is
+     * the dbToken==null arm — the retry restore runs after pullToken already deleted the row, so
+     * the row is RE-INSERTED here: without the dept parameters the carry-through would vanish for
+     * the retry. LoginServiceImpl therefore calls this overload with the (possibly back-filled)
+     * dept values; the legacy two-arg signature delegates with nulls and every other caller keeps
+     * its exact previous behavior.
+     */
+    @Override
+    public void storeSecretToken(String token, String secretToken, String deptIds, String deptNames) {
         if (StringUtils.isBlank(token)) {
             return;
         }
@@ -119,8 +154,11 @@ public class CsrfTokenServiceImpl implements CsrfTokenService, UnifiedPostConstr
             tokenDO.setToken(token);
             tokenDO.setJumpUrl(null);
             tokenDO.setSecretToken(secretToken);
+            tokenDO.setDeptIds(normalizeDeptColumn(deptIds, DEPT_IDS_COLUMN_WIDTH));
+            tokenDO.setDeptNames(normalizeDeptColumn(deptNames, DEPT_NAMES_COLUMN_WIDTH));
             this.authDal.csrfTokenMapper().insert(tokenDO);
         } else {
+            // updateToken never writes the dept columns — an existing row's carry-through survives as-is
             dbToken.setSecretToken(secretToken);
             this.authDal.csrfTokenMapper().updateToken(token, dbToken);
         }

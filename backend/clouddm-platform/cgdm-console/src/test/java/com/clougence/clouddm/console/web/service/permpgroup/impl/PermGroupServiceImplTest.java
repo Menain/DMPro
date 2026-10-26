@@ -40,6 +40,8 @@ import com.clougence.clouddm.platform.dal.access.PermGroupDal;
 import com.clougence.clouddm.platform.dal.mapper.auth.DmAuthResMapper;
 import com.clougence.clouddm.platform.dal.mapper.auth.DmAuthUserMapper;
 import com.clougence.clouddm.platform.dal.mapper.datasource.DmDsMapper;
+import com.clougence.clouddm.platform.dal.mapper.dingdept.DmDingtalkDeptMapper;
+import com.clougence.clouddm.platform.dal.mapper.dingdept.DmPermGroupDeptMapper;
 import com.clougence.clouddm.platform.dal.mapper.permpgroup.DmPermGroupGrantRecordMapper;
 import com.clougence.clouddm.platform.dal.mapper.permpgroup.DmPermGroupMapper;
 import com.clougence.clouddm.platform.dal.mapper.permpgroup.DmPermGroupMemberMapper;
@@ -65,6 +67,8 @@ public class PermGroupServiceImplTest {
     private DmPermGroupMemberMapper      memberMapper;
     private DmPermGroupResourceMapper    resourceMapper;
     private DmPermGroupGrantRecordMapper grantRecordMapper;
+    private DmPermGroupDeptMapper        permGroupDeptMapper;
+    private DmDingtalkDeptMapper         dingtalkDeptMapper;
 
     private AuthDal                      authDal;
     private DmAuthResMapper              resMapper;
@@ -91,10 +95,25 @@ public class PermGroupServiceImplTest {
         memberMapper = mock(DmPermGroupMemberMapper.class);
         resourceMapper = mock(DmPermGroupResourceMapper.class);
         grantRecordMapper = mock(DmPermGroupGrantRecordMapper.class);
+        permGroupDeptMapper = mock(DmPermGroupDeptMapper.class);
+        dingtalkDeptMapper = mock(DmDingtalkDeptMapper.class);
         when(permGroupDal.permGroupMapper()).thenReturn(groupMapper);
         when(permGroupDal.permGroupMemberMapper()).thenReturn(memberMapper);
         when(permGroupDal.permGroupResourceMapper()).thenReturn(resourceMapper);
         when(permGroupDal.permGroupGrantRecordMapper()).thenReturn(grantRecordMapper);
+        // dept-mapping accessors (task 10-25): stubbed so the additive binding paths in
+        // create/update/delete/list see Mockito's empty-list defaults — assertions unchanged
+        when(permGroupDal.permGroupDeptMapper()).thenReturn(permGroupDeptMapper);
+        when(permGroupDal.dingtalkDeptMapper()).thenReturn(dingtalkDeptMapper);
+        // MyBatis-Plus backfills the AUTO PK on insert — mirror that so createGroup's additive
+        // dept-binding writes observe a non-null group id, exactly like production
+        when(groupMapper.insert(any(DmPermGroupDO.class))).thenAnswer(invocation -> {
+            DmPermGroupDO inserted = invocation.getArgument(0);
+            if (inserted.getId() == null) {
+                inserted.setId(GROUP_ID);
+            }
+            return 1;
+        });
 
         authDal = mock(AuthDal.class);
         resMapper = mock(DmAuthResMapper.class);

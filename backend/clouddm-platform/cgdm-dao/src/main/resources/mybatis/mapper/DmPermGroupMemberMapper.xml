@@ -33,4 +33,15 @@
         WHERE
             group_id = #{groupId}
     </delete>
+
+    <!-- R16 login-time reconcile: current membership reverse lookup, served by idx_member_uid;
+         uk_group_member(group_id, uid) already guarantees one row per (group, user) so no DISTINCT needed -->
+    <select id="listGroupIdsByUid" resultType="java.lang.Long">
+        SELECT
+            group_id
+        FROM
+            dm_perm_group_member
+        WHERE
+            uid = #{uid}
+    </select>
 </mapper>

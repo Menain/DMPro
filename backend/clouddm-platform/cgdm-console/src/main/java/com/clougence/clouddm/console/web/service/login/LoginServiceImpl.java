@@ -35,6 +35,7 @@ import com.clougence.clouddm.console.web.model.fo.LoginAutoRegisterFO;
 import com.clougence.clouddm.console.web.model.fo.LoginFO;
 import com.clougence.clouddm.console.web.model.fo.mfa.LoginMfaValidFO;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
+import com.clougence.clouddm.console.web.service.permpgroup.PermGroupDeptService;
 import com.clougence.clouddm.console.web.util.RdpAuthUtils;
 import com.clougence.clouddm.console.web.util.RdpConvertUtils;
 import com.clougence.clouddm.console.web.util.RdpWebUtils;
@@ -86,6 +87,8 @@ public class LoginServiceImpl implements LoginService {
     private LoginMFAService     loginMFAService;
     @Resource
     private MfaChallengeService mfaChallengeService;
+    @Resource
+    private PermGroupDeptService permGroupDeptService;
 
     @Override
     public LoginMO login(LoginFO loginFO) {
@@ -214,8 +217,9 @@ public class LoginServiceImpl implements LoginService {
         request.setLoginPassword(Sm2Utils.decrypt(this.config.getPrivateKey(), loginFO.getPassword()));
         request.setLoginVerifyCode(loginFO.getVerifyCode());
         request.setAccessToken(loginFO.getAccessToken());
+        DmAuthCsrfTokenDO csrfTokenDO = null;
         if (StringUtils.isNotBlank(loginFO.getToken())) {
-            DmAuthCsrfTokenDO csrfTokenDO = this.csrfTokenService.pullToken(loginFO.getToken());
+            csrfTokenDO = this.csrfTokenService.pullToken(loginFO.getToken());
             if (csrfTokenDO != null) {
                 request.setAccessToken(csrfTokenDO.getSecretToken());
             }
@@ -231,13 +235,21 @@ public class LoginServiceImpl implements LoginService {
             return loginFailedNotLimit(rootUser, new ErrorMessageException(DmI18nUtils.getMessage(I18nRdpMsgKeys.LOGIN_FAIL_ACCOUNT_NOT_EXIST.name())));
         }
 
+        // R14 (design §13.3): the replay only decodes the carried idToken, which may not bear the
+        // dept claims (observed Logto shape — they live in the access_token, unavailable here).
+        // Restore them from the server-side csrf-row carry-through BEFORE both the needMore
+        // re-push and the provisioning auto grant consume loginData.
+        restoreDeptClaimsCarryThrough(loginData, csrfTokenDO);
+
         DmAuthUserDO loginUser = RdpConvertUtils.convertToRdpUserDO(loginType, rootUser, loginData);
         DmAuthUserDO bindUser = this.queryProviderBindUser(loginType.getBindType(), loginUser);
         if (bindUser == null) {
             if (!hasRegisterInfo(loginFO)) {
                 String csrfToken;
                 if (loginData.getAccessToken() != null) {
-                    csrfToken = this.csrfTokenService.pushToken(loginData.getAccessToken());
+                    // carry the (restored) dept claims onto the replacement row — the one just
+                    // pulled is already deleted, so without this the completion POST would lose them
+                    csrfToken = this.csrfTokenService.pushToken(loginData.getAccessToken(), loginData.getDeptIds(), loginData.getDeptNames());
                 } else {
                     csrfToken = null;
                 }
@@ -262,8 +274,25 @@ public class LoginServiceImpl implements LoginService {
                     this.checkRegisterInfoUnique(rootUser, moreInfo);
                     bindUser = this.addProviderUser(rootUser, loginType.getBindType(), loginUser, moreInfo);
                 } catch (Exception e) {
-                    this.csrfTokenService.storeSecretToken(loginFO.getToken(), loginData.getAccessToken());// restore
+                    // restore (R14: with the dept carry-through — pullToken already deleted the row,
+                    // so the plain two-arg restore would drop the claims needed by the retry's auto grant)
+                    this.csrfTokenService.storeSecretToken(loginFO.getToken(), loginData.getAccessToken(), loginData.getDeptIds(), loginData.getDeptNames());
                     throw e;
+                }
+                // dept→permGroup login reconcile, wiring point 1 of 2 (design §14.2): runs right
+                // after the first provisioning committed — a brand-new user reconciles from an
+                // EMPTY membership, which reproduces exactly the old first-provision auto-grant
+                // outcome. The existing-user replay branch below only refreshes the accessToken
+                // and is deliberately NOT wired (design §14.2 trade-off: the Callback direct-login
+                // path reconciles on the next daily login). Dormant unless the provider surfaced
+                // dept claims (OIDC only today; loginData is the replayed UserData carrying the
+                // raw claim values — DmAuthUserDO has no dept fields). reconcileOnLogin never
+                // throws; the catch is belt-and-braces so the login can never be blocked (R5/R16⑥).
+                try {
+                    this.permGroupDeptService.reconcileOnLogin(rootUser.getUid(), bindUser.getUid(),
+                        loginData.getDeptIds(), loginData.getDeptNames());
+                } catch (Exception e) {
+                    log.error("[Login] dept reconcile failed after provisioning (login unaffected)", e);
                 }
             }
         } else {
@@ -276,6 +305,38 @@ public class LoginServiceImpl implements LoginService {
         } catch (ErrorMessageException e) {
             return loginFailedNotLimit(bindUser, e);
         }
+    }
+
+    /**
+     * R14 dept-claim carry-through restore (design §13.3): on the completion replay the SPI only
+     * re-decodes the idToken from the csrf row's secretToken — when the IdP puts the dept claims
+     * exclusively into the access_token (observed Logto shape), the replayed UserData comes back
+     * without them while the row itself carries the raw values server-side. Back-fill each blank
+     * field from the row (per-field: a claim the replay DID surface always wins; the row is
+     * single-use, written only by this server, TTL≈5min — not client-forgeable). Null row /
+     * blank columns / non-OIDC providers → no-op. Kept a private static pure function so the
+     * authorized test class can pin it without a Spring context.
+     *
+     * @return true when at least one field was restored (log hook for the caller)
+     */
+    private static boolean restoreDeptClaimsCarryThrough(UserData loginData, DmAuthCsrfTokenDO csrfTokenDO) {
+        if (loginData == null || csrfTokenDO == null) {
+            return false;
+        }
+        boolean restored = false;
+        if (StringUtils.isBlank(loginData.getDeptIds()) && StringUtils.isNotBlank(csrfTokenDO.getDeptIds())) {
+            loginData.setDeptIds(csrfTokenDO.getDeptIds());
+            restored = true;
+        }
+        if (StringUtils.isBlank(loginData.getDeptNames()) && StringUtils.isNotBlank(csrfTokenDO.getDeptNames())) {
+            loginData.setDeptNames(csrfTokenDO.getDeptNames());
+            restored = true;
+        }
+        if (restored) {
+            // presence only, never claim content (R11)
+            log.info("[Login] dept claims restored from csrf token carry-through for provisioning");
+        }
+        return restored;
     }
 
     private LoginMO loginDone(DmAuthUserDO user, LoginAuthType loginType) {

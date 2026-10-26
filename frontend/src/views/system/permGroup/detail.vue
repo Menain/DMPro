@@ -28,6 +28,10 @@
               <span class="info-item__value">{{ groupDetail.description || '-' }}</span>
             </div>
             <div class="info-item">
+              <span class="info-item__label">{{ $t('ding-ding-bu-men') }}</span>
+              <span class="info-item__value">{{ deptBindingDisplay }}</span>
+            </div>
+            <div class="info-item">
               <span class="info-item__label">{{ $t('cheng-yuan-shu') }}</span>
               <span class="info-item__value">{{ displayCount(groupDetail.memberCount) }}</span>
             </div>
@@ -88,6 +92,15 @@
         <FormItem :label="$t('miao-shu')" prop="description">
           <Input v-model.trim="editData.description" type="textarea" :rows="3" />
         </FormItem>
+        <FormItem :label="$t('ding-ding-bu-men')" prop="dingDeptIds">
+          <a-select
+            v-model:value="editData.dingDeptIds"
+            mode="tags"
+            :options="deptOptions"
+            :placeholder="$t('qing-xuan-ze-huo-shu-ru-ding-ding-bu-men')"
+            style="width: 100%"
+          />
+        </FormItem>
       </Form>
       <template #footer>
         <Button @click="editVisible = false">{{ $t('qu-xiao') }}</Button>
@@ -119,6 +132,7 @@
 import { mapState } from 'vuex';
 import AppPageTabs from '@/components/layout/AppPageTabs';
 import PermGroupResourceTab from './PermGroupResourceTab';
+import { buildDeptOptions, formatDeptBindings, normalizeDeptIds } from './deptUtils';
 
 export default {
   name: 'PermGroupDetail',
@@ -146,15 +160,22 @@ export default {
     availableUsers() {
       const memberUids = new Set(this.memberList.map((m) => m.uid));
       return this.allUsers.filter((user) => !memberUids.has(user.uid));
+    },
+    deptOptions() {
+      return buildDeptOptions(this.deptDictList);
+    },
+    deptBindingDisplay() {
+      return formatDeptBindings(this.groupDetail.dingDepts);
     }
   },
   data() {
     return {
       activeTab: 'info',
       groupDetail: {},
+      deptDictList: [],
       editVisible: false,
       editLoading: false,
-      editData: { groupId: 0, groupName: '', description: '' },
+      editData: { groupId: 0, groupName: '', description: '', dingDeptIds: [] },
       editRules: {
         groupName: [{ required: true, message: this.$t('qing-shu-ru-zu-ming-cheng'), trigger: 'blur' }]
       },
@@ -191,7 +212,8 @@ export default {
       this.editData = {
         groupId: this.groupId,
         groupName: this.groupDetail.groupName || '',
-        description: this.groupDetail.description || ''
+        description: this.groupDetail.description || '',
+        dingDeptIds: (this.groupDetail.dingDepts || []).map((dept) => dept.deptId)
       };
       this.editVisible = true;
     },
@@ -205,7 +227,8 @@ export default {
         data: {
           groupId: this.editData.groupId,
           groupName: this.editData.groupName,
-          description: this.editData.description
+          description: this.editData.description,
+          dingDeptIds: normalizeDeptIds(this.editData.dingDeptIds)
         },
         msg: this.$t('bao-cun-cheng-gong')
       });
@@ -219,6 +242,12 @@ export default {
       const res = await this.$services.permGroupDetail({ data: { groupId: this.groupId } });
       if (res.success) {
         this.groupDetail = res.data || {};
+      }
+    },
+    async getDeptDict() {
+      const res = await this.$services.permGroupDeptDictList({});
+      if (res.success) {
+        this.deptDictList = res.data || [];
       }
     },
     async getMemberList() {
@@ -271,6 +300,7 @@ export default {
   mounted() {
     this.getGroupDetail();
     this.loadUserList();
+    this.getDeptDict();
   }
 };
 </script>

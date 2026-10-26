@@ -152,6 +152,11 @@ public class RootUserConfig {
     private String        oidcLoginScope;
     @UserConfigDef(name = "oidcLoginRoleMap", defaultValue = "Developers", descKey = I18nUserConfigMsgKeys.OIDC_CONFIG_LOGIN_ROLE_MAP, configTagType = UserConfigTagType.OIDC, confBelong = ConfBelong.Common)
     private String        oidcLoginRoleMap;
+    // dept→permGroup mapping fallback (task 10-25-dept-permgroup-mapping, design §7): dm_perm_group.id
+    // of the group a first-provision OIDC user lands in when NO bound group matches the dept claims.
+    // Unset/blank = feature off (no fallback grant); maintained on the SSO settings page.
+    @UserConfigDef(name = "oidcDeptDefaultPermGroupId", descKey = I18nUserConfigMsgKeys.OIDC_CONFIG_DEPT_DEFAULT_PERM_GROUP, configTagType = UserConfigTagType.OIDC, confBelong = ConfBelong.Common)
+    private String        oidcDeptDefaultPermGroupId;
 
     //    /**
     //     * RDP Email config

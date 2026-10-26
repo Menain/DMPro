@@ -15,7 +15,10 @@
  */
 package com.clougence.clouddm.console.web.model.fo.permpgroup;
 
+import java.util.List;
+
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -31,4 +34,11 @@ public class CreatePermGroupFO {
     private String groupName;
 
     private String description;
+
+    /**
+     * DingTalk department bindings (design §6): dictionary-picked or manually entered ids —
+     * a binding never requires a dictionary row. Null/empty → no bindings.
+     */
+    @Size(max = 100)
+    private List<@Size(max = 64) String> dingDeptIds;
 }

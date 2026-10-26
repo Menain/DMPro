@@ -152,8 +152,14 @@ public class OidcLoginProviderSpi implements LoginProviderSpi {
     public LoginResponse authLogin(String primaryUID, LoginRequest request) {
         OidcApi oidcApi = this.loginApi(primaryUID);
         String idToken;
+        // R14 (design §13.1): the raw access_token of the real code exchange — the observed
+        // dept-claim source. Null on the completion-replay path (accessToken already stored),
+        // where the csrf-row carry-through covers provisioning instead.
+        String accessToken = null;
         if (StringUtils.isBlank(request.getAccessToken())) {
-            idToken = oidcApi.fetchIdToken(request.getAuthCode(), request.getJumpUrl());
+            OidcApi.OidcTokens tokens = oidcApi.fetchTokens(request.getAuthCode(), request.getJumpUrl());
+            idToken = tokens.idToken();
+            accessToken = tokens.accessToken();
         } else {
             idToken = request.getAccessToken();
         }
@@ -162,6 +168,10 @@ public class OidcLoginProviderSpi implements LoginProviderSpi {
         //
         // map user
         UserData oidcUser = oidcApi.fetchUserInfo(idToken);
+        // dept claims may live exclusively in the access_token (Logto shape) — no-op when the
+        // id_token already carried them, when no access_token exists (replay) or on any decode
+        // failure; never blocks login.
+        OidcApi.fillDeptClaimsFromAccessToken(oidcUser, accessToken);
         oidcUser.setAccount(StringUtils.defaultIfBlank(oidcUser.getBindAccount(), oidcUser.getExternalUID()));
         oidcUser.setAccessToken(idToken);
 

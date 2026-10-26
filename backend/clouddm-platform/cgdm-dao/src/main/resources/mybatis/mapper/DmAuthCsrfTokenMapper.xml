@@ -9,6 +9,8 @@
         <result column="token" property="token"/>
         <result column="jump_url" property="jumpUrl"/>
         <result column="secret_token" property="secretToken"/>
+        <result column="dept_ids" property="deptIds"/>
+        <result column="dept_names" property="deptNames"/>
     </resultMap>
 
     <sql id="rdpCsrfToken">
@@ -17,7 +19,9 @@
         gmt_modified,
         token,
         jump_url,
-        secret_token
+        secret_token,
+        dept_ids,
+        dept_names
     </sql>
 
     <select id="queryByToken" resultMap="dmCsrfTokenDO">
@@ -44,6 +48,9 @@
             gmt_modified <![CDATA[ <= ]]> #{date}
     </delete>
 
+    <!-- dept_ids / dept_names are deliberately NOT in the SET clause: updateToken only ever
+         rewrites the jump-url/secret-token columns, so a partial update can never erase the
+         dept claim carry-through (design §13.2 preservation rule). -->
     <update id="updateToken">
         UPDATE
             dm_auth_csrf_token

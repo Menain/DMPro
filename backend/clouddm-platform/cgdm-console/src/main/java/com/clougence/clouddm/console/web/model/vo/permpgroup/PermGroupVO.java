@@ -16,6 +16,7 @@
 package com.clougence.clouddm.console.web.model.vo.permpgroup;
 
 import java.util.Date;
+import java.util.List;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -33,4 +34,7 @@ public class PermGroupVO {
     private Date   gmtCreate;
     private int    memberCount;
     private int    resourceCount;
+
+    /** Bound DingTalk departments; deptName is null when the dictionary has no row (bare id). */
+    private List<DingDeptVO> dingDepts;
 }
