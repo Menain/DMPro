@@ -4,7 +4,7 @@
     <div class="release-grid">
       <div class="release-panel">
         <div class="panel-subheading">
-          <img v-if="isBuiltIn" class="built-in-flow-icon built-in-flow-icon--heading" src="/dm.ico" alt="CloudDM" />
+          <img v-if="isBuiltIn" class="built-in-flow-icon built-in-flow-icon--heading" src="/dm.ico" alt="DBMS" />
           <CustomIcon v-else :resource="getScmIconResource(sourceScmType)" size="20px" />
           <span>{{ $t('bian-geng-lei-xing') }}</span>
         </div>
@@ -21,7 +21,7 @@
                 :aria-pressed="sourceScmType === sourceType.value"
                 @click="$emit('source-type-select', sourceType.value)"
               >
-                <img v-if="sourceType.value === 'BUILT_IN'" class="built-in-flow-icon" src="/dm.ico" alt="CloudDM" />
+                <img v-if="sourceType.value === 'BUILT_IN'" class="built-in-flow-icon" src="/dm.ico" alt="DBMS" />
                 <CustomIcon v-else :resource="sourceType.iconResource || getScmIconResource(sourceType.value)" :alt="sourceType.label" size="18px" />
                 <span>{{ sourceType.label }}</span>
               </button>

@@ -3,7 +3,7 @@
     <div class="change-progress-node-dropzone">
       <div class="change-progress-node">
         <div class="change-progress-node__header">
-          <img v-if="node.flowType === 'BUILT_IN'" class="change-progress-node__product-logo" src="/dm.ico" alt="CloudDM" />
+          <img v-if="node.flowType === 'BUILT_IN'" class="change-progress-node__product-logo" src="/dm.ico" alt="DBMS" />
           <CustomIcon v-else-if="node.scmType" :resource="getScmIconResource(node.scmType)" :alt="node.scmType" size="18px" />
           <span class="change-progress-node__level">
             {{ isRoot ? $t('cicd-dependency-root-flow') : $t('cicd-dependency-level-flow', { level: depth }) }}

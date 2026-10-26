@@ -3,7 +3,7 @@
     <div class="flow-dependency-node-dropzone">
       <button type="button" class="flow-dependency-node" @click="$emit('navigate', flow)">
         <div class="flow-dependency-node__header">
-          <img v-if="flow.flowType === 'BUILT_IN'" class="flow-dependency-node__product-logo" src="/dm.ico" alt="CloudDM" />
+          <img v-if="flow.flowType === 'BUILT_IN'" class="flow-dependency-node__product-logo" src="/dm.ico" alt="DBMS" />
           <CustomIcon v-else-if="flow.scmType" :resource="getScmIconResource(flow.scmType)" :alt="flow.scmType" size="18px" />
           <span class="flow-dependency-node__level">
             {{ isRoot ? $t('cicd-dependency-root-flow') : $t('cicd-dependency-level-flow', { level: depth }) }}

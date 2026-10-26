@@ -125,12 +125,7 @@
                 {{ $t('ticket-application-template') }}
               </span>
               <span class="ticket-meta-item__value">
-                <img
-                  v-if="['Internal', 'Inner'].includes(ticketDetail.approType)"
-                  class="ticket-meta-item__product-icon"
-                  src="/dm.ico"
-                  alt="CloudDM"
-                />
+                <img v-if="['Internal', 'Inner'].includes(ticketDetail.approType)" class="ticket-meta-item__product-icon" src="/dm.ico" alt="DBMS" />
                 <CustomIcon
                   v-else-if="ticketDetail.approType"
                   :type="`icon-v2-${ticketDetail.approType}`"

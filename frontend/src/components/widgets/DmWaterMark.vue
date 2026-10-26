@@ -9,7 +9,7 @@ export default {
   props: {
     inputText: {
       type: String,
-      default: 'clouddm'
+      default: 'dbms'
     },
     inputAllowDele: {
       type: Boolean,

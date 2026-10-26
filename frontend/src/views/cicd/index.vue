@@ -43,7 +43,7 @@
               <template #changeType="{ row }">
                 <div class="flow-type-cell" :title="flowTypeTooltip(row)">
                   <div class="flow-type-main">
-                    <img v-if="row.flowType === 'BUILT_IN'" class="flow-product-icon" src="/dm.ico" alt="CloudDM" />
+                    <img v-if="row.flowType === 'BUILT_IN'" class="flow-product-icon" src="/dm.ico" alt="DBMS" />
                     <CustomIcon
                       v-else-if="row.scmType"
                       :resource="getScmIconResource(row.scmType)"
@@ -114,7 +114,7 @@
                 <div class="flow-mobile-card-meta">
                   <div class="flow-type-cell" :title="flowTypeTooltip(row)">
                     <div class="flow-type-main">
-                      <img v-if="row.flowType === 'BUILT_IN'" class="flow-product-icon" src="/dm.ico" alt="CloudDM" />
+                      <img v-if="row.flowType === 'BUILT_IN'" class="flow-product-icon" src="/dm.ico" alt="DBMS" />
                       <CustomIcon
                         v-else-if="row.scmType"
                         :resource="getScmIconResource(row.scmType)"

@@ -688,7 +688,7 @@ export default {
 
       this.loginDefResolved = true;
       setPageIcon(WEBSIDE_FAVICON);
-      document.title = 'CloudDM';
+      document.title = 'DBMS';
       this.$store.dispatch('setTheme', 'light');
       await this.applyCallbackQuery();
       this.startDirectOidcJump();

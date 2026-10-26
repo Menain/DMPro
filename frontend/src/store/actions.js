@@ -68,7 +68,7 @@ export default {
       initWebsocket(globalSettingRes.data, userInfoRes.success);
       commit(SET_THEME, 'light');
       setPageIcon(WEBSIDE_FAVICON);
-      document.title = 'CloudDM';
+      document.title = 'DBMS';
     }
   },
   async getDmGlobalConfig({ commit, state }) {
