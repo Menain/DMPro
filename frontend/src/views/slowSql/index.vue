@@ -42,7 +42,7 @@
           </div>
           <div class="slow-sql-toolbar__actions">
             <Button type="primary" ghost :loading="instanceLoading" @click="loadInstances">
-              <CustomIcon type="icon-v2-Refresh" />
+              {{ $t('shua-xin') }}
             </Button>
           </div>
         </div>

@@ -2,8 +2,7 @@
   <div class="page-shell ticket-detail-page">
     <div class="page-shell__body ticket-detail-container">
       <div class="ticket-detail-back">
-        <Button type="text" @click="handleBack">
-          <Icon type="ios-arrow-back" />
+        <Button type="primary" ghost @click="handleBack">
           {{ $t('fan-hui') }}
         </Button>
       </div>
@@ -16,20 +15,20 @@
             </div>
           </div>
           <div class="ticket-overview__actions">
-            <Button class="warning-btn" v-if="ticketDetail.canApproval" type="primary" @click="handleShowApprovalModal">
+            <Button type="primary" ghost class="warning-btn" v-if="ticketDetail.canApproval" @click="handleShowApprovalModal">
               {{ $t('shen-pi') }}
             </Button>
-            <Button type="primary" v-if="ticketDetail.canExecute" @click="handleShowAutoExecuteModal('CONFIRM')">
+            <Button type="primary" ghost v-if="ticketDetail.canExecute" @click="handleShowAutoExecuteModal('CONFIRM')">
               {{ $t('zhi-xing') }}
             </Button>
-            <Button type="primary" v-if="ticketDetail.pcUrl" @click="handleGoToTheApproval">
+            <Button type="primary" ghost v-if="ticketDetail.pcUrl" @click="handleGoToTheApproval">
               {{ thirdPartyName[ticketDetail.approType] }}
             </Button>
-            <Button v-if="ticketDetail.canClose" @click="handleShowCloseTicketModal">
+            <Button type="primary" ghost v-if="ticketDetail.canClose" @click="handleShowCloseTicketModal">
               {{ $t('guan-bi') }}
             </Button>
-            <Button class="refresh-btn" :loading="loading" @click="getTicketDetail('refresh')">
-              <CustomIcon type="icon-v2-Refresh" v-if="!loading" />
+            <Button type="primary" ghost class="refresh-btn" :loading="loading" @click="getTicketDetail('refresh')">
+              {{ $t('shua-xin') }}
             </Button>
           </div>
         </div>
@@ -210,7 +209,7 @@
             <span>{{ releaseSummary.title || '-' }}</span>
           </div>
           <div class="gov-release-summary-actions">
-            <Button type="primary" @click="goToRelease(releaseSummary.id)">
+            <Button type="primary" ghost @click="goToRelease(releaseSummary.id)">
               {{ $t('gov-release-view-detail') }}
             </Button>
           </div>
@@ -445,23 +444,23 @@
                     <span v-if="autoExecJobInfo.workerStatus">{{ $t('ji-qi-zhuang-tai-0') }} {{ autoExecJobInfo.workerStatus }}</span>
                   </div>
                   <div class="ticket-execution-actions">
-                    <Button v-if="autoExecJobInfo.canEnd" type="text" size="small" @click="handleShowEndAutoExecJobModal">
+                    <Button type="primary" ghost v-if="autoExecJobInfo.canEnd" size="small" @click="handleShowEndAutoExecJobModal">
                       {{ $t('ticket-execution-action-terminate') }}
                     </Button>
-                    <Button v-if="autoExecJobInfo.canPause" type="text" size="small" @click="handleShowStopAutoExecJobModal">
+                    <Button type="primary" ghost v-if="autoExecJobInfo.canPause" size="small" @click="handleShowStopAutoExecJobModal">
                       {{ $t('zan-ting') }}
                     </Button>
-                    <Button v-if="autoExecJobInfo.canRestart" type="text" size="small" @click="handleShowRetryAutoExecJobModal">
+                    <Button type="primary" ghost v-if="autoExecJobInfo.canRestart" size="small" @click="handleShowRetryAutoExecJobModal">
                       {{ $t('hui-fu') }}
                     </Button>
-                    <Button v-if="autoExecJobInfo.canRetry" type="text" size="small" @click="handleShowRetryAutoExecJobModal">
+                    <Button type="primary" ghost v-if="autoExecJobInfo.canRetry" size="small" @click="handleShowRetryAutoExecJobModal">
                       {{ $t('zhong-shi') }}
                     </Button>
-                    <Button type="text" size="small" @click="handleAutoExecLog(null)">
+                    <Button type="primary" ghost size="small" @click="handleAutoExecLog(null)">
                       <Icon type="ios-list-box-outline" />
                       {{ $t('ticket-execution-scheduling-log') }}
                     </Button>
-                    <Button type="text" size="small" @click="handleRefreshTaskList">
+                    <Button type="primary" ghost size="small" @click="handleRefreshTaskList">
                       <Icon type="md-refresh" />
                       {{ $t('shua-xin') }}
                     </Button>
@@ -484,16 +483,16 @@
                             </span>
                           </template>
                           <template #action="{ row }">
-                            <Button type="text" size="small" @click="handleAutoExecSQL(row)">
+                            <Button type="primary" ghost size="small" @click="handleAutoExecSQL(row)">
                               {{ $t('cha-kan') }}
                             </Button>
-                            <Button type="text" size="small" @click="handleAutoExecLog(row)">
+                            <Button type="primary" ghost size="small" @click="handleAutoExecLog(row)">
                               {{ $t('ticket-execution-action-log') }}
                             </Button>
-                            <Button v-if="row.canSkip" type="text" size="small" @click="handleShowSkipAutoExecTaskModal(row)">
+                            <Button type="primary" ghost v-if="row.canSkip" size="small" @click="handleShowSkipAutoExecTaskModal(row)">
                               {{ $t('ticket-execution-action-skip') }}
                             </Button>
-                            <Button v-if="row.canCancelSkip" type="text" size="small" @click="handleShowContinueAutoExecTaskModal(row)">
+                            <Button type="primary" ghost v-if="row.canCancelSkip" size="small" @click="handleShowContinueAutoExecTaskModal(row)">
                               {{ $t('qu-xiao-tiao-guo') }}
                             </Button>
                           </template>
@@ -548,19 +547,19 @@
             <span v-if="ticketDetail.ticketMessage" class="parse-error-msgContent">{{ ticketDetail.ticketMessage }}</span>
           </div>
           <div class="ticket-sql-toolbar__actions">
-            <Button type="text" @click="handleShowTicketContentModal">
+            <Button type="primary" ghost @click="handleShowTicketContentModal">
               <Icon type="ios-eye-outline" />
               {{ $t('ticket-view-content') }}
             </Button>
-            <Button type="text" :loading="sqlContentAction === 'copy'" @click="handleCopyTicketSql">
+            <Button type="primary" ghost :loading="sqlContentAction === 'copy'" @click="handleCopyTicketSql">
               <Icon type="ios-copy-outline" />
               {{ $t('fu-zhi') }}
             </Button>
-            <Button type="text" :loading="sqlContentAction === 'download'" @click="handleDownloadTicketSql">
+            <Button type="primary" ghost :loading="sqlContentAction === 'download'" @click="handleDownloadTicketSql">
               <Icon type="ios-download-outline" />
               {{ $t('xia-zai') }}
             </Button>
-            <Button v-if="ticketDetail.rollBackSql" type="text" @click="handleShowRollbackSqlModal">
+            <Button type="primary" ghost v-if="ticketDetail.rollBackSql" @click="handleShowRollbackSqlModal">
               {{ $t('cha-kan-hui-gun-sql') }}
               <Tag v-if="ticketDetail.rollBackSqlGenerated" size="small" color="warning">{{ $t('xi-tong-sheng-cheng') }}</Tag>
               <Tag v-else size="small" color="success">{{ $t('shen-qing-ren-tian-xie') }}</Tag>
@@ -573,7 +572,7 @@
                 {{ $t('recovery-unverified') }}
               </Tag>
             </Button>
-            <Button v-if="ticketDetail.impactScopeText" type="text" @click="showImpactScopeModal = true">
+            <Button type="primary" ghost v-if="ticketDetail.impactScopeText" @click="showImpactScopeModal = true">
               <Icon type="ios-information-circle-outline" />
               {{ $t('impact-scope') }}
             </Button>
@@ -706,20 +705,22 @@
               </div>
               <div class="gov-v2-group-row__actions">
                 <Button
-                  v-if="group.execStatus === 'FAILED' && ticketDetail.canExecute"
                   type="primary"
+                  ghost
+                  v-if="group.execStatus === 'FAILED' && ticketDetail.canExecute"
                   size="small"
                   :loading="v2RetryLoading"
                   @click="handleRetryGroup(group.groupId)"
                 >
                   {{ $t('gov-v2-retry') }}
                 </Button>
-                <Button v-if="canReturnTicket" size="small" :loading="v2ReturnLoading" @click="showReturnTicketModal = true">
+                <Button type="primary" ghost v-if="canReturnTicket" size="small" :loading="v2ReturnLoading" @click="showReturnTicketModal = true">
                   {{ $t('gov-v2-return-for-revision') }}
                 </Button>
                 <Button
-                  v-if="ticketDetail.ticketStatus === 'REVISION' && group.execStatus === 'FAILED'"
                   type="primary"
+                  ghost
+                  v-if="ticketDetail.ticketStatus === 'REVISION' && group.execStatus === 'FAILED'"
                   size="small"
                   :loading="v2ResubmitLoading"
                   @click="openResubmitModal(group.groupId)"
@@ -4369,24 +4370,6 @@ export default {
 .ticket-execution-actions :deep(.ivu-btn) {
   min-height: 30px;
   padding: 0 8px;
-  border: 0;
-  border-radius: 6px;
-  color: var(--text-secondary);
-  background: transparent;
-  box-shadow: none;
-  transition:
-    color 0.2s ease,
-    background-color 0.2s ease,
-    transform 0.2s ease;
-}
-
-.ticket-execution-actions :deep(.ivu-btn:hover) {
-  color: var(--primary-color);
-  background: color-mix(in srgb, var(--primary-color) 8%, var(--bg-card));
-}
-
-.ticket-execution-actions :deep(.ivu-btn:active) {
-  transform: translateY(1px);
 }
 
 .analysis-result-details.ticket-execution-body {
@@ -4682,15 +4665,6 @@ export default {
 
 .ticket-sql-toolbar__actions :deep(.ivu-btn) {
   height: 32px;
-  padding: 0 4px;
-  border: 0;
-  color: var(--text-secondary);
-  background: transparent;
-  box-shadow: none;
-}
-
-.ticket-sql-toolbar__actions :deep(.ivu-btn:hover) {
-  color: var(--primary-color);
 }
 
 .ticket-sql-toolbar__actions :deep(.ivu-icon) {

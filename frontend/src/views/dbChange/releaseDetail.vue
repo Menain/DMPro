@@ -2,8 +2,7 @@
   <div class="page-shell db-change-release-detail">
     <div class="page-shell__body">
       <div class="release-detail-back">
-        <Button type="text" @click="handleBack">
-          <Icon type="ios-arrow-back" />
+        <Button type="primary" ghost @click="handleBack">
           {{ $t('fan-hui') }}
         </Button>
       </div>
@@ -71,11 +70,11 @@
 
         <section v-if="showReleaseActions" class="page-section">
           <div class="gov-release-actions">
-            <Button v-if="canReturnRelease" type="warning" :loading="returning" @click="openReturnModal">
+            <Button type="primary" ghost v-if="canReturnRelease" :loading="returning" @click="openReturnModal">
               {{ $t('gov-release-return-button') }}
             </Button>
             <template v-if="detail.status === 'RETURNED'">
-              <Button type="primary" :loading="resubmitting" @click="openResubmitModal">
+              <Button type="primary" ghost :loading="resubmitting" @click="openResubmitModal">
                 {{ $t('gov-release-resubmit-button') }}
               </Button>
               <Button type="error" :loading="cancelling" @click="handleCancel">
@@ -173,23 +172,33 @@
                   </div>
                   <div class="gov-stmt-card__actions">
                     <Button
-                      v-if="stmt.execStatus === 'FAILED' && canRetry"
                       type="primary"
+                      ghost
+                      v-if="stmt.execStatus === 'FAILED' && canRetry"
                       size="small"
                       :loading="retrying"
                       @click="handleRetryStmt(stmt.id)"
                     >
                       {{ $t('gov-v2-retry') }}
                     </Button>
-                    <Button v-if="stmt.execStatus === 'FAILED' && canRetry" size="small" :loading="returning" @click="openReturnStmtModal(stmt.id)">
+                    <Button
+                      type="primary"
+                      ghost
+                      v-if="stmt.execStatus === 'FAILED' && canRetry"
+                      size="small"
+                      :loading="returning"
+                      @click="openReturnStmtModal(stmt.id)"
+                    >
                       {{ $t('gov-release-return-stmt') }}
                     </Button>
                     <!-- ADR-011 门禁 Override：仅 FAILED 语句 + GOV_SCHEMA_GATE_OVERRIDE 标签持有者可见（端点同标签强制） -->
-                    <Button v-if="stmt.execStatus === 'FAILED' && canOverride" size="small" @click="openOverrideModal(stmt)">
+                    <Button type="primary" ghost v-if="stmt.execStatus === 'FAILED' && canOverride" size="small" @click="openOverrideModal(stmt)">
                       {{ $t('gov-release-override-button') }}
                     </Button>
                     <!-- ADR-013 M3 路由 Override：仅 FAILED 且带冻结计划的语句 + GOV_ROUTE_OVERRIDE 标签持有者可见（端点同标签强制；与门禁 Override 完全隔离） -->
                     <Button
+                      type="primary"
+                      ghost
                       v-if="stmt.execStatus === 'FAILED' && canRouteOverride && stmt.segments && stmt.segments.length"
                       size="small"
                       @click="openRouteOverrideModal(stmt)"
@@ -227,7 +236,7 @@
                 <Tag :color="overrideStatusColor(row.status)" size="small">{{ $t(`gov-release-override-status-${row.status}`) }}</Tag>
               </span>
               <span class="gov-override-col gov-override-col--action">
-                <Button v-if="row.status === 'ACTIVE'" type="text" size="small" @click="handleRevokeOverride(row)">
+                <Button type="primary" ghost v-if="row.status === 'ACTIVE'" size="small" @click="handleRevokeOverride(row)">
                   {{ $t('gov-release-override-revoke-button') }}
                 </Button>
               </span>
@@ -1470,6 +1479,7 @@ export default {
 
     &__actions {
       display: flex;
+      flex-wrap: wrap;
       gap: 8px;
       padding: 0 16px 12px;
     }

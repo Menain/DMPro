@@ -2,8 +2,7 @@
   <div class="page-shell db-change-ledger-detail">
     <div class="page-shell__body">
       <div class="ledger-detail-back">
-        <Button type="text" @click="handleBack">
-          <Icon type="ios-arrow-back" />
+        <Button type="primary" ghost @click="handleBack">
           {{ $t('fan-hui') }}
         </Button>
       </div>

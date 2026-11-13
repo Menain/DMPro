@@ -3,7 +3,7 @@
     <div class="ding-bridge-outbound__row">
       <span class="ding-bridge-outbound__label">{{ $t('ding-qiao-chu-zhan-zhuang-tai') }}</span>
       <Tag :color="statusTag">{{ statusI18nKey ? $t(statusI18nKey) : normalizedStatus }}</Tag>
-      <Button v-if="canReissue" size="small" :loading="reissuing" :disabled="!reissueAllowed" @click="$emit('reissue')">
+      <Button v-if="canReissue" type="primary" ghost size="small" :loading="reissuing" :disabled="!reissueAllowed" @click="$emit('reissue')">
         {{ $t('ding-qiao-chong-xin-fa-qi') }}
       </Button>
     </div>
