@@ -20,10 +20,32 @@ import java.util.stream.Stream;
 
 import com.clougence.clouddm.sdk.Spi;
 import com.clougence.clouddm.sdk.execute.session.QueryArg;
+import com.clougence.clouddm.sdk.execute.unit.SqlExecutionUnitPlan;
 
 @FunctionalInterface
 public interface SplitAnalysisSpi extends Spi {
 
     /** The caller owns the reader and is responsible for closing it. */
     Stream<SplitScript> splitScriptStream(Reader reader, java.util.List<QueryArg> args, int baseCodeLine, int baseCodeColumn);
+
+    default boolean supportsExecutionUnits() {
+        return false;
+    }
+
+    /** Plans already parsed statements; unsupported dialects must never infer transaction semantics. */
+    default SqlExecutionUnitPlan planExecutionUnits(java.util.List<SplitScript> scripts) {
+        throw new UnsupportedOperationException("Execution unit planning is unsupported by this SQL dialect.");
+    }
+
+    default boolean supportsSessionExpansion() {
+        return false;
+    }
+
+    /**
+     * Rewrites leading {@code SET @x = <literal>} declarations into literals. Dialects without support
+     * return the text unchanged; unsupported declaration shapes throw SqlExecutionPlanException.
+     */
+    default SqlSessionExpansion expandSessionDeclarations(String sql) {
+        return SqlSessionExpansion.unchanged(sql);
+    }
 }

@@ -32,12 +32,7 @@ import com.clougence.clouddm.console.web.model.fo.dbpair.DbPairCreateFO;
 import com.clougence.clouddm.console.web.model.fo.dbpair.DbPairIdFO;
 import com.clougence.clouddm.console.web.model.fo.dbpair.DbPairListFO;
 import com.clougence.clouddm.console.web.model.fo.dbpair.DbPairUpdateFO;
-import com.clougence.clouddm.console.web.model.fo.dbpair.DbServiceCreateFO;
-import com.clougence.clouddm.console.web.model.fo.dbpair.DbServiceIdFO;
-import com.clougence.clouddm.console.web.model.fo.dbpair.DbServiceListFO;
-import com.clougence.clouddm.console.web.model.fo.dbpair.DbServiceUpdateFO;
 import com.clougence.clouddm.console.web.model.vo.dbpair.DbPairVO;
-import com.clougence.clouddm.console.web.model.vo.dbpair.DbServiceVO;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
 import com.clougence.clouddm.console.web.service.dbpair.DbPairService;
 
@@ -47,7 +42,7 @@ import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * P1 DB pair admin controller: manages pre-prod to production DB mappings and service lists.
+ * P1 DB pair admin controller: manages project-owned pre-prod to production DB mappings.
  * All endpoints require {@link SecRoleAuthLabel#GOV_DB_PAIR_MANAGE}.
  * <p>
  * Note: audit logging is intentionally omitted in P1 — registering a new ResourceType
@@ -100,40 +95,4 @@ public class DbPairController {
         return ResWebDataUtils.buildSuccess();
     }
 
-    // ==================== Service ====================
-
-    @RequestAuth(GOV_DB_PAIR_MANAGE)
-    @RequestMapping(value = "/dbService/list", method = RequestMethod.POST)
-    public ResWebData<?> serviceList(@Valid @RequestBody DbServiceListFO fo, HttpServletRequest request) {
-        String puid = (String) request.getAttribute(RdpUserService.PUID);
-        List<DbServiceVO> data = dbPairService.serviceList(puid, fo);
-        return ResWebDataUtils.buildSuccess(data);
-    }
-
-    @RequestAuth(GOV_DB_PAIR_MANAGE)
-    @RequestMapping(value = "/dbService/create", method = RequestMethod.POST)
-    public ResWebData<?> serviceCreate(@Valid @RequestBody DbServiceCreateFO fo, HttpServletRequest request) {
-        String puid = (String) request.getAttribute(RdpUserService.PUID);
-        String uid = (String) request.getAttribute(RdpUserService.UID);
-        DbServiceVO vo = dbPairService.serviceCreate(puid, uid, fo);
-        return ResWebDataUtils.buildSuccess(vo);
-    }
-
-    @RequestAuth(GOV_DB_PAIR_MANAGE)
-    @RequestMapping(value = "/dbService/update", method = RequestMethod.POST)
-    public ResWebData<?> serviceUpdate(@Valid @RequestBody DbServiceUpdateFO fo, HttpServletRequest request) {
-        String puid = (String) request.getAttribute(RdpUserService.PUID);
-        String uid = (String) request.getAttribute(RdpUserService.UID);
-        dbPairService.serviceUpdate(puid, uid, fo);
-        return ResWebDataUtils.buildSuccess();
-    }
-
-    @RequestAuth(GOV_DB_PAIR_MANAGE)
-    @RequestMapping(value = "/dbService/delete", method = RequestMethod.POST)
-    public ResWebData<?> serviceDelete(@Valid @RequestBody DbServiceIdFO fo, HttpServletRequest request) {
-        String puid = (String) request.getAttribute(RdpUserService.PUID);
-        String uid = (String) request.getAttribute(RdpUserService.UID);
-        dbPairService.serviceDelete(puid, uid, fo.getId());
-        return ResWebDataUtils.buildSuccess();
-    }
 }

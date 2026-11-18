@@ -62,6 +62,7 @@ public class SessionAgent implements Session {
     private final DefaultResultBuilder    resultBuilder;
     private final Queue<QueryBatch>       activeQueue = new ConcurrentLinkedQueue<>();
     private volatile QueryBatch           current     = null;
+    private volatile boolean              explicitTransaction;
 
     public SessionAgent(Session session, SessionSupport ss, DsResourceManager rm, int maxIdleTimeSec){
         this.session = Objects.requireNonNull(session, "session is null.");
@@ -94,7 +95,7 @@ public class SessionAgent implements Session {
             case Phase: {
                 if (!(res instanceof ResultPhaseOfBatch)) {
                     if (((ResultPhase) res).getPhaseType() == ResultPhaseType.After) {
-                        this.notifyService.finishForQuery(query, res, !this.session.isAutoCommit());
+                        this.notifyService.finishForQuery(query, res, this.explicitTransaction || !this.session.isAutoCommit());
                     }
                 }
                 break;
@@ -106,14 +107,14 @@ public class SessionAgent implements Session {
                     return;
                 }
                 if (resultMessage.getLevel() == MessageLevel.Error) {
-                    this.notifyService.finishForQuery(query, res, !this.session.isAutoCommit());
+                    this.notifyService.finishForQuery(query, res, this.explicitTransaction || !this.session.isAutoCommit());
                 } else if (resultMessage.getLevel() == MessageLevel.Info) {
-                    this.notifyService.finishForQuery(query, res, !this.session.isAutoCommit());
+                    this.notifyService.finishForQuery(query, res, this.explicitTransaction || !this.session.isAutoCommit());
                 }
                 break;
             }
             case ResultCount: {
-                this.notifyService.finishForQuery(query, res, !this.session.isAutoCommit());
+                this.notifyService.finishForQuery(query, res, this.explicitTransaction || !this.session.isAutoCommit());
                 break;
             }
         }
@@ -359,13 +360,15 @@ public class SessionAgent implements Session {
 
     @Override
     public void close() throws Exception {
-        this.cancel();
-        if (this.session.hasUnCommitted()) {
-            this.notifyService.rollbackSession(this.session.getSessionId());
+        try {
+            this.cancel();
+            if (!this.explicitTransaction && this.session.hasUnCommitted()) {
+                this.notifyService.rollbackSession(this.session.getSessionId());
+            }
+            this.resultBuilder.finished();
+        } finally {
+            this.session.close();
         }
-        this.resultBuilder.finished();
-        this.session.close();
-
     }
 
     // ----------- end for Query -----------
@@ -393,10 +396,17 @@ public class SessionAgent implements Session {
         }
     }
 
+    public void beginExplicitTransaction() {
+        this.checkExecuting();
+        this.explicitTransaction = true;
+        this.notifyService.startTransaction(this.session.getSessionId());
+    }
+
     public void commit() {
         try {
             this.checkExecuting();
             this.session.commit();
+            this.explicitTransaction = false;
             this.notifyService.confirmSession(this.session.getSessionId());
         } finally {
             this.updateStatus();
@@ -407,6 +417,7 @@ public class SessionAgent implements Session {
         try {
             this.checkExecuting();
             this.session.rollback();
+            this.explicitTransaction = false;
             this.notifyService.rollbackSession(this.session.getSessionId());
         } finally {
             this.updateStatus();
@@ -472,6 +483,9 @@ public class SessionAgent implements Session {
     public long getLastQueryTime() { return this.statusMap.getLastRequestTime(); }
 
     public boolean isExecuting() { return this.statusMap.isExecuting(); }
+
+    @Override
+    public Throwable getLastExecutionFailure() { return this.session.getLastExecutionFailure(); }
 
     public boolean isAutoCommit() { return this.statusMap.isAutoCommit(); }
 

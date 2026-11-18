@@ -16,11 +16,12 @@
         <result column="exec_status" property="execStatus"/>
         <result column="exec_detail" property="execDetail"/>
         <result column="exec_segments" property="execSegments"/>
+        <result column="execution_model_version" property="executionModelVersion"/>
     </resultMap>
 
     <sql id="sqlColumns">
         id, gmt_create, gmt_modified, ticket_id, pair_id, ds_id, db_name,
-        sql_content, precheck_result, exec_status, exec_detail, exec_segments
+        sql_content, precheck_result, exec_status, exec_detail, exec_segments, execution_model_version
     </sql>
 
     <select id="queryByTicketId" resultMap="ticketDbStmtDO">

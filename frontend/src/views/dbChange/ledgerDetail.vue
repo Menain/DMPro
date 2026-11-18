@@ -1,6 +1,6 @@
 <template>
   <div class="page-shell db-change-ledger-detail">
-    <div class="page-shell__body">
+    <div class="page-shell__body page-shell__body--detail">
       <div class="ledger-detail-back">
         <Button type="primary" ghost @click="handleBack">
           {{ $t('fan-hui') }}

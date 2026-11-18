@@ -23,7 +23,15 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectMapper;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectGroupMapper;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectDO;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectGroupDO;
 import org.junit.Before;
+import com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter;
+
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -44,6 +52,7 @@ import com.clougence.clouddm.console.web.model.vo.envparam.DmEnvParamTicketDesVO
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2SubmitVO;
 import com.clougence.clouddm.console.web.service.dbpair.DbPairService;
 import com.clougence.clouddm.console.web.service.envparam.DmEnvParamService;
+import com.clougence.clouddm.console.web.service.governance.ProdReleaseService;
 import com.clougence.clouddm.platform.dal.access.ApprovalDal;
 import com.clougence.clouddm.platform.dal.access.DbChangeEventDal;
 import com.clougence.clouddm.platform.dal.access.DbPairDal;
@@ -66,7 +75,6 @@ import com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalType;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
-import com.clougence.clouddm.platform.dal.model.approval.DmApprovalTemplateDO;
 import com.clougence.clouddm.platform.dal.model.dbchange.DmDbChangeEventDO;
 import com.clougence.clouddm.platform.dal.model.dbchange.GovEventType;
 import com.clougence.clouddm.platform.dal.model.dbpair.DmDbPairDO;
@@ -100,13 +108,31 @@ public class GovTicketV2SubmitModeTest {
     private DmDbChangeEventMapper    eventMapper;
     private NamingDao               namingDao;
     private DmEnvParamService       dmEnvParamService;
+    private ProdReleaseService prodReleaseService;
 
     private static final String PUID = "puid-001";
     private static final String UID  = "uid-001";
 
+    private SqlUnitJobAdapter sqlUnitJobAdapter;
+
     @Before
     public void setUp() {
         service = new GovTicketV2ServiceImpl();
+        sqlUnitJobAdapter = mock(SqlUnitJobAdapter.class);
+        ReflectionTestUtils.setField(service, "sqlUnitJobAdapter", sqlUnitJobAdapter);
+        ProjectOwnershipService ownershipService = new ProjectOwnershipService();
+        DmGovProjectMapper ownershipProjectMapper = mock(DmGovProjectMapper.class);
+        DmGovProjectGroupMapper ownershipGroupMapper = mock(DmGovProjectGroupMapper.class);
+        DmGovProjectDO ownershipProject = new DmGovProjectDO();
+        ownershipProject.setId(1L); ownershipProject.setName("灵启项目"); ownershipProject.setEnabled(true);
+        DmGovProjectGroupDO ownershipGroup = new DmGovProjectGroupDO();
+        ownershipGroup.setId(11L); ownershipGroup.setProjectId(1L); ownershipGroup.setName("产品线A"); ownershipGroup.setEnabled(true);
+        when(ownershipProjectMapper.selectById(1L)).thenReturn(ownershipProject);
+        when(ownershipGroupMapper.selectById(11L)).thenReturn(ownershipGroup);
+        ReflectionTestUtils.setField(ownershipService, "projectMapper", ownershipProjectMapper);
+        ReflectionTestUtils.setField(ownershipService, "groupMapper", ownershipGroupMapper);
+        ReflectionTestUtils.setField(service, "ownershipService", ownershipService);
+
 
         // DmTeamUtils static executionDal (required by nextExecJobBizId)
         ExecutionDal staticExecDal = mock(ExecutionDal.class);
@@ -151,6 +177,8 @@ public class GovTicketV2SubmitModeTest {
         when(dbPairDal.pairMapper()).thenReturn(pairMapper);
         DmDbPairDO pair = new DmDbPairDO();
         pair.setId(300L);
+        pair.setProjectId(1L);
+        pair.setProjectGroupId(11L);
         pair.setPreDsId(20L);
         pair.setPreDbName("pre_db");
         pair.setProdDsId(10L);
@@ -164,6 +192,7 @@ public class GovTicketV2SubmitModeTest {
         when(dsDal.dsMapper()).thenReturn(dsMapper);
         DmDsDO dsDO = mock(DmDsDO.class);
         when(dsDO.getDsEnvId()).thenReturn(1L);
+        when(dsDO.getUid()).thenReturn(PUID);
         when(dsDO.getInstanceId()).thenReturn("inst-1");
         when(dsMapper.queryDsIdentityById(anyLong())).thenReturn(dsDO);
 
@@ -182,6 +211,10 @@ public class GovTicketV2SubmitModeTest {
 
         // DmEnvParamService
         dmEnvParamService = mock(DmEnvParamService.class);
+        when(dmEnvParamService.querySqlTicketInfoParam(anyString(), anyLong())).thenReturn(
+            DmEnvParamTicketDesVO.builder().openTicket(true).type("External").build());
+        prodReleaseService = mock(ProdReleaseService.class);
+        when(prodReleaseService.createRelease(anyString(), anyString(), any())).thenReturn(700L);
 
         // SystemDal
         SystemDal systemDal = mock(SystemDal.class);
@@ -217,6 +250,7 @@ public class GovTicketV2SubmitModeTest {
         ReflectionTestUtils.setField(service, "dmDsConfigService", dmDsConfigService);
         ReflectionTestUtils.setField(service, "queryAnalysisService", queryAnalysisService);
         ReflectionTestUtils.setField(service, "dmEnvParamService", dmEnvParamService);
+        ReflectionTestUtils.setField(service, "prodReleaseService", prodReleaseService);
         ReflectionTestUtils.setField(service, "systemDal", systemDal);
         ReflectionTestUtils.setField(service, "approvalFlowService", approvalFlowService);
         ReflectionTestUtils.setField(service, "dbPairService", dbPairService);
@@ -242,6 +276,18 @@ public class GovTicketV2SubmitModeTest {
         ReflectionTestUtils.setField(service, "sqlRowEstimator", sqlRowEstimator);
     }
 
+    @Test
+    public void submit_supportedDirectSqlPersistsModel2AndInitializesDurablePlan() {
+        when(sqlUnitJobAdapter.supports(anyLong())).thenReturn(true);
+        GovTicketV2SubmitFO fo = buildSubmitFO("PROD_DML", "VIA_RELEASE", "UPDATE t SET val=1 WHERE id=2;");
+        service.submit(PUID, UID, fo);
+        ArgumentCaptor<DmTicketDbStmtDO> group = ArgumentCaptor.forClass(DmTicketDbStmtDO.class);
+        verify(stmtMapper).insert(group.capture());
+        assertEquals(Integer.valueOf(2), group.getValue().getExecutionModelVersion());
+        verify(sqlUnitJobAdapter).initialize(eq(group.getValue()), eq(UID));
+        verify(sqlUnitJobAdapter).parse(eq(10L), eq("UPDATE t SET val=1 WHERE id=2;"));
+    }
+
     // ==================== DIRECT regression pin ====================
 
     @Test
@@ -250,14 +296,14 @@ public class GovTicketV2SubmitModeTest {
         GovTicketV2SubmitVO vo = service.submit(PUID, UID, fo);
         assertNotNull(vo.getTicketId());
 
-        // createProcess MUST be called for DIRECT
-        verify(approvalFlowService).createProcess(anyLong(), eq(ApprovalBiz.DM_CHANGE), eq(true));
+        verify(prodReleaseService).createRelease(eq(PUID), eq(UID), any());
+        verify(approvalFlowService, never()).createProcess(anyLong(), any(), anyBoolean());
 
-        // Ticket status = WAIT_APPROVAL (not WAIT_RELEASE)
+        // Ticket status = WAIT_RELEASE; DIRECT only controls automatic release creation.
         ArgumentCaptor<com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO> ticketCaptor
             = ArgumentCaptor.forClass(com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO.class);
         verify(approvalMapper).insert(ticketCaptor.capture());
-        assertEquals(ApprovalStatus.WAIT_APPROVAL, ticketCaptor.getValue().getTicketStatus());
+        assertEquals(ApprovalStatus.WAIT_RELEASE, ticketCaptor.getValue().getTicketStatus());
 
         // ticketInfo carries approvalMode=DIRECT
         ApprovalMO mo = JsonUtils.toObj(ticketCaptor.getValue().getTicketInfo(), ApprovalMO.class);
@@ -322,7 +368,7 @@ public class GovTicketV2SubmitModeTest {
 
         ArgumentCaptor<DmDbChangeEventDO> eventCaptor = ArgumentCaptor.forClass(DmDbChangeEventDO.class);
         verify(eventMapper).insert(eventCaptor.capture());
-        assertEquals(ApprovalStatus.WAIT_APPROVAL.name(), eventCaptor.getValue().getToStatus());
+        assertEquals(ApprovalStatus.WAIT_RELEASE.name(), eventCaptor.getValue().getToStatus());
 
         Map<String, Object> data = JsonUtils.toObj(eventCaptor.getValue().getEventData(), HashMap.class);
         assertEquals("DIRECT", data.get("approvalMode"));
@@ -350,13 +396,12 @@ public class GovTicketV2SubmitModeTest {
         GovTicketV2SubmitFO fo = buildSubmitFO("PROD_DML", "GARBAGE_MODE", "UPDATE t SET val=1 WHERE id=2;");
         service.submit(PUID, UID, fo);
 
-        // Unknown → DIRECT → createProcess called, WAIT_APPROVAL
-        verify(approvalFlowService).createProcess(anyLong(), eq(ApprovalBiz.DM_CHANGE), eq(true));
+        verify(prodReleaseService).createRelease(eq(PUID), eq(UID), any());
 
         ArgumentCaptor<com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO> ticketCaptor
             = ArgumentCaptor.forClass(com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO.class);
         verify(approvalMapper).insert(ticketCaptor.capture());
-        assertEquals(ApprovalStatus.WAIT_APPROVAL, ticketCaptor.getValue().getTicketStatus());
+        assertEquals(ApprovalStatus.WAIT_RELEASE, ticketCaptor.getValue().getTicketStatus());
 
         ApprovalMO mo = JsonUtils.toObj(ticketCaptor.getValue().getTicketInfo(), ApprovalMO.class);
         assertEquals("DIRECT", mo.getApprovalMode());
@@ -367,12 +412,12 @@ public class GovTicketV2SubmitModeTest {
         GovTicketV2SubmitFO fo = buildSubmitFO("PROD_DML", null, "UPDATE t SET val=1 WHERE id=2;");
         service.submit(PUID, UID, fo);
 
-        verify(approvalFlowService).createProcess(anyLong(), eq(ApprovalBiz.DM_CHANGE), eq(true));
+        verify(prodReleaseService).createRelease(eq(PUID), eq(UID), any());
 
         ArgumentCaptor<com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO> ticketCaptor
             = ArgumentCaptor.forClass(com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO.class);
         verify(approvalMapper).insert(ticketCaptor.capture());
-        assertEquals(ApprovalStatus.WAIT_APPROVAL, ticketCaptor.getValue().getTicketStatus());
+        assertEquals(ApprovalStatus.WAIT_RELEASE, ticketCaptor.getValue().getTicketStatus());
     }
 
     // ==================== approval-entry mutex (structural) ====================
@@ -383,13 +428,10 @@ public class GovTicketV2SubmitModeTest {
         assertTrue(ApprovalStatus.WAIT_RELEASE != ApprovalStatus.WAIT_APPROVAL);
     }
 
-    // ==================== DingTalk template field resolution (T1-T5) ====================
+    // ==================== Release-only production DML routing ====================
 
-    /**
-     * T1: DIRECT + DingTalk + valid template → approType/approTemplateIdentity/approTemplateName persisted.
-     */
     @Test
-    public void submit_prodDmlDirectDingTalk_persistsTemplateFields() {
+    public void submit_prodDml_legacyApprovalChannelIsRejected() {
         DmEnvParamTicketDesVO ticketConfig = DmEnvParamTicketDesVO.builder()
             .openTicket(true)
             .type("DingTalk")
@@ -397,237 +439,23 @@ public class GovTicketV2SubmitModeTest {
             .build();
         when(dmEnvParamService.querySqlTicketInfoParam(anyString(), anyLong())).thenReturn(ticketConfig);
 
-        DmApprovalTemplateDO templateDO = new DmApprovalTemplateDO();
-        templateDO.setTemplateName("DingTalk-Prod-DML-Template");
-        when(approvalFlowService.checkApprovalAndReturnTemplate(
-            eq(PUID), eq(ApprovalType.DingTalk), eq("tpl-123"), any()))
-            .thenReturn(templateDO);
-
         GovTicketV2SubmitFO fo = buildSubmitFO("PROD_DML", "DIRECT", "UPDATE t SET val=1 WHERE id=2;");
-        service.submit(PUID, UID, fo);
-
-        ArgumentCaptor<DmApprovalDO> ticketCaptor = ArgumentCaptor.forClass(DmApprovalDO.class);
-        verify(approvalMapper).insert(ticketCaptor.capture());
-        DmApprovalDO ticket = ticketCaptor.getValue();
-        assertEquals(ApprovalType.DingTalk, ticket.getApproType());
-        assertEquals("tpl-123", ticket.getApproTemplateIdentity());
-        assertEquals("DingTalk-Prod-DML-Template", ticket.getApproTemplateName());
+        assertSubmitRejected(fo);
+        verify(prodReleaseService, never()).createRelease(anyString(), anyString(), any());
     }
 
-    /**
-     * T2: DIRECT + DingTalk + template check throws → submit throws, zero dm_approval/stmt insert.
-     */
     @Test
-    public void submit_prodDmlDirectDingTalkTemplateMissing_throwsFailFast() {
-        DmEnvParamTicketDesVO ticketConfig = DmEnvParamTicketDesVO.builder()
-            .openTicket(true)
-            .type("DingTalk")
-            .templateId("tpl-missing")
-            .build();
-        when(dmEnvParamService.querySqlTicketInfoParam(anyString(), anyLong())).thenReturn(ticketConfig);
-        when(approvalFlowService.checkApprovalAndReturnTemplate(
-            anyString(), any(ApprovalType.class), anyString(), any()))
-            .thenThrow(new ErrorMessageException("template not found"));
-
+    public void submit_prodDml_requiresChangeDescription() {
         GovTicketV2SubmitFO fo = buildSubmitFO("PROD_DML", "DIRECT", "UPDATE t SET val=1 WHERE id=2;");
+        fo.setDescription(" ");
         try {
             service.submit(PUID, UID, fo);
-            fail("Expected ErrorMessageException for missing DingTalk template");
+            fail("Expected a missing change description rejection");
         } catch (ErrorMessageException ex) {
-            // ok — fail-fast before any insert
+            // validated before persistence
         }
         verify(approvalMapper, never()).insert(any(DmApprovalDO.class));
-        verify(stmtMapper, never()).insert(any(DmTicketDbStmtDO.class));
-    }
-
-    /**
-     * T3: Internal pin — config null OR type=Internal → both template fields null (regression pin).
-     */
-    @Test
-    public void submit_prodDmlInternal_templateFieldsNull() {
-        // Sub-case 1: config null (default mock returns null)
-        GovTicketV2SubmitFO fo1 = buildSubmitFO("PROD_DML", "DIRECT", "UPDATE t SET val=1 WHERE id=2;");
-        service.submit(PUID, UID, fo1);
-        ArgumentCaptor<DmApprovalDO> ticketCaptor = ArgumentCaptor.forClass(DmApprovalDO.class);
-        verify(approvalMapper).insert(ticketCaptor.capture());
-        DmApprovalDO ticket1 = ticketCaptor.getValue();
-        assertEquals(ApprovalType.Internal, ticket1.getApproType());
-        assertNull(ticket1.getApproTemplateIdentity());
-        assertNull(ticket1.getApproTemplateName());
-        verify(approvalFlowService, never()).checkApprovalAndReturnTemplate(
-            anyString(), any(ApprovalType.class), anyString(), any());
-
-        // Clear invocations for sub-case 2 (stubs remain active)
-        clearInvocations(approvalMapper, approvalFlowService);
-
-        // Sub-case 2: config with type=Internal
-        DmEnvParamTicketDesVO internalConfig = DmEnvParamTicketDesVO.builder()
-            .openTicket(true)
-            .type("Internal")
-            .templateId("tpl-internal")
-            .build();
-        when(dmEnvParamService.querySqlTicketInfoParam(anyString(), anyLong())).thenReturn(internalConfig);
-
-        GovTicketV2SubmitFO fo2 = buildSubmitFO("PROD_DML", "DIRECT", "UPDATE t SET val=1 WHERE id=2;");
-        service.submit(PUID, UID, fo2);
-
-        verify(approvalMapper).insert(ticketCaptor.capture());
-        DmApprovalDO ticket2 = ticketCaptor.getValue();
-        assertEquals(ApprovalType.Internal, ticket2.getApproType());
-        assertNull(ticket2.getApproTemplateIdentity());
-        assertNull(ticket2.getApproTemplateName());
-        verify(approvalFlowService, never()).checkApprovalAndReturnTemplate(
-            anyString(), any(ApprovalType.class), anyString(), any());
-    }
-
-    /**
-     * T4: VIA_RELEASE + DingTalk + valid template → WAIT_RELEASE, zero createProcess, template fields persisted.
-     */
-    @Test
-    public void submit_prodDmlViaReleaseDingTalk_persistsTemplateFields() {
-        DmEnvParamTicketDesVO ticketConfig = DmEnvParamTicketDesVO.builder()
-            .openTicket(true)
-            .type("DingTalk")
-            .templateId("tpl-456")
-            .build();
-        when(dmEnvParamService.querySqlTicketInfoParam(anyString(), anyLong())).thenReturn(ticketConfig);
-
-        DmApprovalTemplateDO templateDO = new DmApprovalTemplateDO();
-        templateDO.setTemplateName("DingTalk-Release-Template");
-        when(approvalFlowService.checkApprovalAndReturnTemplate(
-            eq(PUID), eq(ApprovalType.DingTalk), eq("tpl-456"), any()))
-            .thenReturn(templateDO);
-
-        GovTicketV2SubmitFO fo = buildSubmitFO("PROD_DML", "VIA_RELEASE", "UPDATE t SET val=1 WHERE id=2;");
-        service.submit(PUID, UID, fo);
-
-        // VIA_RELEASE skips createProcess
-        verify(approvalFlowService, never()).createProcess(anyLong(), any(), anyBoolean());
-
-        ArgumentCaptor<DmApprovalDO> ticketCaptor = ArgumentCaptor.forClass(DmApprovalDO.class);
-        verify(approvalMapper).insert(ticketCaptor.capture());
-        DmApprovalDO ticket = ticketCaptor.getValue();
-        assertEquals(ApprovalStatus.WAIT_RELEASE, ticket.getTicketStatus());
-        assertEquals(ApprovalType.DingTalk, ticket.getApproType());
-        assertEquals("tpl-456", ticket.getApproTemplateIdentity());
-        assertEquals("DingTalk-Release-Template", ticket.getApproTemplateName());
-    }
-
-    /**
-     * T5: VIA_RELEASE + DingTalk + template check throws → submit throws, zero dm_approval/stmt insert.
-     */
-    @Test
-    public void submit_prodDmlViaReleaseDingTalkTemplateMissing_throwsFailFast() {
-        DmEnvParamTicketDesVO ticketConfig = DmEnvParamTicketDesVO.builder()
-            .openTicket(true)
-            .type("DingTalk")
-            .templateId("tpl-missing")
-            .build();
-        when(dmEnvParamService.querySqlTicketInfoParam(anyString(), anyLong())).thenReturn(ticketConfig);
-        when(approvalFlowService.checkApprovalAndReturnTemplate(
-            anyString(), any(ApprovalType.class), anyString(), any()))
-            .thenThrow(new ErrorMessageException("template not found"));
-
-        GovTicketV2SubmitFO fo = buildSubmitFO("PROD_DML", "VIA_RELEASE", "UPDATE t SET val=1 WHERE id=2;");
-        try {
-            service.submit(PUID, UID, fo);
-            fail("Expected ErrorMessageException for missing DingTalk template");
-        } catch (ErrorMessageException ex) {
-            // ok — fail-fast before any insert
-        }
-        verify(approvalMapper, never()).insert(any(DmApprovalDO.class));
-        verify(stmtMapper, never()).insert(any(DmTicketDbStmtDO.class));
-    }
-
-    // ==================== External orchestration template exemption (T3) ====================
-
-    /**
-     * T3-a: DIRECT + External → submit succeeds, template fields null, no template check called.
-     * <p>
-     * External has no template concept (no SPI, no OA instance). The template check
-     * branch is skipped — External walks the same exemption path as Internal.
-     */
-    @Test
-    public void submit_prodDmlDirectExternal_templateFieldsNullNoCheck() {
-        DmEnvParamTicketDesVO ticketConfig = DmEnvParamTicketDesVO.builder()
-            .openTicket(true)
-            .type("External")
-            .build();
-        when(dmEnvParamService.querySqlTicketInfoParam(anyString(), anyLong())).thenReturn(ticketConfig);
-
-        GovTicketV2SubmitFO fo = buildSubmitFO("PROD_DML", "DIRECT", "UPDATE t SET val=1 WHERE id=2;");
-        service.submit(PUID, UID, fo);
-
-        ArgumentCaptor<DmApprovalDO> ticketCaptor = ArgumentCaptor.forClass(DmApprovalDO.class);
-        verify(approvalMapper).insert(ticketCaptor.capture());
-        DmApprovalDO ticket = ticketCaptor.getValue();
-        assertEquals(ApprovalType.External, ticket.getApproType());
-        assertEquals(ApprovalStatus.WAIT_APPROVAL, ticket.getTicketStatus());
-        assertNull("External template identity must be null", ticket.getApproTemplateIdentity());
-        assertNull("External template name must be null", ticket.getApproTemplateName());
-
-        // Template check must NOT be called for External (exempted alongside Internal)
-        verify(approvalFlowService, never()).checkApprovalAndReturnTemplate(
-            anyString(), any(ApprovalType.class), anyString(), any());
-    }
-
-    /**
-     * T3-b: VIA_RELEASE + External → WAIT_RELEASE, template fields null (VIA_RELEASE stores type for display).
-     */
-    @Test
-    public void submit_prodDmlViaReleaseExternal_templateFieldsNull() {
-        DmEnvParamTicketDesVO ticketConfig = DmEnvParamTicketDesVO.builder()
-            .openTicket(true)
-            .type("External")
-            .build();
-        when(dmEnvParamService.querySqlTicketInfoParam(anyString(), anyLong())).thenReturn(ticketConfig);
-
-        GovTicketV2SubmitFO fo = buildSubmitFO("PROD_DML", "VIA_RELEASE", "UPDATE t SET val=1 WHERE id=2;");
-        service.submit(PUID, UID, fo);
-
-        ArgumentCaptor<DmApprovalDO> ticketCaptor = ArgumentCaptor.forClass(DmApprovalDO.class);
-        verify(approvalMapper).insert(ticketCaptor.capture());
-        DmApprovalDO ticket = ticketCaptor.getValue();
-        assertEquals(ApprovalType.External, ticket.getApproType());
-        assertEquals(ApprovalStatus.WAIT_RELEASE, ticket.getTicketStatus());
-        assertNull(ticket.getApproTemplateIdentity());
-        assertNull(ticket.getApproTemplateName());
-        verify(approvalFlowService, never()).checkApprovalAndReturnTemplate(
-            anyString(), any(ApprovalType.class), anyString(), any());
-    }
-
-    /**
-     * T3-c: DingTalk template regression pin — template check still called, fields persisted.
-     *       (Confirms External exemption does not disturb the DingTalk branch.)
-     */
-    @Test
-    public void submit_prodDmlDirectDingTalk_templateCheckStillCalled_regressionPin() {
-        DmEnvParamTicketDesVO ticketConfig = DmEnvParamTicketDesVO.builder()
-            .openTicket(true)
-            .type("DingTalk")
-            .templateId("tpl-regression")
-            .build();
-        when(dmEnvParamService.querySqlTicketInfoParam(anyString(), anyLong())).thenReturn(ticketConfig);
-
-        DmApprovalTemplateDO templateDO = new DmApprovalTemplateDO();
-        templateDO.setTemplateName("DingTalk-Regression");
-        when(approvalFlowService.checkApprovalAndReturnTemplate(
-            eq(PUID), eq(ApprovalType.DingTalk), eq("tpl-regression"), any()))
-            .thenReturn(templateDO);
-
-        GovTicketV2SubmitFO fo = buildSubmitFO("PROD_DML", "DIRECT", "UPDATE t SET val=1 WHERE id=2;");
-        service.submit(PUID, UID, fo);
-
-        // DingTalk MUST still call checkApprovalAndReturnTemplate (not exempted)
-        verify(approvalFlowService).checkApprovalAndReturnTemplate(
-            eq(PUID), eq(ApprovalType.DingTalk), eq("tpl-regression"), any());
-
-        ArgumentCaptor<DmApprovalDO> ticketCaptor = ArgumentCaptor.forClass(DmApprovalDO.class);
-        verify(approvalMapper).insert(ticketCaptor.capture());
-        DmApprovalDO ticket = ticketCaptor.getValue();
-        assertEquals(ApprovalType.DingTalk, ticket.getApproType());
-        assertEquals("tpl-regression", ticket.getApproTemplateIdentity());
-        assertEquals("DingTalk-Regression", ticket.getApproTemplateName());
+        verify(prodReleaseService, never()).createRelease(anyString(), anyString(), any());
     }
 
     // ==================== C10 recovery-type grading (task 10-14, design D3/D4/D7) ====================
@@ -761,11 +589,277 @@ public class GovTicketV2SubmitModeTest {
         verify(approvalMapper).insert(any(com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO.class));
     }
 
+    @Test
+    public void automaticReleaseStoresReferenceOnSourceForAcceptedDetailPolling() {
+        var result = service.submit(PUID, UID, buildSubmitFO("PROD_DML", "DIRECT", "UPDATE t SET val=1 WHERE id=2;"));
+        assertEquals(Long.valueOf(700L), result.getReleaseId());
+        var updated = ArgumentCaptor.forClass(DmApprovalDO.class);
+        verify(approvalMapper).updateById(updated.capture());
+        assertEquals(Long.valueOf(700L), JsonUtils.toObj(updated.getValue().getTicketInfo(), ApprovalMO.class).getReleaseId());
+        verify(prodReleaseService, times(1)).createRelease(eq(PUID), eq(UID), any());
+    }
+
+    @Test
+    public void acceptedSubmitFinalizesOriginalIdWithoutRunningChecksAgain() {
+        var engine = spy(service);
+        var accepted = new DmApprovalDO(); accepted.setId(999L); accepted.setBizId("accepted-id");
+        accepted.setPrimaryUid(PUID); accepted.setTicketStatus(ApprovalStatus.PRECHECK_PENDING);
+        when(approvalMapper.selectByIdForUpdate(999L)).thenReturn(accepted);
+        var check = new com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2CheckVO.GroupResult();
+        check.setPairId(300L); check.setDbName("prod_db"); check.setCheckStatus("PASS");
+        check.setChangeType("DML"); check.setStatements(List.of());
+        var result = engine.completeAcceptedSubmit(PUID, UID,
+            buildSubmitFO("PROD_DML", "VIA_RELEASE", "UPDATE t SET val=1 WHERE id=2;"), 999L, List.of(check));
+        assertEquals(Long.valueOf(999L), result.getTicketId());
+        var updated = ArgumentCaptor.forClass(DmApprovalDO.class);
+        verify(approvalMapper).updateById(updated.capture());
+        assertEquals("accepted-id", updated.getValue().getBizId());
+        assertEquals(ApprovalStatus.WAIT_RELEASE, updated.getValue().getTicketStatus());
+        verify(approvalMapper, never()).insert(any(DmApprovalDO.class));
+        verify((QueryAnalysisService) ReflectionTestUtils.getField(service, "queryAnalysisService"), never())
+            .analysisRulesStream(any(), any(), any(), anyInt(), anyInt(), any());
+    }
+
+    @Test
+    public void asyncQueueSqlHasLeaseReclaimAndTokenFence() throws Exception {
+        var config = new org.apache.ibatis.session.Configuration();
+        String resource = "mybatis/mapper/DmGovSubmissionTaskMapper.xml";
+        try (var stream = getClass().getClassLoader().getResourceAsStream(resource)) {
+            assertNotNull(stream);
+            new org.apache.ibatis.builder.xml.XMLMapperBuilder(stream, config, resource, config.getSqlFragments()).parse();
+        }
+        String namespace = "com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper.";
+        Map<String, Object> params = new HashMap<>();
+        params.put("id", 1L); params.put("token", "worker"); params.put("status", "DONE"); params.put("error", null);
+        String claim = config.getMappedStatement(namespace + "claim").getBoundSql(params).getSql().replaceAll("\\s+", " ");
+        assertTrue(claim.contains("status = 'RUNNING' AND lease_until < NOW()"));
+        String finish = config.getMappedStatement(namespace + "finish").getBoundSql(params).getSql().replaceAll("\\s+", " ");
+        assertTrue(finish.contains("claim_token = ? AND status = 'RUNNING'"));
+        assertTrue(config.getMappedStatement(namespace + "listDue").getBoundSql(Map.of()).getSql().contains("RUNNING"));
+    }
+
+    @Test
+    public void asyncAdmission_foreignTenantLeavesNoTicketOrTask() {
+        var tasks = mock(com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper.class);
+        var engine = mock(GovTicketV2ServiceImpl.class);
+        var admission = admission(tasks, engine);
+        var datasources = (DataSourceDal) ReflectionTestUtils.getField(service, "dsDal");
+        when(datasources.dsMapper().queryDsIdentityById(10L).getUid()).thenReturn("other-tenant");
+        try {
+            admission.acceptSubmit(PUID, UID, buildSubmitFO("PROD_DML", "VIA_RELEASE", "UPDATE t SET val=1;"));
+            fail("foreign tenant SQL accepted");
+        } catch (ErrorMessageException expected) {
+            verify(approvalMapper, never()).insert(any(DmApprovalDO.class));
+            verify(tasks, never()).insert(any());
+            verifyNoInteractions(engine);
+        }
+        admission.stop();
+    }
+
+    // Durable admission and processing use no real database, plugins or external calls.
+    private com.clougence.clouddm.console.web.service.govticket.GovSubmissionService admission(
+            com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper tasks,
+            GovTicketV2ServiceImpl engine) {
+        var admission = new com.clougence.clouddm.console.web.service.govticket.GovSubmissionService();
+        ReflectionTestUtils.setField(admission, "tasks", tasks);
+        ReflectionTestUtils.setField(admission, "approvals", approvalDal);
+        ReflectionTestUtils.setField(admission, "groups", ticketDbStmtDal);
+        ReflectionTestUtils.setField(admission, "ownership", ReflectionTestUtils.getField(service, "ownershipService"));
+        ReflectionTestUtils.setField(admission, "pairs", ReflectionTestUtils.getField(service, "dbPairDal"));
+        ReflectionTestUtils.setField(admission, "datasources", ReflectionTestUtils.getField(service, "dsDal"));
+        ReflectionTestUtils.setField(admission, "namingDao", namingDao);
+        ReflectionTestUtils.setField(admission, "engine", engine);
+        var manager = mock(org.springframework.transaction.PlatformTransactionManager.class);
+        when(manager.getTransaction(any())).thenAnswer(i -> new org.springframework.transaction.support.SimpleTransactionStatus());
+        ReflectionTestUtils.setField(admission, "txManager", manager);
+        return admission;
+    }
+
+    private com.clougence.clouddm.platform.dal.model.govticket.DmGovSubmissionTaskDO acceptedTask() {
+        var task = new com.clougence.clouddm.platform.dal.model.govticket.DmGovSubmissionTaskDO();
+        task.setId(8L); task.setTicketId(999L); task.setKind("SUBMIT");
+        task.setStatus("PENDING"); task.setPrimaryUid(PUID); task.setOperatorUid(UID);
+        task.setPayload(JsonUtils.toJson(buildSubmitFO("PROD_DML", "VIA_RELEASE", "UPDATE t SET val=1 WHERE id=2;")));
+        return task;
+    }
+
+    @Test
+    public void asyncAdmission_returnsRealPendingId_withoutChecksExecutionOrRelease() {
+        var tasks = mock(com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper.class);
+        var engine = mock(GovTicketV2ServiceImpl.class);
+        var admission = admission(tasks, engine);
+        var result = admission.acceptSubmit(PUID, UID, buildSubmitFO("PROD_DML", "VIA_RELEASE", "UPDATE t SET val=1 WHERE id=2;"));
+        assertEquals(Long.valueOf(999L), result.getTicketId());
+        var ticket = ArgumentCaptor.forClass(DmApprovalDO.class);
+        verify(approvalMapper).insert(ticket.capture());
+        assertEquals(ApprovalStatus.PRECHECK_PENDING, ticket.getValue().getTicketStatus());
+        var group = ArgumentCaptor.forClass(DmTicketDbStmtDO.class);
+        verify(stmtMapper).insert(group.capture());
+        assertNull(group.getValue().getExecutionModelVersion());
+        assertEquals("PENDING", group.getValue().getExecStatus());
+        var intent = ArgumentCaptor.forClass(com.clougence.clouddm.platform.dal.model.govticket.DmGovSubmissionTaskDO.class);
+        verify(tasks).insert(intent.capture());
+        assertEquals("SUBMIT", intent.getValue().getKind());
+        assertEquals(Long.valueOf(999L), intent.getValue().getTicketId());
+        verifyNoInteractions(engine, prodReleaseService, sqlUnitJobAdapter, approvalFlowService);
+        admission.stop();
+    }
+
+    @Test
+    public void asyncAdmission_repeatedRequestKeyReturnsOriginal_changedPayloadRejected() {
+        var tasks = mock(com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper.class);
+        var engine = mock(GovTicketV2ServiceImpl.class);
+        var admission = admission(tasks, engine);
+        var input = buildSubmitFO("PROD_DML", "VIA_RELEASE", "UPDATE t SET val=1 WHERE id=2;");
+        input.setSubmissionKey("stable-request");
+        when(tasks.lockApplicant(UID)).thenReturn(UID);
+        var original = acceptedTask(); original.setPayload(JsonUtils.toJson(input));
+        when(tasks.byKey(anyString())).thenReturn(original);
+        assertEquals(Long.valueOf(999L), admission.acceptSubmit(PUID, UID, input).getTicketId());
+        input.setTicketTitle("changed");
+        try { admission.acceptSubmit(PUID, UID, input); fail("same key with changed request accepted"); }
+        catch (ErrorMessageException expected) { /* Preserve the original request. */ }
+        verify(approvalMapper, never()).insert(any(DmApprovalDO.class));
+        verify(tasks, never()).insert(any());
+        verifyNoInteractions(engine);
+        admission.stop();
+    }
+
+    @Test
+    public void asyncWorker_lostClaimDoesNotRunChecks() {
+        var tasks = mock(com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper.class);
+        when(tasks.lockById(8L)).thenReturn(acceptedTask());
+        var engine = mock(GovTicketV2ServiceImpl.class);
+        var admission = admission(tasks, engine);
+        ReflectionTestUtils.invokeMethod(admission, "process", 8L);
+        verifyNoInteractions(engine);
+        verify(tasks, never()).finish(anyLong(), anyString(), anyString(), any());
+        admission.stop();
+    }
+
+    @Test
+    public void asyncWorker_failedChecksKeepPendingSourceAndNeverFinalize() {
+        exerciseWorker(false, false);
+    }
+
+    @Test
+    public void asyncWorker_passCompletesSameAcceptedId() {
+        exerciseWorker(true, false);
+    }
+
+    @Test
+    public void asyncWorker_reclaimedOldResponseCannotOverwriteNewClaim() {
+        exerciseWorker(true, true);
+    }
+
+    private void exerciseWorker(boolean pass, boolean stale) {
+        var tasks = mock(com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper.class);
+        var task = acceptedTask();
+        when(tasks.lockById(8L)).thenReturn(task);
+        when(tasks.queryById(8L)).thenReturn(task);
+        when(tasks.latestForTicket(999L)).thenReturn(task);
+        when(tasks.claim(eq(8L), anyString())).thenAnswer(i -> {
+            task.setStatus("RUNNING"); task.setClaimToken(i.getArgument(1)); return 1;
+        });
+        var ticket = new DmApprovalDO(); ticket.setId(999L); ticket.setPrimaryUid(PUID);
+        ticket.setTicketStatus(ApprovalStatus.PRECHECK_PENDING);
+        when(approvalMapper.selectByIdForUpdate(999L)).thenReturn(ticket);
+        when(approvalMapper.queryById(999L)).thenReturn(ticket);
+        var group = new DmTicketDbStmtDO(); group.setId(3L); group.setTicketId(999L); group.setPairId(300L);
+        group.setDsId(10L); group.setDbName("prod_db");
+        group.setSqlContent("original"); group.setExecStatus("PENDING");
+        when(stmtMapper.queryByTicketId(999L)).thenReturn(List.of(group));
+        var engine = mock(GovTicketV2ServiceImpl.class);
+        var checks = new com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2CheckVO();
+        var result = new com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2CheckVO.GroupResult();
+        result.setPairId(300L); result.setCheckStatus(pass ? "PASS" : "FAIL"); result.setErrorMessage("rule denied");
+        checks.setGroups(List.of(result));
+        when(engine.check(eq(PUID), eq(UID), any())).thenAnswer(i -> {
+            if (stale) task.setClaimToken("replacement-worker");
+            return checks;
+        });
+        var admission = admission(tasks, engine);
+        ReflectionTestUtils.invokeMethod(admission, "process", 8L);
+        if (stale) {
+            verify(engine, never()).completeAcceptedSubmit(anyString(), anyString(), any(), anyLong(), any());
+            verify(approvalMapper, never()).updateById(any(DmApprovalDO.class));
+            verify(tasks, never()).finish(anyLong(), anyString(), anyString(), any());
+        } else if (pass) {
+            verify(engine).completeAcceptedSubmit(eq(PUID), eq(UID), any(), eq(999L), eq(checks.getGroups()));
+            verify(tasks).finish(eq(8L), anyString(), eq("DONE"), isNull());
+        } else {
+            assertEquals(ApprovalStatus.PRECHECK_FAILED, ticket.getTicketStatus());
+            assertEquals("original", group.getSqlContent());
+            assertEquals("PENDING", group.getExecStatus());
+            assertEquals("rule denied", group.getExecDetail());
+            verify(engine, never()).completeAcceptedSubmit(anyString(), anyString(), any(), anyLong(), any());
+            verify(tasks).finish(eq(8L), anyString(), eq("FAILED"), anyString());
+        }
+        verifyNoInteractions(prodReleaseService, sqlUnitJobAdapter, approvalFlowService);
+        admission.stop();
+    }
+
+    @Test
+    public void asyncRetry_reusesImmutablePayload_withoutSynchronousCheck() {
+        var tasks = mock(com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper.class);
+        var task = acceptedTask(); task.setStatus("FAILED");
+        when(tasks.latestForTicket(999L)).thenReturn(task);
+        var ticket = new DmApprovalDO(); ticket.setId(999L); ticket.setPrimaryUid(PUID); ticket.setOwnerUid(UID);
+        ticket.setTicketStatus(ApprovalStatus.PRECHECK_FAILED);
+        when(approvalMapper.selectByIdForUpdate(999L)).thenReturn(ticket);
+        var engine = mock(GovTicketV2ServiceImpl.class);
+        var admission = admission(tasks, engine);
+        admission.retryChecks(PUID, UID, 999L, false);
+        assertEquals(ApprovalStatus.PRECHECK_PENDING, ticket.getTicketStatus());
+        var retry = ArgumentCaptor.forClass(com.clougence.clouddm.platform.dal.model.govticket.DmGovSubmissionTaskDO.class);
+        verify(tasks).insert(retry.capture());
+        assertEquals(task.getPayload(), retry.getValue().getPayload());
+        assertEquals(task.getOperatorUid(), retry.getValue().getOperatorUid());
+        verifyNoInteractions(engine);
+        admission.stop();
+    }
+
     // ==================== helpers ====================
+
+    private void assertSubmitRejected(GovTicketV2SubmitFO fo) {
+        try {
+            service.submit(PUID, UID, fo);
+            fail("Expected the direct submission to be rejected");
+        } catch (ErrorMessageException expected) {
+            // The channel guard rejects before persistence.
+        }
+    }
+
+    @Test
+    public void submit_missingOwnership_rejectedBeforePrecheckOrInsert() {
+        GovTicketV2SubmitFO fo = buildSubmitFO("PROD_DML", "VIA_RELEASE", "UPDATE t SET val=1 WHERE id=2;");
+        fo.setProjectGroupId(null);
+        try {
+            service.submit(PUID, UID, fo);
+            fail("missing ownership accepted");
+        } catch (ErrorMessageException expected) {
+            verify(approvalMapper, never()).insert(any(DmApprovalDO.class));
+            verify(stmtMapper, never()).insert(any(DmTicketDbStmtDO.class));
+        }
+    }
+
+    @Test
+    public void submit_disabledOwnership_rejectedBeforeInsert() {
+        ProjectOwnershipService ownership = (ProjectOwnershipService) ReflectionTestUtils.getField(service, "ownershipService");
+        DmGovProjectGroupMapper groups = (DmGovProjectGroupMapper) ReflectionTestUtils.getField(ownership, "groupMapper");
+        groups.selectById(11L).setEnabled(false);
+        try {
+            service.submit(PUID, UID, buildSubmitFO("PRE_DDL", null, "CREATE TABLE t(id int);"));
+            fail("disabled ownership accepted");
+        } catch (ErrorMessageException expected) {
+            verify(approvalMapper, never()).insert(any(DmApprovalDO.class));
+        }
+    }
 
     private GovTicketV2SubmitFO buildSubmitFO(String ticketType, String approvalMode, String sqlContent) {
         GovTicketV2SubmitFO fo = new GovTicketV2SubmitFO();
         fo.setTicketType(ticketType);
+        fo.setProjectGroupId(11L);
         fo.setTicketTitle("test ticket");
         fo.setDescription("desc");
         fo.setApprovalMode(approvalMode);

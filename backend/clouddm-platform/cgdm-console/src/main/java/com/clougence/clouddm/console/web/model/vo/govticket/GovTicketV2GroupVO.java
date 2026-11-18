@@ -26,6 +26,13 @@ import lombok.Setter;
 @Getter
 @Setter
 public class GovTicketV2GroupVO {
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionViewVO execution;
+    private boolean canVerifyExecution;
+    /** Only a newly accepted, never-executed ticket can edit the full SQL. */
+    private boolean canEditInitialSql;
+    private String acceptedSql;
+    private List<String> acceptedUnits;
+    private Integer executionModelVersion;
 
     private Long   groupId;
     private Long   pairId;
@@ -35,6 +42,8 @@ public class GovTicketV2GroupVO {
     private String precheckResult;   // JSON string (design §4 contract)
     private String execStatus;       // PENDING | EXECUTING | SUCCESS | FAILED
     private String execDetail;
+    private boolean canReturnForRevision;
+    private List<GovTicketSqlFailureVO> sqlFailures;
 
     // ---- B6 M1 (Step 7d D0) ghost-task projection, additive ----
     // Populated ONLY for ghost-routed groups (ApprovalMO.ghostRouteFlags) that already have a

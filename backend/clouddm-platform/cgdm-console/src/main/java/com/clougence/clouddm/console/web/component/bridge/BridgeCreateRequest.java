@@ -15,6 +15,8 @@
  */
 package com.clougence.clouddm.console.web.component.bridge;
 
+import java.util.List;
+
 import lombok.Getter;
 import lombok.Setter;
 
@@ -24,11 +26,20 @@ import lombok.Setter;
  * <pre>
  * {"bizType":"TICKET|RELEASE","bizId":"&lt;ticketId|releaseId&gt;","bizNo":"&lt;工单号|releaseNo&gt;",
  *  "title":"...","applicant":{"account":"...","name":"..."},"summary":"≤200 chars",
- *  "context":{"puid":"...","approBiz":"PROD_DML|DM_PROD_RELEASE","round":1}}
+ *  "context":{"puid":"...","approBiz":"PROD_DML|DM_PROD_RELEASE","round":1},
+ *  "ticketTitles":["商品配置批量更新","订单索引调整"]}
  * </pre>
  * {@code (bizType,bizId)} is the bridge-side dedup key — repeated creates for the same pair
  * return the SAME flowId ({@code duplicated=true}) instead of spawning a second DingTalk
  * instance (the double-send safety net behind the local row-level CAS claims).
+ * <p>
+ * {@code ticketTitles} (task 11-14-bridge-ticket-titles, ADDITIVE): RELEASE-only plain-title
+ * array of the source tickets merged into the release — e.g.
+ * {@code {"bizType":"RELEASE","bizId":"25",…,"ticketTitles":["商品配置批量更新","订单索引调整"]}} —
+ * rendered as the ticket checklist of the autoOps/DingTalk approval form. TICKET flows (and
+ * releases whose titles cannot be resolved) keep it null. The same unknown-key tolerance (§10.2)
+ * that covers {@code round} makes the field invisible to a not-yet-upgraded bridge — zero
+ * breakage.
  */
 @Getter
 @Setter
@@ -39,8 +50,20 @@ public class BridgeCreateRequest {
     private String    bizNo;
     private String    title;
     private Applicant applicant;
-    /** SQL/entry summary, ≤200 chars — the ledger list-level caliber (no full SQL, no connection strings). */
+    /** Release: applicant change description (≤2048 chars). Other tickets: SQL summary (≤200 chars). */
     private String    summary;
+    /** Three-day read-only public release detail URL; release flows only. */
+    private String    releaseLink;
+    /**
+     * Plain titles of the source tickets merged into this release — deduped and ordered by the
+     * release stmt rows, capped at 100 entries (first 99 + the aggregate tail "等共 N 个工单",
+     * a fixed cross-system payload copy — NOT i18n'd). Task 11-14-bridge-ticket-titles,
+     * ADDITIVE: RELEASE flows only; TICKET flows and unresolvable/degraded lookups keep this
+     * null, serialized as a JSON null exactly like {@link #releaseLink} (no special-casing —
+     * JsonUtils' mapper writes nulls as-is). Unknown-key tolerance (§10.2) keeps a
+     * not-yet-upgraded bridge unaffected.
+     */
+    private List<String> ticketTitles;
     private Context   context;
 
     @Getter
@@ -50,6 +73,8 @@ public class BridgeCreateRequest {
         private String account;
         /** display name (degrades to the raw account when the lookup fails). */
         private String name;
+        private String dingUserId;
+        private String dingDeptId;
 
         public Applicant() {
         }
@@ -75,6 +100,11 @@ public class BridgeCreateRequest {
          * (§10.2) makes this invisible to a not-yet-upgraded bridge — zero breakage.
          */
         private Integer round;
+        private String riskLevel;
+        private String projectId;
+        private String projectName;
+        private String projectGroupId;
+        private String projectGroupName;
 
         public Context() {
         }

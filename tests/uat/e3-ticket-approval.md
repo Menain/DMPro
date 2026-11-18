@@ -119,9 +119,9 @@
 #### E3-09 表单 hint 与手填=补偿 SQL 语义(裁决 1)
 
 - 出处:C10 D6(表单 hint 维持不承诺);i18n 键 `hui-gun-sql-hint`(zh.json L2231:「选填,未填写时系统将自动生成备份模板;手动填写将视为补偿 SQL。恢复类型由系统自动标注(未演练)」);governance-contracts 推断臂 4(手填=补偿意图声明,内容永不检验=O-C10-1)。
-- Purpose:提交页回滚 SQL 区 hint 原文核对;手填材料单→COMPENSATION_SQL 蓝 Tag(内容不做真假判别);留空→自动生成 BACKUP_TEMPLATE。
-- Steps:1)提交页 hint 逐字核对(zh/en);2)E3-D04 手填单与留空单各提交→详情 Tag 对照;3)resubmit 场景:D7 三分支中「材料变化→再推断」「留空∧原手填→保持不动」两分支的 Tag/审计行为(审计行→e8 E8-11;分支 3 双不写)。
-- Expected:hint 无承诺措辞;手填=补偿 SQL(蓝);留空=备份模板(蓝);resubmit 分支语义符合 D7。
+- Purpose:回滚 SQL 区 hint 原文核对;手填材料单→COMPENSATION_SQL 蓝 Tag(内容不做真假判别);留空/无输入→自动生成 BACKUP_TEMPLATE。**范围调整(2026-11-15)**:治理工单提交页(`GovTicketV2Create`)已隐藏回滚 SQL 输入框且 `dbChangeV2/submit` 不再携带 `rollBackSql`,故创建阶段的手填臂只能在标准工单提交页(`ticket.vue` 非治理模式)验证;治理工单在创建时恒走系统生成臂。
+- Steps:1)标准工单提交页 hint 逐字核对(zh/en)——治理提交页应确认**不存在**回滚 SQL 行与输入框;2)E3-D04 手填单(标准页)与留空单(治理页)各提交→详情 Tag 对照;3)resubmit 场景:D7 三分支中「材料变化→再推断」「留空∧原手填→保持不动」两分支的 Tag/审计行为(审计行→e8 E8-11;分支 3 双不写;治理工单的重提弹窗仍保留回滚 SQL 输入位(`hui-gun-sql-resubmit-placeholder`),隐藏范围只限创建页,故两分支都可在弹窗内直接验证)。
+- Expected:hint 无承诺措辞;手填=补偿 SQL(蓝);留空/无输入=备份模板(蓝);resubmit 分支语义符合 D7。
 - 证据:日期____|执行人____|结果____|证据指针____|豁免____
 
 #### E3-10 OA 表单「恢复类型」标注(钉钉/飞书按名追加;企微刻意未接)

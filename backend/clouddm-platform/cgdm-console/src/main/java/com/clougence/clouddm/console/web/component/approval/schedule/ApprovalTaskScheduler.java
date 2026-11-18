@@ -105,6 +105,12 @@ public class ApprovalTaskScheduler {
     }
 
     private void doSchedule() {
+        // This poll only submits bounded work; no remote precheck runs on the dispatcher.
+        try {
+            applicationContext.getBean(com.clougence.clouddm.console.web.service.govticket.GovSubmissionService.class).poll();
+        } catch (RuntimeException e) {
+            log.error("Governance submission polling failed", e);
+        }
         // DingTalk bridge outbound compensation sweep (task 10-09, design §4): throttled duty on
         // this existing tick — runs BEFORE the empty-ticket-list early return so outbound retries
         // are independent of ticket traffic; never throws into the dispatch loop. The round itself

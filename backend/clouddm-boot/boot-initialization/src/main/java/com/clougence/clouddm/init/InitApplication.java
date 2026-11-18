@@ -70,6 +70,15 @@ public class InitApplication implements WebMvcConfigurer {
         return StaticResourceNoCacheFilter.indexHtml("/");
     }
 
+    @Bean
+    public FilterRegistrationBean<Filter> initOpenApiUnavailableFilter() {
+        var registration = new FilterRegistrationBean<Filter>(
+            new com.clougence.clouddm.console.web.global.handler.InitOpenApiUnavailableFilter());
+        registration.addUrlPatterns("/api/open", "/api/open/*", "/api/entry", "/api/entry/*");
+        registration.setOrder(org.springframework.core.Ordered.HIGHEST_PRECEDENCE);
+        return registration;
+    }
+
     public static void main(String[] args) {
         Thread.setDefaultUncaughtExceptionHandler(new PrintErrorUncaughtExcHandler());
         System.setProperty("server.port", resolveInitServerPort());

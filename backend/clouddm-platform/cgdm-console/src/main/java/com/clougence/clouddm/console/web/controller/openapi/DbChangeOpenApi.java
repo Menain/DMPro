@@ -30,6 +30,8 @@ import com.clougence.clouddm.console.web.global.jwtsession.RequestAuth;
 import com.clougence.clouddm.console.web.global.mcp.McpApiProvider;
 import com.clougence.clouddm.console.web.global.mcp.model.McpTool;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseDetailFO;
+import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseLinkRegisterFO;
+import com.clougence.clouddm.console.web.component.bridge.ReleasePublicLinkService;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseReturnFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeTicketCommandFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeTicketListFO;
@@ -43,6 +45,8 @@ import com.clougence.clouddm.console.web.service.auth.RdpUserService;
 import com.clougence.clouddm.console.web.service.governance.GovOpenApiService;
 import com.clougence.rdp.component.openapi.OpenApiSessionManager;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -51,7 +55,8 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * Open API for governance db-change queries (P4).
  * <p>
- * Three POST endpoints under /api/open/dbchange, authenticated by OpenApiSessionManager (AK/SK).
+ * Governance endpoints authenticated by OpenApiSessionManager (AK/SK); ledger reads also
+ * accept the route-scoped DingTalk connector HMAC-SHA256 contract.
  * All methods use @RequestAuth(strategy=Ignore) per openapi convention (JwtInterceptor skips /api/open).
  * Structured access logging at entry point for external caller audit trail.
  */
@@ -62,7 +67,79 @@ import lombok.extern.slf4j.Slf4j;
 public class DbChangeOpenApi extends BasicApi {
 
     @Resource
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionRecoveryService executionRecoveryService;
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/execution/verify", method = RequestMethod.POST)
+    public ResWebData<?> verifyExecution(@RequestBody @Valid com.clougence.clouddm.console.web.model.fo.govticket.SqlExecutionVerifyFO fo,
+                                        HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+        return ResWebDataUtils.buildSuccess(executionRecoveryService.verify(puid, uid, fo, true));
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/execution/recover", method = RequestMethod.POST)
+    public ResWebData<?> recoverExecution(@RequestBody @Valid com.clougence.clouddm.console.web.model.fo.govticket.SqlExecutionRecoverFO fo,
+                                         HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+        return ResWebDataUtils.buildSuccess(executionRecoveryService.recover(puid, uid, fo, true));
+    }
+
+    @Resource
+    private com.clougence.clouddm.console.web.service.governance.ProdReleaseService prodReleaseService;
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/releases/confirm", method = RequestMethod.POST)
+    public ResWebData<?> confirmRelease(@Valid @RequestBody DbChangeReleaseDetailFO fo, HttpServletRequest request) {
+        prodReleaseService.confirmRelease((String) request.getAttribute(RdpUserService.PUID),
+            (String) request.getAttribute(RdpUserService.UID), fo.getReleaseId());
+        return ResWebDataUtils.buildSuccess();
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/releases/execute", method = RequestMethod.POST)
+    public ResWebData<?> executeRelease(@Valid @RequestBody DbChangeReleaseDetailFO fo, HttpServletRequest request) {
+        prodReleaseService.executeRelease((String) request.getAttribute(RdpUserService.PUID),
+            (String) request.getAttribute(RdpUserService.UID), fo.getReleaseId());
+        return ResWebDataUtils.buildSuccess();
+    }
+
+    @Resource
+    private ProjectOwnershipService ownershipService;
+
+    @Resource
     private GovOpenApiService govOpenApiService;
+    @Resource
+    private ReleasePublicLinkService releasePublicLinkService;
+
+    @Resource
+    private com.clougence.clouddm.console.web.component.bridge.TicketSelectionPublicLinkService ticketSelectionPublicLinkService;
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/ledger/preview", method = RequestMethod.POST)
+    public com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeLedgerPreviewVO ledgerPreview(
+            @RequestBody @Valid com.clougence.clouddm.console.web.model.fo.openapi.DbChangeLedgerPreviewFO fo,
+            HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        return ticketSelectionPublicLinkService.create(puid, fo);
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/releases/public-link/register", method = RequestMethod.POST)
+    public ResWebData<String> registerReleaseLink(@RequestBody @Valid DbChangeReleaseLinkRegisterFO fo,
+                                                   HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        return ResWebDataUtils.buildSuccess(releasePublicLinkService.register(puid, fo.getToken()));
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/ownership/list", method = RequestMethod.POST)
+    public ResWebData<?> ownershipList() {
+        return ResWebDataUtils.buildSuccess(ownershipService.dictionary());
+    }
 
     // ==================== Interface A: tickets by dbName ====================
 
@@ -265,6 +342,19 @@ public class DbChangeOpenApi extends BasicApi {
         return ResWebDataUtils.buildSuccess(result);
     }
 
+    @Resource
+    private com.clougence.clouddm.console.web.service.govticket.GovSubmissionService submissions;
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/tickets/retryChecks", method = RequestMethod.POST)
+    public ResWebData<?> retryTicketChecks(
+        @Valid @RequestBody com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2TicketIdFO fo,
+        HttpServletRequest request) {
+        submissions.retryChecks((String) request.getAttribute(RdpUserService.PUID),
+            (String) request.getAttribute(RdpUserService.UID), fo.getTicketId(), true);
+        return ResWebDataUtils.buildSuccess();
+    }
+
     // ==================== Command: resubmit ====================
 
     @McpTool(DmMcpI18nKey.M_DBCHANGE_TICKET_RESUBMIT)
@@ -310,6 +400,20 @@ public class DbChangeOpenApi extends BasicApi {
 
         log.info("[DbChangeOpenApi] releaseCreate request id={}, releaseId={}, releaseNo={}",
             requestId, result.getReleaseId(), result.getReleaseNo());
+        return ResWebDataUtils.buildSuccess(result);
+    }
+
+    @Resource
+    private com.clougence.clouddm.console.web.component.bridge.ReleaseSelectionCreateService releaseSelectionCreateService;
+
+    /** Command authentication uses the existing AK/SK channel; connector HMAC cannot create releases. */
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/releases/create-by-token", method = RequestMethod.POST)
+    public ResWebData<com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeReleaseCreateByTokenVO> releaseCreateByToken(
+        @RequestBody @Valid com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseCreateByTokenFO fo,
+        HttpServletRequest request) {
+        var result = releaseSelectionCreateService.create((String) request.getAttribute(RdpUserService.PUID),
+            (String) request.getAttribute(RdpUserService.UID), fo);
         return ResWebDataUtils.buildSuccess(result);
     }
 
@@ -363,11 +467,23 @@ public class DbChangeOpenApi extends BasicApi {
     @McpTool(DmMcpI18nKey.M_DBCHANGE_LEDGER_LIST)
     @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
     @RequestMapping(value = "/ledger/list", method = RequestMethod.POST)
-    public ResWebData<List<OpenDbChangeLedgerTicketVO>> ledgerList(@RequestBody @Valid DbChangeLedgerListFO fo,
-                                                                    HttpServletRequest request) {
+    public Object ledgerList(@RequestBody @Valid DbChangeLedgerListFO fo,
+                                                                    HttpServletRequest request,
+                                                                    jakarta.servlet.http.HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         String uid = (String) request.getAttribute(RdpUserService.UID);
         String requestId = (String) request.getAttribute(OpenApiSessionManager.OPEN_API_REQUEST_ID);
+
+        if (Boolean.TRUE.equals(request.getAttribute(
+                com.clougence.rdp.component.openapi.DingOaLedgerAuthenticator.AUTHENTICATED_ATTRIBUTE))) {
+            log.info("[LedgerQuery] requestId={}, stage=received, uid={}, params={}, body={}", requestId, uid,
+                com.clougence.clouddm.console.web.global.handler.RequestLogContext.parameters(request),
+                com.clougence.clouddm.console.web.global.handler.RequestLogContext.body(request));
+            var options = govOpenApiService.ledgerOptionsOpen(puid, uid, fo);
+            log.info("[LedgerQuery] requestId={}, stage=completed, count={}", requestId, options.keyList().size());
+            return options;
+        }
 
         log.info("[DbChangeOpenApi] ledgerList request id={}, uid={}, ticketType={}, promoted={}, pageNum={}, pageSize={}",
             requestId, uid, fo.getTicketType(), fo.getPromoted(), fo.getPageNum(), fo.getPageSize());
@@ -376,5 +492,13 @@ public class DbChangeOpenApi extends BasicApi {
 
         log.info("[DbChangeOpenApi] ledgerList request id={}, result count={}", requestId, result.size());
         return ResWebDataUtils.buildSuccess(result);
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/ledger/list", method = RequestMethod.GET)
+    public Object ledgerListGet(
+            @Valid @org.springframework.web.bind.annotation.ModelAttribute DbChangeLedgerListFO fo,
+            HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) {
+        return ledgerList(fo, request, response);
     }
 }

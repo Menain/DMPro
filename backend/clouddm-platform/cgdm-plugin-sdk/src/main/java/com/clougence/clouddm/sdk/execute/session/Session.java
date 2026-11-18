@@ -33,6 +33,9 @@ public interface Session extends AutoCloseable {
 
     boolean isExecuting();
 
+    /** Last request failure for execution coordinators; never infer SQL outcome from message text. */
+    default Throwable getLastExecutionFailure() { return null; }
+
     void executeQuery(QueryRequest query, ResultBuilder rb);
 
     <V> V executeQuery(SessionCallback<V> callback) throws Exception;

@@ -172,6 +172,9 @@ public final class RecoveryTypeInferrer {
             if (precheck == null) {
                 return group;
             }
+            if (Integer.valueOf(2).equals(precheck.get("executionModelVersion"))) {
+                group.setPlatformTransactional(false);
+            }
             Object changeType = precheck.get("changeType");
             if (changeType != null) {
                 group.setChangeType(String.valueOf(changeType));
@@ -327,9 +330,12 @@ public final class RecoveryTypeInferrer {
             return RecoveryType.COMPENSATION_SQL;
         }
 
-        // arm 5: TRANSACTION — DML ∧ no routed segments (necessarily transactional, D15)
+        // Legacy DML used a platform transaction. Model 2's applicant-defined units
+        // cannot imply a transaction covering the entire script/ticket.
         ChangeType merged = mergeChangeTypes(groups);
-        if (merged == ChangeType.DML && !hasBatch && !hasGhost) {
+        boolean platformTransactional = groups != null && groups.stream()
+            .filter(java.util.Objects::nonNull).noneMatch(g -> Boolean.FALSE.equals(g.getPlatformTransactional()));
+        if (merged == ChangeType.DML && !hasBatch && !hasGhost && platformTransactional) {
             return RecoveryType.TRANSACTION;
         }
 
@@ -460,6 +466,8 @@ public final class RecoveryTypeInferrer {
     public static final class Group {
         /** DDL | DML | MIXED (ChangeType name); null = unknown. */
         private String        changeType;
+        /** Null retains historical inference; false means no platform-wide transaction. */
+        private Boolean       platformTransactional;
         /** SplitQueryType names, positional (the precheck preview domain, 0-based). */
         private List<String>  statementTypes;
         /** Routed segments only (GHOST / DML_BATCH); null = none. */

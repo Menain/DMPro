@@ -1,6 +1,6 @@
 <template>
-  <div class="page-shell db-change-release-detail">
-    <div class="page-shell__body">
+  <div class="page-shell page-shell--has-fab db-change-release-detail">
+    <div class="page-shell__body page-shell__body--detail">
       <div class="release-detail-back">
         <Button type="primary" ghost @click="handleBack">
           {{ $t('fan-hui') }}
@@ -14,6 +14,10 @@
           <div class="page-section__title">{{ $t('gov-release-overview') }}</div>
           <div class="gov-overview-grid">
             <div class="gov-overview-item">
+              <span class="gov-overview-label">{{ $t('ownership-title') }}</span>
+              <span>{{ detail.projectName || $t('ownership-unassigned') }} / {{ detail.projectGroupName || '-' }}</span>
+            </div>
+            <div class="gov-overview-item">
               <span class="gov-overview-label">{{ $t('gov-release-no') }}</span>
               <span>{{ detail.releaseNo }}</span>
             </div>
@@ -26,19 +30,24 @@
               <Tag :color="statusColor(detail.status)">{{ releaseStatusText(detail.status) }}</Tag>
             </div>
             <div class="gov-overview-item">
+              <span class="gov-overview-label">{{ $t('release-execution-mode') }}</span>
+              <span>{{ $t(detail.executionMode === 'PER_TICKET_CONFIRM' ? 'release-execution-per-ticket' : 'release-execution-auto') }}</span>
+            </div>
+            <div v-if="detail.executeStatus" class="gov-overview-item">
+              <span class="gov-overview-label">{{ $t('sqlExecution.snapshotProgress') }}</span>
+              <span>{{ detail.executeStatus }}</span>
+            </div>
+            <div v-if="detail.executionUnitProgress" class="gov-overview-item">
+              <span class="gov-overview-label">{{ $t('sqlExecution.unitProgressLabel') }}</span>
+              <span>{{ detail.executionUnitProgress }}</span>
+            </div>
+            <div class="gov-overview-item">
               <span class="gov-overview-label">{{ $t('gov-release-creator') }}</span>
-              <span>{{ detail.creatorUid || '-' }}</span>
+              <span>{{ detail.creatorDisplayName || $t('publicRelease.unknownCreator') }}</span>
             </div>
             <div v-if="detail.returnReason" class="gov-overview-item gov-overview-item--full">
               <span class="gov-overview-label">{{ $t('gov-release-return-reason-label') }}</span>
               <span class="gov-release-return-reason-text">{{ detail.returnReason }}</span>
-            </div>
-            <div class="gov-overview-item">
-              <span class="gov-overview-label">{{ $t('gov-release-approval-ticket') }}</span>
-              <span v-if="detail.approvalId">
-                <a @click="goToTicket(detail.approvalId)">{{ detail.approvalId }}</a>
-              </span>
-              <span v-else>-</span>
             </div>
             <div class="gov-overview-item">
               <span class="gov-overview-label">{{ $t('chuang-jian-shi-jian') }}</span>
@@ -47,7 +56,15 @@
           </div>
         </section>
 
-        <!-- 钉钉审批桥接出站面板(task 10-09,design §3.1):发布单审批工单为 External 通道才呈现;数据经 queryApprovalBaseInfo(approvalId) 随 loadDetail 带出,零新轮询器 -->
+        <p v-if="detail.executionMode === 'PER_TICKET_CONFIRM'" class="gov-release-confirmation-hint">
+          {{ $t('release-execution-mode-hint') }}
+          <span v-if="detail.activeTicketId">{{ $t('release-execution-current-ticket', { id: detail.activeTicketId }) }}</span>
+          <span v-if="detail.status === 'PAUSED'">{{ $t('release-execution-paused-hint') }}</span>
+        </p>
+
+        <TicketProgress v-if="approvalBaseInfo" :ticket="approvalBaseInfo" />
+
+        <!-- 审批进度和桥接数据随发布单详情一起刷新。 -->
         <section v-if="showBridgeOutbound" class="page-section bridge-outbound-section">
           <div class="page-section__title">{{ $t('ding-qiao-biao-ti') }}</div>
           <DingBridgeOutboundPanel
@@ -56,6 +73,7 @@
             :flow-id="approvalBaseInfo.approIdentity"
             :reissuing="bridgeReissuing"
             :can-reissue="canReissueFlow"
+            :disabled="releaseWithdrawn"
             @reissue="handleReissueFlow"
           />
         </section>
@@ -68,19 +86,49 @@
           {{ $t('gov-release-dml-batch-replay-hint') }}
         </Alert>
 
-        <section v-if="showReleaseActions" class="page-section">
+        <section v-if="canReturnRelease || canManageReturnedRelease" class="page-section">
           <div class="gov-release-actions">
-            <Button type="primary" ghost v-if="canReturnRelease" :loading="returning" @click="openReturnModal">
+            <Button v-if="canReturnRelease" type="primary" ghost :disabled="releaseWithdrawn" :loading="returningRelease" @click="openReturnModal">
               {{ $t('gov-release-return-button') }}
             </Button>
             <template v-if="detail.status === 'RETURNED'">
-              <Button type="primary" ghost :loading="resubmitting" @click="openResubmitModal">
+              <Button type="primary" ghost :disabled="releaseWithdrawn" :loading="resubmitting" @click="openResubmitModal">
                 {{ $t('gov-release-resubmit-button') }}
               </Button>
-              <Button type="error" :loading="cancelling" @click="handleCancel">
-                {{ $t('gov-release-cancel-button') }}
-              </Button>
             </template>
+          </div>
+        </section>
+
+        <section v-if="canExecuteModifiedRelease" class="page-section">
+          <div class="gov-release-actions">
+            <Button type="primary" :loading="executingRelease" :disabled="releaseWithdrawn" @click="handleExecuteModifiedRelease">
+              {{ $t('publicRelease.resubmitExecution') }}
+            </Button>
+          </div>
+        </section>
+
+        <section v-if="canAdminRepairRelease" class="page-section">
+          <div class="page-section__title">{{ $t('publicRelease.adminRepair.title') }}</div>
+          <p class="gov-admin-repair-hint">{{ $t('publicRelease.adminRepair.hint') }}</p>
+          <div class="gov-release-actions">
+            <Button
+              v-if="canForceRecoverRelease"
+              type="warning"
+              :loading="recoveringRelease"
+              :disabled="releaseWithdrawn"
+              @click="handleForceRecoverRelease"
+            >
+              {{ $t('publicRelease.forceRecover') }}
+            </Button>
+            <Button type="primary" ghost :disabled="releaseWithdrawn" @click="openAdminRepair('RETRY')">
+              {{ $t('publicRelease.adminRepair.action.RELEASE_RETRY') }}
+            </Button>
+            <Button type="primary" ghost :disabled="releaseWithdrawn" @click="openAdminRepair('DONE')">
+              {{ $t('publicRelease.adminRepair.action.RELEASE_DONE') }}
+            </Button>
+            <Button type="error" ghost :disabled="releaseWithdrawn" @click="openAdminRepair('CANCELLED')">
+              {{ $t('publicRelease.adminRepair.action.RELEASE_CANCELLED') }}
+            </Button>
           </div>
         </section>
 
@@ -111,10 +159,11 @@
         <section v-if="detail.stmtGroups && detail.stmtGroups.length" class="page-section">
           <div class="page-section__title">{{ $t('gov-release-stmt-groups') }}</div>
           <div class="gov-stmt-groups">
-            <div v-for="group in detail.stmtGroups" :key="`${group.prodDsId}-${group.prodDbName}`" class="gov-stmt-group">
+            <div v-for="group in productionGroups" :key="group.key" class="gov-stmt-group">
               <div class="gov-stmt-group__header" @click="toggleGroup(group)">
                 <div class="gov-stmt-group__db">
                   <Icon type="ios-server-outline" />
+                  <a v-if="group.sourceTicketId" @click.stop="goToTicket(group.sourceTicketId)">{{ group.ticketTitle }}</a>
                   <span>{{ group.prodDbName }}</span>
                 </div>
                 <div class="gov-stmt-group__meta">
@@ -130,10 +179,37 @@
                     <div class="gov-stmt-card__type-status">
                       <Tag v-if="stmt.sourceTicketType === 'PROD_DML'" size="small" color="warning">{{ $t('gov-v2-type-prod-dml') }}</Tag>
                       <Tag v-else-if="stmt.sourceTicketType === 'PRE_DDL'" size="small" color="primary">{{ $t('gov-v2-type-pre-ddl') }}</Tag>
-                      <span :class="['gov-stmt-card__status', `is-${stmt.execStatus}`]">{{ stmt.execStatus }}</span>
+                      <span :class="['gov-stmt-card__status', `is-${stmt.execStatus}`]">{{ stmtStatusText(stmt.execStatus) }}</span>
                     </div>
                   </div>
-                  <div class="gov-stmt-card__sql">
+                  <SqlExecutionUnits v-if="stmt.execution" :execution="stmt.execution" production>
+                    <template #failedActions>
+                      <div class="gov-stmt-card__actions">
+                        <Button
+                          type="primary"
+                          ghost
+                          v-if="canReviseStmt(stmt)"
+                          :disabled="releaseWithdrawn"
+                          size="small"
+                          @click="openStmtRevision(stmt)"
+                        >
+                          {{ $t('publicRelease.reEdit') }}
+                        </Button>
+                        <Button
+                          type="primary"
+                          ghost
+                          v-if="canReturnStmt(stmt)"
+                          :disabled="releaseWithdrawn"
+                          size="small"
+                          :loading="returning"
+                          @click="openReturnStmtModal(stmt.id)"
+                        >
+                          {{ $t('publicRelease.returnCorrection') }}
+                        </Button>
+                      </div>
+                    </template>
+                  </SqlExecutionUnits>
+                  <div v-else class="gov-stmt-card__sql">
                     <read-only-editor :text="stmt.sqlContent" :max-height="200" />
                   </div>
                   <!-- ADR-013 M3 冻结计划复核面（design D10）：有 manifest 才渲染；null-plan 存量语句保持原形态 -->
@@ -170,29 +246,28 @@
                     <span v-if="stmt.planHash" class="gov-mono">{{ $t('gov-release-plan-hash') }}: {{ shortHash(stmt.planHash) }}</span>
                     <span v-if="stmt.execDetail" class="gov-stmt-card__detail">{{ stmt.execDetail }}</span>
                   </div>
+                  <p v-if="stmt.execStatus === 'REVISION'">{{ $t('publicRelease.revisionRequired') }}</p>
                   <div class="gov-stmt-card__actions">
                     <Button
                       type="primary"
                       ghost
-                      v-if="stmt.execStatus === 'FAILED' && canRetry"
+                      v-if="canRetryStmt(stmt)"
                       size="small"
                       :loading="retrying"
+                      :disabled="releaseWithdrawn"
                       @click="handleRetryStmt(stmt.id)"
                     >
                       {{ $t('gov-v2-retry') }}
                     </Button>
+                    <!-- ADR-011 门禁 Override：仅 FAILED 且未按执行单元管理的语句 + GOV_SCHEMA_GATE_OVERRIDE 标签持有者可见（单元语句不走表结构门禁） -->
                     <Button
                       type="primary"
                       ghost
-                      v-if="stmt.execStatus === 'FAILED' && canRetry"
+                      v-if="stmt.execStatus === 'FAILED' && canOverride && !stmt.execution"
+                      :disabled="releaseWithdrawn"
                       size="small"
-                      :loading="returning"
-                      @click="openReturnStmtModal(stmt.id)"
+                      @click="openOverrideModal(stmt)"
                     >
-                      {{ $t('gov-release-return-stmt') }}
-                    </Button>
-                    <!-- ADR-011 门禁 Override：仅 FAILED 语句 + GOV_SCHEMA_GATE_OVERRIDE 标签持有者可见（端点同标签强制） -->
-                    <Button type="primary" ghost v-if="stmt.execStatus === 'FAILED' && canOverride" size="small" @click="openOverrideModal(stmt)">
                       {{ $t('gov-release-override-button') }}
                     </Button>
                     <!-- ADR-013 M3 路由 Override：仅 FAILED 且带冻结计划的语句 + GOV_ROUTE_OVERRIDE 标签持有者可见（端点同标签强制；与门禁 Override 完全隔离） -->
@@ -200,11 +275,31 @@
                       type="primary"
                       ghost
                       v-if="stmt.execStatus === 'FAILED' && canRouteOverride && stmt.segments && stmt.segments.length"
+                      :disabled="releaseWithdrawn"
                       size="small"
                       @click="openRouteOverrideModal(stmt)"
                     >
                       {{ $t('gov-release-route-override-button') }}
                     </Button>
+                    <Dropdown
+                      v-if="canAdminRepairStmt(stmt)"
+                      trigger="click"
+                      transfer
+                      placement="bottom-end"
+                      @on-click="openAdminRepair($event, stmt)"
+                    >
+                      <Button type="primary" ghost size="small" :disabled="releaseWithdrawn">
+                        {{ $t('publicRelease.adminRepair.stmtMenu') }}
+                        <Icon type="ios-arrow-down" />
+                      </Button>
+                      <template #list>
+                        <DropdownMenu>
+                          <DropdownItem name="SUCCESS">{{ $t('publicRelease.adminRepair.action.STMT_SUCCESS') }}</DropdownItem>
+                          <DropdownItem name="FAILED">{{ $t('publicRelease.adminRepair.action.STMT_FAILED') }}</DropdownItem>
+                          <DropdownItem name="RETRY">{{ $t('publicRelease.adminRepair.action.STMT_RETRY') }}</DropdownItem>
+                        </DropdownMenu>
+                      </template>
+                    </Dropdown>
                   </div>
                 </div>
               </div>
@@ -236,7 +331,14 @@
                 <Tag :color="overrideStatusColor(row.status)" size="small">{{ $t(`gov-release-override-status-${row.status}`) }}</Tag>
               </span>
               <span class="gov-override-col gov-override-col--action">
-                <Button type="primary" ghost v-if="row.status === 'ACTIVE'" size="small" @click="handleRevokeOverride(row)">
+                <Button
+                  type="primary"
+                  ghost
+                  v-if="row.status === 'ACTIVE'"
+                  :disabled="releaseWithdrawn"
+                  size="small"
+                  @click="handleRevokeOverride(row)"
+                >
                   {{ $t('gov-release-override-revoke-button') }}
                 </Button>
               </span>
@@ -295,9 +397,34 @@
         {{ $t('gov-release-not-found') }}
       </div>
     </div>
+    <CCModal v-model="showStmtRevision" :title="$t('publicRelease.revise')" :footer-hide="true" width="960">
+      <p>{{ $t('publicRelease.revisionHint') }}</p>
+      <SqlExecutionUnits
+        v-if="revisionStmt"
+        :execution="revisionStmt.execution"
+        production
+        :editable="!releaseWithdrawn"
+        revisable-only
+        :draft-rows="revisionRows"
+        @update:draftRows="revisionRows = $event"
+      />
+      <label for="release-revision-reason">{{ $t('publicRelease.reason') }}</label>
+      <Input id="release-revision-reason" v-model="revisionReason" type="textarea" :rows="3" />
+      <template #footer>
+        <Button :disabled="revisingStmt" @click="showStmtRevision = false">{{ $t('qu-xiao') }}</Button>
+        <Button
+          type="primary"
+          :loading="revisingStmt"
+          :disabled="releaseWithdrawn || !revisionReason.trim() || revisionRows.some((row) => !row.sql.trim())"
+          @click="submitStmtRevision"
+        >
+          {{ $t('publicRelease.revise') }}
+        </Button>
+      </template>
+    </CCModal>
     <CCModal
       v-model="showReturnStmtModal"
-      :title="$t('gov-release-return-stmt')"
+      :title="$t('publicRelease.returnCorrection')"
       @on-ok="handleReturnStmtSubmit"
       @on-cancel="
         () => {
@@ -310,21 +437,40 @@
       <Input v-model="returnStmtReason" type="textarea" :rows="3" :placeholder="$t('gov-v2-return-reason-placeholder')" />
     </CCModal>
 
-    <CCModal v-model="showReturnModal" :title="$t('gov-release-return-button')" :footer-hide="true">
-      <div class="gov-release-return-form">
-        <div class="gov-release-return-form__label">{{ $t('gov-release-return-reason-label') }}</div>
-        <Input
-          v-model="returnReason"
-          type="textarea"
-          :rows="4"
-          :maxlength="1000"
-          show-word-limit
-          :placeholder="$t('gov-release-return-reason-placeholder')"
-        />
-      </div>
+    <CCModal v-model="showAdminRepair" :title="adminRepairTitle" :footer-hide="true">
+      <p class="gov-admin-repair-hint">{{ adminRepairEffect }}</p>
+      <label for="release-admin-repair-reason">{{ $t('publicRelease.adminRepair.reasonLabel') }}</label>
+      <Input
+        id="release-admin-repair-reason"
+        v-model="adminRepairReason"
+        type="textarea"
+        :rows="3"
+        :maxlength="500"
+        show-word-limit
+        :placeholder="$t('publicRelease.adminRepair.reasonPlaceholder')"
+      />
       <template #footer>
-        <Button @click="showReturnModal = false">{{ $t('qu-xiao') }}</Button>
-        <Button type="primary" :loading="returning" @click="handleReturnSubmit">{{ $t('que-ren') }}</Button>
+        <Button :disabled="adminRepairing" @click="showAdminRepair = false">{{ $t('qu-xiao') }}</Button>
+        <Button type="primary" :disabled="!adminRepairReason.trim() || releaseWithdrawn" :loading="adminRepairing" @click="submitAdminRepair">
+          {{ $t('que-ren') }}
+        </Button>
+      </template>
+    </CCModal>
+
+    <CCModal v-model="showReturnModal" :title="$t('gov-release-return-button')" :footer-hide="true">
+      <label for="release-return-reason">{{ $t('gov-release-return-reason-label') }}</label>
+      <Input
+        id="release-return-reason"
+        v-model="returnReason"
+        type="textarea"
+        :rows="4"
+        :maxlength="1000"
+        show-word-limit
+        :placeholder="$t('gov-release-return-reason-placeholder')"
+      />
+      <template #footer>
+        <Button :disabled="returningRelease" @click="showReturnModal = false">{{ $t('qu-xiao') }}</Button>
+        <Button type="primary" :disabled="releaseWithdrawn" :loading="returningRelease" @click="handleReturnSubmit">{{ $t('que-ren') }}</Button>
       </template>
     </CCModal>
 
@@ -333,6 +479,17 @@
         <div class="gov-resubmit-form__title-row">
           <span class="gov-resubmit-form__label">{{ $t('gov-release-title') }}</span>
           <Input v-model="resubmitTitle" :placeholder="$t('gov-ledger-title-placeholder')" maxlength="255" />
+        </div>
+        <div class="gov-resubmit-form__title-row">
+          <span class="gov-resubmit-form__label">{{ $t('gov-release-change-desc-label') }}</span>
+          <Input
+            v-model="resubmitChangeDesc"
+            type="textarea"
+            :rows="3"
+            :maxlength="2048"
+            show-word-limit
+            :placeholder="$t('gov-release-change-desc-placeholder')"
+          />
         </div>
         <div class="gov-resubmit-form__label">{{ $t('gov-release-resubmit-exclude-hint') }}</div>
         <div class="gov-resubmit-tickets">
@@ -359,7 +516,6 @@
               <Checkbox v-model="t.checked">
                 <span class="gov-resubmit-ticket-row__id">{{ t.ticketId }}</span>
                 <span class="gov-resubmit-ticket-row__title">{{ t.ticketTitle }}</span>
-                <span class="gov-resubmit-ticket-row__service">{{ t.serviceName }}</span>
                 <Tag v-if="t.ticketType === 'PROD_DML'" size="small" color="warning">{{ $t('gov-v2-type-prod-dml') }}</Tag>
                 <Tag v-else-if="t.ticketType === 'PRE_DDL'" size="small" color="primary">{{ $t('gov-v2-type-pre-ddl') }}</Tag>
               </Checkbox>
@@ -369,11 +525,11 @@
       </div>
       <template #footer>
         <Button @click="showResubmitModal = false">{{ $t('qu-xiao') }}</Button>
-        <Button type="primary" :loading="resubmitting" @click="handleResubmitSubmit">{{ $t('que-ren') }}</Button>
+        <Button type="primary" :disabled="releaseWithdrawn" :loading="resubmitting" @click="handleResubmitSubmit">{{ $t('que-ren') }}</Button>
       </template>
     </CCModal>
 
-    <!-- ADR-011 门禁 Override 授予弹窗：理由必填 + 有效期 ≤7 天 + 门禁类型/范围（交互抄 returnStmtReason 先例） -->
+    <!-- ADR-011 门禁 Override 授予弹窗：理由必填 + 有效期 ≤7 天 + 门禁类型/范围 -->
     <CCModal v-model="showOverrideModal" :title="$t('gov-release-override-title')" :footer-hide="true" width="560">
       <div class="gov-override-form">
         <div class="gov-override-form__label">{{ $t('gov-release-override-gate-type') }}</div>
@@ -399,7 +555,9 @@
       </div>
       <template #footer>
         <Button @click="showOverrideModal = false">{{ $t('qu-xiao') }}</Button>
-        <Button type="primary" :loading="grantingOverride" @click="handleOverrideGrantSubmit">{{ $t('que-ren') }}</Button>
+        <Button type="primary" :disabled="releaseWithdrawn" :loading="grantingOverride" @click="handleOverrideGrantSubmit">
+          {{ $t('que-ren') }}
+        </Button>
       </template>
     </CCModal>
 
@@ -422,9 +580,19 @@
       </div>
       <template #footer>
         <Button @click="showRouteOverrideModal = false">{{ $t('qu-xiao') }}</Button>
-        <Button type="primary" :loading="grantingRouteOverride" @click="handleRouteOverrideGrantSubmit">{{ $t('que-ren') }}</Button>
+        <Button type="primary" :disabled="releaseWithdrawn" :loading="grantingRouteOverride" @click="handleRouteOverrideGrantSubmit">
+          {{ $t('que-ren') }}
+        </Button>
       </template>
     </CCModal>
+
+    <!-- 右下角悬浮刷新：SQL/执行单元可能非常长，刷新入口不随内容滚动 -->
+    <div class="page-shell__fab">
+      <Button class="page-shell__fab-btn" :loading="refreshing" @click="handleRefreshDetail">
+        <Icon v-if="!refreshing" type="md-refresh" />
+        {{ $t('shua-xin') }}
+      </Button>
+    </div>
   </div>
 </template>
 
@@ -432,32 +600,55 @@
 import { mapState } from 'vuex';
 import ReadOnlyEditor from '@/components/editor/ReadOnlyEditor';
 import DingBridgeOutboundPanel from '@/components/function/DingBridgeOutboundPanel.vue';
+import SqlExecutionUnits from '@/components/function/SqlExecutionUnits.vue';
+import TicketProgress from '@/components/function/TicketProgress.vue';
 import formatError from '@/services/formatError';
 import { GOV_EVENT_TYPE_I18N_KEYS, GOV_EVENT_ICONS, RELEASE_STATUS_I18N_KEYS } from './govEventConstants';
 
+const ADMIN_REPAIRABLE_STATUSES = ['APPROVED', 'EXECUTING', 'PAUSING', 'PAUSED', 'PARTIAL_FAILED', 'REVISING'];
+// 发布单内可修改/删除的单位结果；UNKNOWN 须在执行停稳后由申请人核实数据库再处理
+const REVISABLE_UNIT_STATUSES = ['FAILED', 'ROLLED_BACK', 'USER_ROLLED_BACK', 'UNKNOWN'];
+
 export default {
   name: 'DbChangeReleaseDetail',
-  components: { ReadOnlyEditor, DingBridgeOutboundPanel },
+  components: { ReadOnlyEditor, DingBridgeOutboundPanel, SqlExecutionUnits, TicketProgress },
   data() {
     return {
       releaseId: null,
       detail: null,
       loading: false,
+      refreshTimer: null,
+      detailRequestRunning: false,
+      refreshing: false,
+      detailUnmounted: false,
       retrying: false,
+      showStmtRevision: false,
+      revisionStmt: null,
+      revisionRows: [],
+      revisionReason: '',
+      revisingStmt: false,
       returning: false,
+      returningRelease: false,
+      showReturnModal: false,
+      returnReason: '',
       collapsedGroups: {},
       showReturnStmtModal: false,
       returnStmtReason: '',
       returnStmtId: null,
-      showReturnModal: false,
-      returnReason: '',
       showResubmitModal: false,
       resubmitTitle: '',
+      resubmitChangeDesc: '',
       resubmitSourceTickets: [],
       resubmitCandidates: [],
       resubmitCandidatesLoading: false,
       resubmitting: false,
-      cancelling: false,
+      executingRelease: false,
+      recoveringRelease: false,
+      showAdminRepair: false,
+      adminRepairing: false,
+      adminRepairAction: '',
+      adminRepairStmt: null,
+      adminRepairReason: '',
       // 钉钉审批桥接(task 10-09):发布单审批工单的 base info(含 outbound 字段)+ 重发 in-flight
       approvalBaseInfo: null,
       bridgeReissuing: false,
@@ -492,6 +683,72 @@ export default {
   },
   computed: {
     ...mapState(['userInfo']),
+    releaseWithdrawn() {
+      return (
+        this.detail?.status === 'CANCELLED' ||
+        (['APPROVING', 'APPROVED'].includes(this.detail?.status) && this.approvalBaseInfo?.ticketStatus === 'CANCELED')
+      );
+    },
+    releaseModifiedWaitExec() {
+      if (this.detail?.status !== 'APPROVED') return false;
+      const events = this.detail?.events || [];
+      const last = events.length ? events[events.length - 1] : null;
+      return last?.eventType === 'RELEASE_REVISION_SUBMITTED' && last?.toStatus === 'APPROVED';
+    },
+    canExecuteModifiedRelease() {
+      return this.releaseModifiedWaitExec && (this.detail?.creatorUid === this.userInfo?.uid || this.isReleaseAdministrator);
+    },
+    canForceRecoverRelease() {
+      return this.isPrimaryOrMaintainer && this.detail?.status === 'EXECUTING';
+    },
+    // 镜像后端 ADMIN_REPAIRABLE：已审批且未终结的发布单，仅主账号/维护者可强制处理。
+    canAdminRepairRelease() {
+      return this.isPrimaryOrMaintainer && ADMIN_REPAIRABLE_STATUSES.includes(this.detail?.status);
+    },
+    adminRepairKey() {
+      if (this.adminRepairStmt) return `STMT_${this.adminRepairAction}`;
+      return `RELEASE_${this.adminRepairAction}`;
+    },
+    adminRepairTitle() {
+      if (!this.adminRepairAction) return '';
+      return this.$t(`publicRelease.adminRepair.action.${this.adminRepairKey}`);
+    },
+    adminRepairEffect() {
+      if (!this.adminRepairAction) return '';
+      return this.$t(`publicRelease.adminRepair.effect.${this.adminRepairKey}`);
+    },
+    productionGroups() {
+      const groups = [];
+      const tickets = new Map((this.detail?.includedTickets || []).map((ticket) => [ticket.ticketId, ticket]));
+      for (const database of this.detail?.stmtGroups || []) {
+        const byTicket = new Map();
+        for (const stmt of database.stmts) {
+          if (!byTicket.has(stmt.sourceTicketId)) byTicket.set(stmt.sourceTicketId, []);
+          byTicket.get(stmt.sourceTicketId).push(stmt);
+        }
+        for (const [ticketId, stmts] of byTicket) {
+          const ticket = tickets.get(ticketId);
+          groups.push({
+            ...database,
+            stmts,
+            sourceTicketId: ticketId,
+            ticketTitle: `#${ticketId} ${ticket?.ticketTitle || ''}`,
+            key: `${ticketId}|${database.prodDsId}|${database.prodDbName}`
+          });
+        }
+      }
+      const order = this.detail?.executionTicketOrder || [];
+      if (order.length) groups.sort((a, b) => order.indexOf(a.sourceTicketId) - order.indexOf(b.sourceTicketId));
+      return groups;
+    },
+    releaseStopped() {
+      return (
+        ['PARTIAL_FAILED', 'REVISING'].includes(this.detail?.status) &&
+        !(this.detail?.stmtGroups || []).some((group) =>
+          group.stmts.some((stmt) => stmt.execStatus === 'EXECUTING' || stmt.execution?.activeAttemptId)
+        )
+      );
+    },
     myAuth() {
       return this.$store.state.myAuth || [];
     },
@@ -531,17 +788,16 @@ export default {
       const info = this.userInfo || {};
       return info.accountType === 'PRIMARY_ACCOUNT' || info.isMaintainer === true;
     },
+    isReleaseAdministrator() {
+      return this.isPrimaryOrMaintainer || this.myAuth.includes('RDP_WORKER_ORDER_APPROVE');
+    },
     canReturnRelease() {
-      if (!this.detail) return false;
-      return ['APPROVING', 'APPROVED'].includes(this.detail.status) && this.isPrimaryOrMaintainer;
+      return this.isReleaseAdministrator && ['APPROVING', 'APPROVED'].includes(this.detail?.status);
     },
     canManageReturnedRelease() {
       if (!this.detail || this.detail.status !== 'RETURNED') return false;
       if (this.isPrimaryOrMaintainer) return true;
       return this.detail.creatorUid && this.userInfo?.uid === this.detail.creatorUid;
-    },
-    showReleaseActions() {
-      return this.canReturnRelease || this.canManageReturnedRelease;
     },
     showGateResult() {
       if (!this.detail || !this.detail.gateResult) {
@@ -588,23 +844,52 @@ export default {
       return this.legacyRoutedHints.dmlBatch;
     }
   },
+  watch: {
+    releaseWithdrawn(withdrawn) {
+      if (!withdrawn) return;
+      this.showStmtRevision = false;
+      this.showReturnStmtModal = false;
+      this.showReturnModal = false;
+      this.showResubmitModal = false;
+      this.showOverrideModal = false;
+      this.showRouteOverrideModal = false;
+    }
+  },
   mounted() {
     this.releaseId = this.$route.params.releaseId;
     if (this.releaseId) {
       this.loadDetail();
     }
   },
+  beforeUnmount() {
+    this.detailUnmounted = true;
+    clearTimeout(this.refreshTimer);
+  },
   methods: {
     handleBack() {
       this.$router.push('/dbChange/release');
     },
-    async loadDetail() {
-      this.loading = true;
+    async handleRefreshDetail() {
+      if (this.refreshing || this.detailRequestRunning) return;
+      this.refreshing = true;
+      try {
+        await this.loadDetail(false, true);
+      } finally {
+        this.refreshing = false;
+      }
+    },
+    // keepContent=true 用于右下角手动刷新：仅按钮转圈，页面内容不切换为整页 Spin
+    async loadDetail(automatic = false, keepContent = false) {
+      if (this.detailRequestRunning) return;
+      this.detailRequestRunning = true;
+      clearTimeout(this.refreshTimer);
+      this.loading = !automatic && !keepContent;
       try {
         const res = await this.$services.govReleaseDetail({
-          data: { releaseId: Number(this.releaseId) }
+          data: { releaseId: Number(this.releaseId) },
+          modal: !automatic
         });
-        if (res.success) {
+        if (res.success && !this.detailUnmounted) {
           this.detail = res.data;
           await this.loadApprovalOutbound();
           this.loadOverrides();
@@ -612,6 +897,12 @@ export default {
         }
       } finally {
         this.loading = false;
+        this.detailRequestRunning = false;
+        if (!this.detailUnmounted && !['DONE', 'REJECTED', 'CANCELLED'].includes(this.detail?.status)) {
+          this.refreshTimer = setTimeout(() => {
+            this.loadDetail(true).catch(() => {});
+          }, 5000);
+        }
       }
     },
     // ADR-011 门禁 Override 记录——静默加载:无标签/请求失败均置空列表,不影响详情主体呈现
@@ -631,6 +922,7 @@ export default {
       }
     },
     openOverrideModal(stmt) {
+      if (this.releaseWithdrawn) return;
       this.overrideForm = {
         gateType: 'PRECHECK',
         scope: 'STMT',
@@ -641,7 +933,7 @@ export default {
       this.showOverrideModal = true;
     },
     async handleOverrideGrantSubmit() {
-      if (this.grantingOverride) {
+      if (this.releaseWithdrawn || this.grantingOverride) {
         return;
       }
       const reason = (this.overrideForm.reason || '').trim();
@@ -679,10 +971,12 @@ export default {
       }
     },
     handleRevokeOverride(row) {
+      if (this.releaseWithdrawn) return;
       this.$Modal.confirm({
         title: this.$t('gov-release-override-revoke-button'),
         content: this.$t('gov-release-override-revoke-confirm'),
         onOk: async () => {
+          if (this.releaseWithdrawn) return;
           const res = await this.$services.govReleaseOverrideRevoke({ data: { id: row.id } });
           if (res.success) {
             this.$Message.success(this.$t('gov-release-override-revoke-success'));
@@ -731,6 +1025,7 @@ export default {
       }
     },
     openRouteOverrideModal(stmt) {
+      if (this.releaseWithdrawn) return;
       this.routeOverrideForm = {
         stmtId: stmt ? stmt.id : null,
         reason: '',
@@ -739,7 +1034,7 @@ export default {
       this.showRouteOverrideModal = true;
     },
     async handleRouteOverrideGrantSubmit() {
-      if (this.grantingRouteOverride) {
+      if (this.releaseWithdrawn || this.grantingRouteOverride) {
         return;
       }
       const reason = (this.routeOverrideForm.reason || '').trim();
@@ -818,26 +1113,13 @@ export default {
     // 审批工单 base info(含 outbound 状态)——静默加载:无 approvalId / 无权限 / 请求失败
     // 均置 null,面板隐藏,不影响发布单详情主体呈现
     async loadApprovalOutbound() {
-      const approvalId = this.detail?.approvalId;
-      if (!approvalId) {
-        this.approvalBaseInfo = null;
-        return;
-      }
-      try {
-        const res = await this.$services.rdpTicketQueryTicketBaseInfo({
-          data: { ticketId: approvalId, refreshCache: false },
-          modal: false
-        });
-        this.approvalBaseInfo = res.success && res.data ? res.data : null;
-      } catch {
-        this.approvalBaseInfo = null;
-      }
+      this.approvalBaseInfo = this.detail?.approvalProgress || null;
     },
     // 手动重发钉钉桥接出站发起(task 10-09,design §4):后端同步语义——成功即 STARTED;
     // 五类拒绝由后端 i18n 错误经标准错误弹窗直达操作者,前端不重复映射文案
     async handleReissueFlow() {
       const approvalId = this.detail?.approvalId;
-      if (this.bridgeReissuing || !approvalId) {
+      if (this.releaseWithdrawn || this.bridgeReissuing || !approvalId) {
         return;
       }
       this.bridgeReissuing = true;
@@ -845,7 +1127,7 @@ export default {
         const res = await this.$services.dmTicketReissueFlow({ data: { ticketId: approvalId } });
         if (res.success) {
           this.$Message.success(this.$t('ding-qiao-chong-xin-fa-qi-cheng-gong'));
-          await this.loadApprovalOutbound();
+          await this.loadDetail();
         }
       } finally {
         this.bridgeReissuing = false;
@@ -853,25 +1135,119 @@ export default {
     },
     goToTicket(ticketId) {
       if (ticketId) {
-        this.$router.push(`/ticket/${ticketId}`);
+        this.$router.push({ path: `/ticket/${ticketId}`, query: { from: 'release', releaseId: String(this.releaseId) } });
       }
     },
     isGroupCollapsed(group) {
-      return !!this.collapsedGroups[`${group.prodDsId}|${group.prodDbName}`];
+      return !!this.collapsedGroups[group.key];
     },
     toggleGroup(group) {
-      const key = `${group.prodDsId}|${group.prodDbName}`;
+      const key = group.key;
       this.collapsedGroups = { ...this.collapsedGroups, [key]: !this.collapsedGroups[key] };
     },
+    stmtStatusText(status) {
+      const labels = { PENDING: 'APPROVED', EXECUTING: 'EXECUTING', SUCCESS: 'DONE', FAILED: 'PARTIAL_FAILED', REVISION: 'REVISING' };
+      return this.$t(`publicRelease.status.${labels[status] || status}`);
+    },
+    isStmtApplicant(stmt) {
+      return stmt.sourceOwnerUid === this.userInfo?.uid || this.detail?.creatorUid === this.userInfo?.uid;
+    },
+    isStmtAdministrator() {
+      return this.isPrimaryOrMaintainer;
+    },
+    // 退回修改：镜像后端 returnStmt 允许方(工单 owner 或主账号/维护者)，且仅 FAILED 语句（非 FAILED 后端必拒，不展示假入口）。
+    // 仅有执行单元记录的语句可在发布单内退回修改：须执行停稳且存在失败单元。无执行单元的语句不再退回源工单
+    // （已执行完毕的预发工单状态锁定），由管理员强制处理。
+    // 结果未知(UNKNOWN)的单位在执行停稳后同样可退回：申请人自行核实数据库后修改或删除该单位。
+    canReturnStmt(stmt) {
+      if (stmt.execStatus !== 'FAILED' || !this.executionStmtRevisable(stmt)) return false;
+      const canAct = this.isStmtApplicant(stmt) || this.isStmtAdministrator();
+      if (!canAct || !stmt.execution?.planId) return false;
+      return this.releaseStopped && stmt.execution.units.some((row) => REVISABLE_UNIT_STATUSES.includes(row.status));
+    },
+    canReviseStmt(stmt) {
+      return (
+        stmt.execStatus === 'REVISION' &&
+        stmt.execution?.planId &&
+        this.releaseStopped &&
+        this.isStmtApplicant(stmt) &&
+        this.executionStmtRevisable(stmt)
+      );
+    },
+    executionStmtRevisable(stmt) {
+      return !stmt.execution?.activeAttemptId && !stmt.execution?.units.some((row) => row.status === 'RUNNING');
+    },
+    openStmtRevision(stmt) {
+      if (this.releaseWithdrawn) return;
+      this.revisionStmt = stmt;
+      this.revisionRows = stmt.execution.units
+        .filter((row) => REVISABLE_UNIT_STATUSES.includes(row.status))
+        .map((row) => ({
+          key: row.unit.unitId,
+          unitId: row.unit.unitId,
+          sql: row.unit.statements.map((statement) => statement.sql.trim().replace(/;?$/, ';')).join('\n')
+        }));
+      this.revisionReason = '';
+      this.showStmtRevision = true;
+    },
+    async submitStmtRevision() {
+      if (this.releaseWithdrawn) return;
+      if (this.revisingStmt || !this.revisionReason.trim() || this.revisionRows.some((row) => !row.sql.trim())) return;
+      this.revisingStmt = true;
+      try {
+        const unitChanges = this.revisionStmt.execution.units
+          .filter((row) => REVISABLE_UNIT_STATUSES.includes(row.status))
+          .map((row) => {
+            const draft = this.revisionRows.find((item) => item.unitId === row.unit.unitId);
+            return draft ? { unitId: row.unit.unitId, sql: draft.sql.trim(), delete: false } : { unitId: row.unit.unitId, delete: true };
+          });
+        const result = await this.$services.govReleaseReviseStmt({
+          data: {
+            stmtId: this.revisionStmt.id,
+            expectedRevision: this.revisionStmt.execution.revision,
+            unitChanges,
+            reason: this.revisionReason
+          }
+        });
+        if (result.success) {
+          this.showStmtRevision = false;
+          this.$Message.success(this.$t('publicRelease.submitted'));
+          await this.loadDetail();
+        }
+      } finally {
+        this.revisingStmt = false;
+      }
+    },
+    executionStmtAvailable(stmt) {
+      if (!stmt.execution) return true;
+      return (
+        !['UNKNOWN', 'RUNNING', 'WAIT_EXEC', 'ROUTED'].includes(stmt.execution.status) &&
+        !stmt.execution.units.some((row) => ['UNKNOWN', 'RUNNING'].includes(row.status))
+      );
+    },
+    canRetryStmt(stmt) {
+      return (
+        this.canRetry &&
+        this.isStmtAdministrator() &&
+        ['PARTIAL_FAILED', 'EXECUTING'].includes(this.detail?.status) &&
+        ['FAILED', 'EXECUTING'].includes(stmt.execStatus) &&
+        (this.releaseStopped || this.detail?.status === 'EXECUTING') &&
+        this.executionStmtAvailable(stmt)
+      );
+    },
     async handleRetryStmt(stmtId) {
-      if (this.retrying) {
+      if (this.releaseWithdrawn || this.retrying) {
         return;
       }
       this.retrying = true;
       try {
-        const res = await this.$services.govReleaseRetryStmt({
-          data: { stmtId }
-        });
+        const stmt = (this.detail?.stmtGroups || []).flatMap((group) => group.stmts || []).find((row) => row.id === stmtId);
+        // PER_TICKET_CONFIRM 发布单的单语句重试端点被后端一律拒绝(retryReleaseStmt 的 perTicket guard),
+        // 按工单确认模式或已有执行单元时恒走发布单执行接口:重报异常 SQL、成功即续跑后续
+        const viaReleaseExecute = !!stmt?.execution || this.detail?.executionMode === 'PER_TICKET_CONFIRM';
+        const res = viaReleaseExecute
+          ? await this.$services.govReleaseExecute({ data: { releaseId: Number(this.releaseId) } })
+          : await this.$services.govReleaseRetryStmt({ data: { stmtId } });
         if (res.success) {
           this.$Message.success(this.$t('gov-v2-retry-success'));
           await this.loadDetail();
@@ -880,14 +1256,78 @@ export default {
         this.retrying = false;
       }
     },
+    async handleExecuteModifiedRelease() {
+      if (!this.canExecuteModifiedRelease || this.releaseWithdrawn || this.executingRelease) return;
+      this.executingRelease = true;
+      try {
+        const res = await this.$services.govReleaseExecute({ data: { releaseId: Number(this.releaseId) } });
+        if (res.success) {
+          this.$Message.success(this.$t('publicRelease.executionResubmitted'));
+          await this.loadDetail();
+        } else {
+          this.$Message.error(formatError(res.msg));
+        }
+      } finally {
+        this.executingRelease = false;
+      }
+    },
+    canAdminRepairStmt(stmt) {
+      return this.canAdminRepairRelease && stmt.execStatus !== 'SUCCESS';
+    },
+    openAdminRepair(action, stmt = null) {
+      if (this.releaseWithdrawn) return;
+      this.adminRepairAction = action;
+      this.adminRepairStmt = stmt;
+      this.adminRepairReason = '';
+      this.showAdminRepair = true;
+    },
+    async submitAdminRepair() {
+      const reason = this.adminRepairReason.trim();
+      if (this.adminRepairing || !reason || this.releaseWithdrawn) return;
+      this.adminRepairing = true;
+      const data = { action: this.adminRepairAction, reason };
+      if (this.adminRepairStmt) {
+        data.stmtId = this.adminRepairStmt.id;
+      } else {
+        data.releaseId = Number(this.releaseId);
+      }
+      try {
+        const res = await this.$services.govReleaseAdminRepair({ data });
+        if (res.success) {
+          this.showAdminRepair = false;
+          this.$Message.success(this.$t('publicRelease.adminRepair.done'));
+          await this.loadDetail();
+        } else {
+          this.$Message.error(formatError(res.msg));
+        }
+      } finally {
+        this.adminRepairing = false;
+      }
+    },
+    async handleForceRecoverRelease() {
+      if (!this.canForceRecoverRelease || this.recoveringRelease) return;
+      this.recoveringRelease = true;
+      try {
+        const res = await this.$services.govReleaseForceRecover({ data: { releaseId: Number(this.releaseId) } });
+        if (res.success) {
+          this.$Message.success(this.$t('publicRelease.forceRecovered'));
+          await this.loadDetail();
+        } else {
+          this.$Message.error(formatError(res.msg));
+        }
+      } finally {
+        this.recoveringRelease = false;
+      }
+    },
     openReturnStmtModal(stmtId) {
+      if (this.releaseWithdrawn) return;
       this.returnStmtId = stmtId;
       this.returnStmtReason = '';
       this.showReturnStmtModal = true;
     },
     async handleReturnStmtSubmit() {
       const stmtId = this.returnStmtId;
-      if (this.returning || !stmtId) {
+      if (this.releaseWithdrawn || this.returning || !stmtId) {
         return;
       }
       this.returning = true;
@@ -909,19 +1349,18 @@ export default {
       }
     },
     openReturnModal() {
+      if (this.releaseWithdrawn || !this.canReturnRelease) return;
       this.returnReason = '';
       this.showReturnModal = true;
     },
     async handleReturnSubmit() {
-      if (this.returning) {
-        return;
-      }
-      const reason = (this.returnReason || '').trim();
+      if (this.releaseWithdrawn || this.returningRelease || !this.canReturnRelease) return;
+      const reason = this.returnReason.trim();
       if (!reason) {
         this.$Message.warning(this.$t('gov-release-return-reason-required'));
         return;
       }
-      this.returning = true;
+      this.returningRelease = true;
       try {
         const res = await this.$services.govReleaseReturn({
           data: { releaseId: Number(this.releaseId), reason }
@@ -935,11 +1374,13 @@ export default {
           this.$Message.error(formatError(res.msg));
         }
       } finally {
-        this.returning = false;
+        this.returningRelease = false;
       }
     },
     async openResubmitModal() {
+      if (this.releaseWithdrawn) return;
       this.resubmitTitle = this.detail.title || '';
+      this.resubmitChangeDesc = '';
       this.resubmitSourceTickets = (this.detail.sourceTickets || []).map((t) => ({
         ticketId: t.ticketId,
         ticketTitle: t.ticketTitle,
@@ -963,7 +1404,6 @@ export default {
             .map((t) => ({
               ticketId: t.ticketId,
               ticketTitle: t.ticketTitle,
-              serviceName: t.serviceName,
               ticketType: t.ticketType,
               checked: false
             }));
@@ -975,6 +1415,7 @@ export default {
       }
     },
     async handleResubmitSubmit() {
+      if (this.releaseWithdrawn) return;
       if (this.resubmitting) {
         return;
       }
@@ -991,7 +1432,8 @@ export default {
           data: {
             releaseId: Number(this.releaseId),
             ticketIds,
-            title: this.resubmitTitle || undefined
+            title: this.resubmitTitle || undefined,
+            changeDesc: this.resubmitChangeDesc.trim()
           }
         });
         if (res.success) {
@@ -1005,31 +1447,6 @@ export default {
         this.resubmitting = false;
       }
     },
-    handleCancel() {
-      if (this.cancelling) {
-        return;
-      }
-      this.$Modal.confirm({
-        title: this.$t('gov-release-cancel-button'),
-        content: this.$t('gov-release-cancel-confirm'),
-        onOk: async () => {
-          this.cancelling = true;
-          try {
-            const res = await this.$services.govReleaseCancel({
-              data: { releaseId: Number(this.releaseId) }
-            });
-            if (res.success) {
-              this.$Message.success(this.$t('gov-release-cancel-success'));
-              await this.loadDetail();
-            } else {
-              this.$Message.error(formatError(res.msg));
-            }
-          } finally {
-            this.cancelling = false;
-          }
-        }
-      });
-    },
     govEventTypeText(eventType) {
       const key = GOV_EVENT_TYPE_I18N_KEYS[eventType];
       return key ? this.$t(key) : eventType;
@@ -1038,6 +1455,12 @@ export default {
       return GOV_EVENT_ICONS[eventType] || 'ios-information-circle-outline';
     },
     releaseStatusText(status) {
+      if (status === 'APPROVED' && this.releaseModifiedWaitExec) {
+        return this.$t('publicRelease.status.MODIFIED_WAIT_EXEC');
+      }
+      if (['APPROVING', 'APPROVED', 'EXECUTING', 'DONE', 'PARTIAL_FAILED', 'RETURNED', 'REVISING', 'PAUSING', 'PAUSED'].includes(status)) {
+        return this.$t(`publicRelease.status.${status}`);
+      }
       const key = RELEASE_STATUS_I18N_KEYS[status];
       return key ? this.$t(key) : status || '-';
     },
@@ -1161,6 +1584,13 @@ export default {
     flex-wrap: wrap;
   }
 
+  .gov-admin-repair-hint {
+    margin-bottom: 16px;
+    color: var(--muted, #41454d);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
   .gov-source-tickets,
   .gov-resubmit-tickets {
     display: flex;
@@ -1223,17 +1653,6 @@ export default {
 
     &.is-disabled {
       opacity: 0.6;
-    }
-  }
-
-  .gov-release-return-form {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-
-    &__label {
-      font-size: 14px;
-      color: var(--muted, #41454d);
     }
   }
 

@@ -205,6 +205,11 @@ public class ReleaseSegmentService {
      * the segment by it — any plan type).
      */
     private void dispatchDirectSegmentJob(DmProdReleaseStmtDO stmt, DmProdReleaseStmtSegmentDO seg, String uid) {
+        if (this.autoExecService.resumePausedReleaseStmt(stmt, uid)) {
+            seg.setJobBizId(this.execDal.autoJobMapper().queryByDependOnReleaseStmtId(stmt.getId()).getBizId());
+            persistRuntime(seg);
+            return;
+        }
         String jobBizId = DmTeamUtils.nextExecJobBizId();
         seg.setJobBizId(jobBizId);
         persistRuntime(seg);
@@ -543,6 +548,10 @@ public class ReleaseSegmentService {
             this.prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), EXEC_STATUS_SUCCESS, null);
             return true;
         }
+        if ("PAUSING".equals(release.getStatus())) {
+            this.prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), EXEC_STATUS_PENDING, null);
+            return true;
+        }
         markExecuting(next);
         // a mid-chain DML_BATCH block / GHOST capability failure makes the stmt terminal FAILED (true);
         // a dispatched AUTOEXEC/GHOST body returns false (its completion callback owns the tail)
@@ -552,6 +561,42 @@ public class ReleaseSegmentService {
     // ==================================================================================
     // retry reset (design D9 — SUCCESS segments never re-play) + sweep liveness probe
     // ==================================================================================
+
+    /**
+     * Administrator correction of a stopped manifest stmt: unfinished segments become SUCCESS when
+     * the operator confirms the change is applied, otherwise the first one becomes FAILED (rest
+     * PENDING) so the statement can be returned or retried. gh-ost sessions are released first.
+     */
+    public void adminSettle(DmProdReleaseStmtDO stmt, boolean applied, String reason) {
+        boolean failedMarked = false;
+        for (DmProdReleaseStmtSegmentDO seg : this.prodReleaseDal.segmentMapper().queryByReleaseStmtId(stmt.getId())) {
+            if (seg == null || EXEC_STATUS_SUCCESS.equals(seg.getStatus())) {
+                continue;
+            }
+            if (TicketSegment.TYPE_GHOST.equals(seg.getType()) && StringUtils.isNotBlank(seg.getSessionId())) {
+                releaseSessionQuietly(stmt, seg);
+            }
+            seg.setJobBizId(null);
+            seg.setSessionId(null);
+            seg.setTaskId(null);
+            if (applied) {
+                seg.setStatus(EXEC_STATUS_SUCCESS);
+                seg.setError(null);
+                seg.setFinishedAt(System.currentTimeMillis());
+            } else if (!failedMarked) {
+                seg.setStatus(EXEC_STATUS_FAILED);
+                seg.setError(reason);
+                seg.setFinishedAt(System.currentTimeMillis());
+                failedMarked = true;
+            } else {
+                seg.setStatus(EXEC_STATUS_PENDING);
+                seg.setError(null);
+                seg.setStartedAt(null);
+                seg.setFinishedAt(null);
+            }
+            persistRuntime(seg);
+        }
+    }
 
     /**
      * Reset a FAILED release stmt's segments for a retry resume (caller: {@code retryReleaseStmt},

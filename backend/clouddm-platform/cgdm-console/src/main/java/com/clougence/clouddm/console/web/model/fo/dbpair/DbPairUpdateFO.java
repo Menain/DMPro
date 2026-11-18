@@ -15,7 +15,6 @@
  */
 package com.clougence.clouddm.console.web.model.fo.dbpair;
 
-import java.util.List;
 
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -35,5 +34,8 @@ public class DbPairUpdateFO {
 
     private String status;
 
-    private List<Long> serviceIds;
+    @NotNull
+    private Long projectId;
+
+    private Long projectGroupId;
 }

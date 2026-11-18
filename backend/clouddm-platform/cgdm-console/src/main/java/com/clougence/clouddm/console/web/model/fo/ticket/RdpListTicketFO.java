@@ -24,7 +24,7 @@ import lombok.Setter;
 
 @Getter
 @Setter
-public class RdpListTicketFO {
+public class RdpListTicketFO extends com.clougence.clouddm.console.web.model.fo.ownership.OwnershipFilterFO {
 
     private Long              ticketId;
 

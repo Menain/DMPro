@@ -23,5 +23,7 @@ import lombok.Setter;
 public class GovTicketV2SubmitVO {
 
     private Long   ticketId;
+    /** Automatically created single-ticket production release for PROD_DML submissions. */
+    private Long   releaseId;
     private String ticketType;
 }

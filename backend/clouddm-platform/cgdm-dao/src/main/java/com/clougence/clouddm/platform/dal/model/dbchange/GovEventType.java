@@ -19,6 +19,10 @@ package com.clougence.clouddm.platform.dal.model.dbchange;
  * Governance event types recorded in dm_db_change_event (append-only).
  */
 public enum GovEventType {
+    RELEASE_CONFIRMED,
+    RELEASE_PAUSE_REQUESTED,
+    RELEASE_PAUSED,
+    RELEASE_REVISION_SUBMITTED,
     SUBMIT,
     SYSTEM_APPROVE,
     SYSTEM_CONFIRM,
@@ -78,6 +82,18 @@ public enum GovEventType {
     RELEASE_RETURNED,
     /** Release-level resubmit: RETURNED release re-merged and re-submitted to approval (operator_uid = real user). */
     RELEASE_RESUBMITTED,
+    /**
+     * Administrator forced repair of a stuck release (operator_uid = real user): statement forced
+     * SUCCESS / FAILED / RETRY, whole-release retry, or forced finish DONE / CANCELLED.
+     * eventData{action, stmtId?, reason, ...}.
+     */
+    RELEASE_ADMIN_REPAIR,
+    /**
+     * Administrator forced repair of a stuck governance ticket (operator_uid = real user): group
+     * forced SUCCESS / FAILED / RETRY, whole-ticket retry, or forced finish DONE / CANCELLED.
+     * eventData{action, groupId?, reason}.
+     */
+    TICKET_ADMIN_REPAIR,
     /** VIA_RELEASE source ticket completed via release execution (operator_uid = SYSTEM; eventData{releaseId, releaseNo}). */
     TICKET_VIA_RELEASE_DONE,
     /** External command: approve — ticket WAIT_APPROVAL→WAIT_CONFIRM (operator_uid = service account; eventData{via,approver,comment,externalFlowId}). */
@@ -127,6 +143,14 @@ public enum GovEventType {
      */
     DML_BATCH_RESOLUTION,
     /**
+     * The applicant deleted every remaining execution unit of a database group and nothing of it
+     * had ever run: there is no content left to keep, so the group row leaves the ticket. The
+     * removal is pure bookkeeping (the plan was already terminal) and the trail is the only record
+     * of the statement group having existed. operator_uid = the revising user;
+     * eventData{pairId,dbName,dsId,reason} — NO SQL text (C2 eventData discipline).
+     */
+    WHOLE_GROUP_REMOVED,
+    /**
      * ADR-013 M2 (release-chain segment-aware dispatch, 裁决 3): a release stmt whose frozen
      * manifest carries a DML_BATCH segment reached its dispatch turn — the release chain has NO
      * DML_BATCH executor (O-C7-1 follow-up), so the segment is BLOCKED, never silently downgraded
@@ -169,5 +193,11 @@ public enum GovEventType {
      * operator_uid = SYSTEM (dispatch scope); the GRANTOR trail lives in eventData.
      * eventData{stmtId,segIdx,segmentType,blockCode,overrideId,reason,expireAt,creator,coveredSegIdxs}.
      */
-    RELEASE_ROUTE_OVERRIDE
+    RELEASE_ROUTE_OVERRIDE,
+    /**
+     * A unit-model release unit was handed to gh-ost / DML batch at its production turn (decided against
+     * production TABLE_ROWS / row estimate right before it ran). operator_uid = SYSTEM.
+     * eventData{stmtId,unitId,route,table,rows,rowThreshold,taskId}.
+     */
+    RELEASE_UNIT_ROUTED
 }

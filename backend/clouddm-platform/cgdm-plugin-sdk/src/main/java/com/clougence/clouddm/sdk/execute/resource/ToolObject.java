@@ -23,6 +23,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import com.clougence.clouddm.base.metadata.ds.ToolConfig;
+import com.clougence.clouddm.base.metadata.ds.tools.GhostPluginConfig;
 import com.clougence.clouddm.sdk.execute.tools.Tool;
 import com.clougence.drivers.CloseEventListener;
 
@@ -53,12 +54,18 @@ public class ToolObject implements Closeable {
     public boolean isClose() { return this.closed.get(); }
 
     // force DataSource to close
-    public void close() {
+    public synchronized void close() {
         if (this.closed.compareAndSet(false, true)) {
             try {
                 target.close();
             } catch (Exception e) {
                 logger.log(Level.SEVERE, "target.close " + e.getMessage(), e);
+                if (GhostPluginConfig.TOOL_NAME.equals(this.toolsConfig.getToolName())) {
+                    // A failed process shutdown must not return its resource or erase the
+                    // handle. Keep it available for a later, confirmed close attempt.
+                    this.closed.set(false);
+                    throw new IllegalStateException("gh-ost process shutdown was not confirmed", e);
+                }
             }
 
             this.listeners.forEach(listener -> {

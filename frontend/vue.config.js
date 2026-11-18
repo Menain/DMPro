@@ -97,11 +97,17 @@ module.exports = {
       '/checkSupplement': {
         target: HOST
       },
+      // Keep the browser origin when Spring builds redirects after SSO login.
+      '/callback': {
+        target: HOST,
+        changeOrigin: false
+      },
       '/auth': {
         target: HOST
       },
       '/requestJumpUrl': {
-        target: HOST
+        target: HOST,
+        changeOrigin: false
       }
     }
     // proxy: {

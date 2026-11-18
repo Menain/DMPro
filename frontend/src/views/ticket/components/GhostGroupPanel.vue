@@ -131,7 +131,7 @@ export default {
       return this.toolStatus === 'PAUSED';
     },
     canStop() {
-      return ['INIT', 'RUNNING', 'PAUSED'].includes(this.toolStatus);
+      return ['INIT', 'QUEUED', 'RUNNING', 'PAUSED'].includes(this.toolStatus);
     },
     oldTableName() {
       if (this.statusDTO && this.statusDTO.oldTableName) {

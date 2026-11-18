@@ -19,7 +19,6 @@ import org.springframework.stereotype.Service;
 
 import com.clougence.clouddm.platform.dal.access.DbPairDal;
 import com.clougence.clouddm.platform.dal.mapper.dbpair.DmDbPairMapper;
-import com.clougence.clouddm.platform.dal.mapper.dbpair.DmDbPairServiceMapper;
 import com.clougence.clouddm.platform.dal.mapper.dbpair.DmDbServiceMapper;
 
 import jakarta.annotation.Resource;
@@ -33,8 +32,6 @@ public class DbPairDalImpl implements DbPairDal {
     private DmDbPairMapper         pairMapper;
     @Resource
     private DmDbServiceMapper      serviceMapper;
-    @Resource
-    private DmDbPairServiceMapper  pairServiceMapper;
 
     @Override
     public DmDbPairMapper pairMapper() {
@@ -46,8 +43,4 @@ public class DbPairDalImpl implements DbPairDal {
         return serviceMapper;
     }
 
-    @Override
-    public DmDbPairServiceMapper pairServiceMapper() {
-        return pairServiceMapper;
-    }
 }

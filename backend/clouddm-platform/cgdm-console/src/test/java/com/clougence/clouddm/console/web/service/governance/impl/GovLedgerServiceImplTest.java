@@ -23,6 +23,12 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectMapper;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectGroupMapper;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectDO;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectGroupDO;
 import org.junit.Before;
 import org.junit.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -82,6 +88,19 @@ public class GovLedgerServiceImplTest {
     @Before
     public void setUp() {
         service = new GovLedgerServiceImpl();
+        ProjectOwnershipService ownershipService = new ProjectOwnershipService();
+        DmGovProjectMapper ownershipProjectMapper = mock(DmGovProjectMapper.class);
+        DmGovProjectGroupMapper ownershipGroupMapper = mock(DmGovProjectGroupMapper.class);
+        DmGovProjectDO ownershipProject = new DmGovProjectDO();
+        ownershipProject.setId(1L); ownershipProject.setName("灵启项目"); ownershipProject.setEnabled(true);
+        DmGovProjectGroupDO ownershipGroup = new DmGovProjectGroupDO();
+        ownershipGroup.setId(11L); ownershipGroup.setProjectId(1L); ownershipGroup.setName("产品线A"); ownershipGroup.setEnabled(true);
+        when(ownershipProjectMapper.selectById(1L)).thenReturn(ownershipProject);
+        when(ownershipGroupMapper.selectById(11L)).thenReturn(ownershipGroup);
+        ReflectionTestUtils.setField(ownershipService, "projectMapper", ownershipProjectMapper);
+        ReflectionTestUtils.setField(ownershipService, "groupMapper", ownershipGroupMapper);
+        ReflectionTestUtils.setField(service, "ownershipService", ownershipService);
+
 
         ticketDbStmtDal = mock(TicketDbStmtDal.class);
         ticketStmtMapper = mock(DmTicketDbStmtMapper.class);
@@ -248,6 +267,8 @@ public class GovLedgerServiceImplTest {
 
         DmApprovalDO ticket1 = buildTicket(101L, ApprovalStatus.FINISHED, "PRE_DDL", serviceId1);
         DmApprovalDO ticket2 = buildTicket(102L, ApprovalStatus.FINISHED, "PRE_DDL", serviceId2);
+        ticket1.setGmtCreate(new Date(2000));
+        ticket2.setGmtCreate(new Date(1000));
         when(approvalMapper.selectBatchIds(anyCollection())).thenReturn(Arrays.asList(ticket1, ticket2));
 
         when(releaseStmtMapper.queryBySourceStmtId(stmtId1)).thenReturn(null);
@@ -275,6 +296,27 @@ public class GovLedgerServiceImplTest {
         assertEquals("Payment Service", result.get(1).getServiceName());
 
         verify(serviceMapper, times(1)).selectBatchIds(anyCollection());
+    }
+
+    @Test
+    public void list_ordersByCreationTimeDescendingThenTicketId_withoutChangingDatabaseGroupOrder() {
+        DmApprovalDO older = buildTicket(103L, ApprovalStatus.FINISHED, "PRE_DDL", null);
+        DmApprovalDO newer = buildTicket(101L, ApprovalStatus.FINISHED, "PRE_DDL", null);
+        DmApprovalDO sameTimeHigherId = buildTicket(102L, ApprovalStatus.FINISHED, "PRE_DDL", null);
+        older.setGmtCreate(new Date(1000));
+        newer.setGmtCreate(new Date(2000));
+        sameTimeHigherId.setGmtCreate(new Date(2000));
+        when(approvalMapper.selectBatchIds(anyCollection())).thenReturn(List.of(newer, older, sameTimeHigherId));
+        when(ticketStmtMapper.selectList(any())).thenReturn(List.of(
+            buildStmt(201L, 103L, 30L, 10L, "older_db", "SUCCESS"),
+            buildStmt(202L, 101L, 30L, 10L, "first_db", "SUCCESS"),
+            buildStmt(203L, 101L, 30L, 10L, "second_db", "SUCCESS"),
+            buildStmt(204L, 102L, 30L, 10L, "newer_db", "SUCCESS")));
+
+        List<GovLedgerTicketVO> result = service.list(PUID);
+        assertEquals(List.of(102L, 101L, 103L), result.stream().map(GovLedgerTicketVO::getTicketId).toList());
+        assertEquals("first_db", result.get(1).getPreDbs().get(0).getDbName());
+        assertEquals("second_db", result.get(1).getPreDbs().get(1).getDbName());
     }
 
     // ==================== serviceId missing → serviceName null ====================
@@ -472,7 +514,7 @@ public class GovLedgerServiceImplTest {
     // ==================== promoted ticket carries release info ====================
 
     @Test
-    public void list_promotedTicket_hasReleaseInfo() {
+    public void list_promotedTicket_isHidden() {
         long ticketId = 107L;
         long stmtId = 208L;
         long releaseId = 999L;
@@ -499,11 +541,7 @@ public class GovLedgerServiceImplTest {
 
         List<GovLedgerTicketVO> result = service.list(PUID);
 
-        assertEquals(1, result.size());
-        GovLedgerTicketVO vo = result.get(0);
-        assertTrue(vo.isPromoted());
-        assertEquals("REL-001", vo.getReleaseNo());
-        assertEquals("APPROVAL", vo.getReleaseStatus());
+        assertTrue(result.isEmpty());
     }
 
     // ==================== cross-db ticket aggregates preDbs and prodDbs ====================
@@ -602,4 +640,77 @@ public class GovLedgerServiceImplTest {
         ds.setInstanceDesc(instanceDesc);
         return ds;
     }
+    @Test
+    public void ownershipCorrection_checksTenantActorOldValueAndMergeBeforeWriting() {
+        DmApprovalDO ticket = buildTicket(10L, ApprovalStatus.FINISHED, "PRE_DDL", null);
+        ticket.setPrimaryUid(PUID);
+        ticket.setOwnerUid("owner");
+        when(approvalMapper.selectByIdForUpdate(10L)).thenReturn(ticket);
+        DmTicketDbStmtDO stmt = buildStmt(20L, 10L, 30L, 40L, "pre", "SUCCESS");
+        when(ticketStmtMapper.queryByTicketId(10L)).thenReturn(List.of(stmt));
+        com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO fo =
+            new com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO();
+        fo.setTicketId(10L); fo.setProjectGroupId(11L);
+        expectCorrectionRejected("otherTenant", "owner", true, fo);
+        expectCorrectionRejected(PUID, "otherUser", false, fo);
+        ticket.setProjectGroupId(12L);
+        expectCorrectionRejected(PUID, "owner", false, fo);
+        fo.setCurrentProjectGroupId(12L);
+        when(releaseStmtMapper.queryBySourceStmtId(20L)).thenReturn(new DmProdReleaseStmtDO());
+        expectCorrectionRejected(PUID, "owner", false, fo);
+        verify(approvalMapper, never()).updateById(any(DmApprovalDO.class));
+        verify(ticketStmtMapper, never()).updateById(any(DmTicketDbStmtDO.class));
+    }
+
+    @Test
+    public void ownershipCorrection_writesOnlyOwnershipAndAudit_afterUnlink() {
+        DmApprovalDO ticket = buildTicket(10L, ApprovalStatus.FINISHED, "PRE_DDL", null);
+        ticket.setPrimaryUid(PUID); ticket.setOwnerUid("owner");
+        ticket.setRawSql("CREATE TABLE original(id int)");
+        when(approvalMapper.selectByIdForUpdate(10L)).thenReturn(ticket);
+        when(ticketStmtMapper.queryByTicketId(10L)).thenReturn(List.of(buildStmt(20L, 10L, 30L, 40L, "pre", "SUCCESS")));
+        com.clougence.clouddm.platform.dal.mapper.ownership.DmGovOwnershipAuditMapper audits =
+            mock(com.clougence.clouddm.platform.dal.mapper.ownership.DmGovOwnershipAuditMapper.class);
+        ReflectionTestUtils.setField(service, "ownershipAuditMapper", audits);
+        com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO fo =
+            new com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO();
+        fo.setTicketId(10L); fo.setProjectGroupId(11L);
+        service.correctOwnership(PUID, "owner", false, fo);
+        org.mockito.ArgumentCaptor<DmApprovalDO> update = org.mockito.ArgumentCaptor.forClass(DmApprovalDO.class);
+        verify(approvalMapper).updateById(update.capture());
+        assertEquals(Long.valueOf(11L), update.getValue().getProjectGroupId());
+        assertNull(update.getValue().getRawSql());
+        assertNull(update.getValue().getTicketStatus());
+        ApprovalMO updated = JsonUtils.toObj(update.getValue().getTicketInfo(), ApprovalMO.class);
+        assertEquals("PRE_DDL", updated.getTicketType());
+        assertEquals("灵启项目", updated.getProjectName());
+        org.mockito.ArgumentCaptor<com.clougence.clouddm.platform.dal.model.ownership.DmGovOwnershipAuditDO> audit =
+            org.mockito.ArgumentCaptor.forClass(com.clougence.clouddm.platform.dal.model.ownership.DmGovOwnershipAuditDO.class);
+        verify(audits).insert(audit.capture());
+        assertEquals("owner", audit.getValue().getActorUid());
+        assertTrue(audit.getValue().getAfterOwnership().contains("产品线A"));
+        assertEquals("CREATE TABLE original(id int)", ticket.getRawSql());
+        verify(ticketStmtMapper, never()).updateById(any(DmTicketDbStmtDO.class));
+    }
+
+    @Test
+    public void ownershipFilter_emptyCandidatesStopsBeforeStatementLoad() {
+        ProjectOwnershipService ownership = mock(ProjectOwnershipService.class);
+        ReflectionTestUtils.setField(service, "ownershipService", ownership);
+        com.clougence.clouddm.console.web.model.fo.ownership.OwnershipFilterFO fo =
+            new com.clougence.clouddm.console.web.model.fo.ownership.OwnershipFilterFO();
+        fo.setProjectId(1L);
+        when(ownership.candidateTicketIds(fo)).thenReturn(Collections.emptyList());
+        assertTrue(service.list(PUID, fo).isEmpty());
+        verify(ticketStmtMapper, never()).selectList(any());
+    }
+
+    private void expectCorrectionRejected(String puid, String uid, boolean admin,
+        com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO fo) {
+        try {
+            service.correctOwnership(puid, uid, admin, fo);
+            fail("ownership correction should be rejected");
+        } catch (com.clougence.clouddm.api.common.exception.ErrorMessageException expected) { }
+    }
+
 }

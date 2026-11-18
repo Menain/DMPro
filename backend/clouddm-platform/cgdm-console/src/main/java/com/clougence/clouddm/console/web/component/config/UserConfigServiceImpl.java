@@ -171,6 +171,37 @@ public class UserConfigServiceImpl implements UserConfigService {
 
     private void upsertOneConfig(String ownerUid, String configName, String configValue, List<UserConfigKvDef> defaultConfigs, List<UserConfigMO> configList,
                                  List<UpsertUserConfigLO> configLOs) {
+        if (com.clougence.clouddm.api.sidecar.status.SqlExecutionStatsDTO.CONFIG_NAME.equals(configName)) {
+            try {
+                int limit = Integer.parseInt(configValue == null ? "" : configValue.trim());
+                if (limit < 1 || limit > com.clougence.clouddm.api.sidecar.status.SqlExecutionStatsDTO.MAX_CONCURRENCY) {
+                    throw new IllegalArgumentException();
+                }
+            } catch (IllegalArgumentException e) {
+                throw new com.clougence.clouddm.api.common.exception.ErrorMessageException(
+                    com.clougence.clouddm.console.web.global.i18n.DmI18nUtils.getMessage("USER_SQL_EXECUTION_CONCURRENCY_INVALID"));
+            }
+        }
+        if (com.clougence.clouddm.api.sidecar.status.SqlExecutionStatsDTO.QUEUE_CONFIG_NAME.equals(configName)) {
+            try {
+                int capacity = Integer.parseInt(configValue == null ? "" : configValue.trim());
+                if (capacity < 1 || capacity > com.clougence.clouddm.api.sidecar.status.SqlExecutionStatsDTO.MAX_QUEUE_CAPACITY) {
+                    throw new IllegalArgumentException();
+                }
+            } catch (IllegalArgumentException e) {
+                throw new com.clougence.clouddm.api.common.exception.ErrorMessageException(
+                    com.clougence.clouddm.console.web.global.i18n.DmI18nUtils.getMessage("USER_SQL_EXECUTION_QUEUE_CAPACITY_INVALID"));
+            }
+        }
+        if ("ghostExecutionConcurrency".equals(configName)) {
+            try {
+                int limit = Integer.parseInt(configValue == null ? "" : configValue.trim());
+                if (limit < 1 || limit > 200) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException e) {
+                throw new com.clougence.clouddm.api.common.exception.ErrorMessageException(
+                    com.clougence.clouddm.console.web.global.i18n.DmI18nUtils.getMessage("USER_GHOST_EXECUTION_CONCURRENCY_INVALID"));
+            }
+        }
         UserConfigKvDef defaultConfig = defaultConfigs.stream().filter(c -> {
             return c.getConfigName().equals(configName);
         }).findFirst().orElse(null);

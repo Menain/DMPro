@@ -22,7 +22,6 @@ import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2ResubmitF
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2ReturnTicketFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2SubmitFO;
 import com.clougence.clouddm.console.web.model.vo.dbpair.DbPairVO;
-import com.clougence.clouddm.console.web.model.vo.dbpair.DbServiceVO;
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2CheckVO;
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2GroupVO;
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2SubmitVO;
@@ -143,8 +142,7 @@ public interface GovTicketV2Service {
     void resubmitOpenCommand(String puid, String uid, GovTicketV2ResubmitFO fo);
 
     /** Available pairs for the ticket creation dropdown. */
-    List<DbPairVO> availablePairs(String puid, String side);
+    List<DbPairVO> availablePairs(String puid, String side, Long projectId, Long projectGroupId);
 
-    /** Available services for the ticket creation dropdown. */
-    List<DbServiceVO> availableServices(String puid);
+
 }

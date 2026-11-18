@@ -20,11 +20,7 @@ import java.util.List;
 import com.clougence.clouddm.console.web.model.fo.dbpair.DbPairCreateFO;
 import com.clougence.clouddm.console.web.model.fo.dbpair.DbPairListFO;
 import com.clougence.clouddm.console.web.model.fo.dbpair.DbPairUpdateFO;
-import com.clougence.clouddm.console.web.model.fo.dbpair.DbServiceCreateFO;
-import com.clougence.clouddm.console.web.model.fo.dbpair.DbServiceListFO;
-import com.clougence.clouddm.console.web.model.fo.dbpair.DbServiceUpdateFO;
 import com.clougence.clouddm.console.web.model.vo.dbpair.DbPairVO;
-import com.clougence.clouddm.console.web.model.vo.dbpair.DbServiceVO;
 import com.clougence.clouddm.platform.dal.model.dbpair.DmDbPairDO;
 
 public interface DbPairService {
@@ -39,16 +35,6 @@ public interface DbPairService {
 
     void pairDelete(String puid, String uid, long pairId);
 
-    // ==================== Service CRUD ====================
-
-    List<DbServiceVO> serviceList(String puid, DbServiceListFO fo);
-
-    DbServiceVO serviceCreate(String puid, String uid, DbServiceCreateFO fo);
-
-    void serviceUpdate(String puid, String uid, DbServiceUpdateFO fo);
-
-    void serviceDelete(String puid, String uid, long serviceId);
-
     // ==================== V2 ticket read-only queries ====================
 
     /**
@@ -60,15 +46,11 @@ public interface DbPairService {
     DmDbPairDO findEnabledByPreDs(long preDsId, String preDbName);
 
     /**
-     * Lists all ENABLED pairs for ticket creation, optionally filtered by side.
-     * Returns a simplified VO (no remark/admin fields exposed to ordinary users).
+     * Lists ENABLED mappings in the selected project; group selection includes project-shared mappings.
+     * No ownership filter returns an empty list. Disabled ownership and other tenants are excluded.
      *
      * @param side {@code "PRE"} for pre-prod side, {@code "PROD"} for production side, {@code null}/empty for all
      */
-    List<DbPairVO> availablePairs(String puid, String side);
+    List<DbPairVO> availablePairs(String puid, String side, Long projectId, Long projectGroupId);
 
-    /**
-     * Lists all services for the ticket creation dropdown (any logged-in user).
-     */
-    List<DbServiceVO> availableServices(String puid);
 }

@@ -19,6 +19,7 @@
         <result column="exec_status" property="execStatus"/>
         <result column="exec_detail" property="execDetail"/>
         <result column="plan_hash" property="planHash"/>
+        <result column="execution_model_version" property="executionModelVersion"/>
     </resultMap>
 
     <sql id="dmProdReleaseStmt">
@@ -36,8 +37,13 @@
         execution_key,
         exec_status,
         exec_detail,
-        plan_hash
+        plan_hash,
+        execution_model_version
     </sql>
+
+    <select id="queryByIdForUpdate" resultMap="dmProdReleaseStmtDO">
+        SELECT <include refid="dmProdReleaseStmt"/> FROM dm_prod_release_stmt WHERE id = #{id} FOR UPDATE
+    </select>
 
     <select id="queryById" resultMap="dmProdReleaseStmtDO">
         SELECT

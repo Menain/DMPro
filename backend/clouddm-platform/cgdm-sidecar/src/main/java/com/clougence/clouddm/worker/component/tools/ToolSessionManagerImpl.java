@@ -23,6 +23,7 @@ import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 
 import com.clougence.clouddm.base.metadata.ds.ToolConfig;
+import com.clougence.clouddm.base.metadata.ds.tools.GhostPluginConfig;
 import com.clougence.clouddm.sdk.execute.resource.ToolObject;
 import com.clougence.clouddm.sdk.execute.resource.ToolResourceManager;
 import com.clougence.clouddm.sdk.execute.tools.ToolSession;
@@ -102,7 +103,11 @@ public class ToolSessionManagerImpl implements ToolSessionManager, UnifiedPostCo
 
         synchronized (this) {
             int maxSessionCount = this.dmConfig.getMaxToolsCount();
-            if (this.getSessionCount() >= maxSessionCount) {
+            // GHOST processes are admitted by the console's global queue. Their retained
+            // terminal sessions are log handles, not running migrations.
+            long otherSessions = this.sessionMap.values().stream()
+                .filter(s -> !GhostPluginConfig.TOOL_NAME.equals(s.getConfig().getToolName())).count();
+            if (!GhostPluginConfig.TOOL_NAME.equals(toolConfig.getToolName()) && otherSessions >= maxSessionCount) {
                 throw new IllegalStateException("exceed tools max pool size: " + maxSessionCount);
             }
 
@@ -112,12 +117,26 @@ public class ToolSessionManagerImpl implements ToolSessionManager, UnifiedPostCo
                 throw new RuntimeException(msg + ", ToolsFactory not register.");
             }
 
-            DefaultToolSession session;
+            DefaultToolSession session = null;
             try {
                 session = new DefaultToolSession(newSessionId, toolConfig, toolsObject);
                 session.initSession(rm, contextDTO);
             } catch (Exception e) {
-                toolsObject.close();
+                // Cleanup must never mask the real init error: closing a never-initialized GHOST tool
+                // threw "gh-ost process shutdown was not confirmed" (2026-11-16), which replaced the
+                // original cause on its way to the console. Close via the session (carries the MDC the
+                // tool's close path needs) and keep the original exception, attaching any cleanup failure.
+                try {
+                    if (session != null) {
+                        session.close();
+                    } else {
+                        toolsObject.close();
+                    }
+                } catch (Exception cleanup) {
+                    if (cleanup != e) {
+                        e.addSuppressed(cleanup);
+                    }
+                }
                 throw e;
             }
 
@@ -128,19 +147,22 @@ public class ToolSessionManagerImpl implements ToolSessionManager, UnifiedPostCo
     }
 
     @Override
-    public void closeSessionById(String sessionId) {
+    public synchronized void closeSessionById(String sessionId) {
         if (this.sessionMap.containsKey(sessionId)) {
             ToolSession toolSession = this.sessionMap.get(sessionId);
             if (toolSession == null) {
                 return;
             }
 
-            this.sessionMap.remove(sessionId);
-
             try {
                 toolSession.close();
+                this.sessionMap.remove(sessionId);
             } catch (Exception e) {
                 log.error(e.getMessage(), e);
+                if (GhostPluginConfig.TOOL_NAME.equals(toolSession.getConfig().getToolName())) {
+                    throw new IllegalStateException("could not confirm gh-ost session close: " + sessionId, e);
+                }
+                this.sessionMap.remove(sessionId);
             }
         }
     }

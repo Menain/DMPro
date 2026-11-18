@@ -23,8 +23,10 @@ import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.tree.AbstractParseTreeVisitor;
 import org.antlr.v4.runtime.tree.ParseTree;
 
+import com.clougence.clouddm.sdk.execute.unit.SqlExecutionUnitPlan;
 import com.clougence.clouddm.sdk.sql.parser.SplitQueryType;
 import com.clougence.clouddm.sdk.sql.parser.SplitScript;
+import com.clougence.clouddm.sdk.sql.parser.SqlSessionExpansion;
 import com.clougence.dslpaser.antlr.DslProvider;
 import com.clougence.dslpaser.parse.AntlrStatementParser;
 import com.clougence.sql.common.parser.AbstractSplitAnalysisSpi;
@@ -36,6 +38,26 @@ public class MySplitAnalysisSpi extends AbstractSplitAnalysisSpi {
 
     public MySplitAnalysisSpi(MyDslProvider provider){
         this.provider = provider;
+    }
+
+    @Override
+    public boolean supportsExecutionUnits() {
+        return true;
+    }
+
+    @Override
+    public SqlExecutionUnitPlan planExecutionUnits(List<SplitScript> scripts) {
+        return new MyExecutionUnitPlanner(this.provider).plan(scripts);
+    }
+
+    @Override
+    public boolean supportsSessionExpansion() {
+        return true;
+    }
+
+    @Override
+    public SqlSessionExpansion expandSessionDeclarations(String sql) {
+        return new MySessionDeclarationExpander(this.provider).expand(sql);
     }
 
     protected DslProvider dslProvider() {

@@ -85,6 +85,8 @@ public class GhostAsyncTaskConfig {
      */
     private Long    releaseStmtId;
     private Long    releaseId;
+    /** release execution unit routed to gh-ost at production run time (no manifest segment). */
+    private String  unitId;
 
     /**
      * B6 M1 (R14): snapshot of the EFFECTIVE gh-ost options at launch time — the resolved
@@ -92,4 +94,9 @@ public class GhostAsyncTaskConfig {
      * plugin @ConfigDef defaults), persisted for auditability/reproduction.
      */
     private GhostOptionsDTO effectiveOptions;
+
+    /** QUEUED has never launched; STARTING is persisted before RPC and must never be replayed. */
+    private String dispatchState;
+    /** Physical MySQL server UUID + database + table, independent of datasource aliases. */
+    private String targetKey;
 }

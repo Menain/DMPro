@@ -46,6 +46,25 @@ public class ApprovalExecutionStepTimesDerivationTest {
     private static final long JOB_ENDED = 1789190998000L;
 
     @Test
+    public void releaseProgressUsesReleaseStatementJobs() {
+        var service = new ApprovalControlServiceImpl();
+        var releases = org.mockito.Mockito.mock(com.clougence.clouddm.platform.dal.access.ProdReleaseDal.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+        var execution = org.mockito.Mockito.mock(com.clougence.clouddm.platform.dal.access.ExecutionDal.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+        ReflectionTestUtils.setField(service, "prodReleaseDal", releases);
+        ReflectionTestUtils.setField(service, "executionDal", execution);
+        var approval = new com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO();
+        approval.setApproBiz(com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz.DM_PROD_RELEASE);
+        var info = new com.clougence.clouddm.console.web.component.approval.model.ApprovalMO(); info.setReleaseId(10L);
+        approval.setTicketInfo(JsonUtils.toJson(info));
+        var stmt = new com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO(); stmt.setId(20L);
+        org.mockito.Mockito.when(releases.stmtMapper().queryByReleaseId(10L)).thenReturn(List.of(stmt));
+        var job = new DmExecAutoJobDO(); job.setUid("external-operator");
+        org.mockito.Mockito.when(execution.autoJobMapper().queryByDependOnReleaseStmtId(20L)).thenReturn(job);
+        List<DmExecAutoJobDO> jobs = ReflectionTestUtils.invokeMethod(service, "resolveExecutionJobs", approval);
+        assertEquals(List.of(job), jobs);
+    }
+
+    @Test
     public void degenerateBulkStamp_derivesPerStepTimesFromJobTimeline() {
         RdpTicketProcessVO processVO = process(ApprovalProcessStatus.FINISH);
         List<DmApprovalProcessActivityDO> activities = List.of(

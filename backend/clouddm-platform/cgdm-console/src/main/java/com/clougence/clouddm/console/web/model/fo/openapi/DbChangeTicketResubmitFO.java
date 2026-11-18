@@ -68,7 +68,10 @@ public class DbChangeTicketResubmitFO {
         private Long groupId;
 
         @McpField(value = DmMcpI18nKey.F_SQL_CONTENT_DESC, required = true)
-        @NotBlank(message = "sqlContent is required")
         private String sqlContent;
+        private Integer expectedRevision;
+        private String resumeFromUnitId;
+        private String replacementSql;
+        private List<String> replacementUnits;
     }
 }

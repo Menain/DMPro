@@ -728,7 +728,17 @@ public class RdpConvertUtils {
         } else {
             List<String> approvalUsers = new ArrayList<>();
             ArrayList<RdpTicketActivityVO> list = new ArrayList<>();
-            List<ApprovalActivity> list1 = JsonUtils.toList(activityDO.getContext(), new TypeReference<List<ApprovalActivity>>() {});
+            List<ApprovalActivity> list1;
+            // External commands previously persisted a single object, with status only on the row.
+            if (StringUtils.startsWith(activityDO.getActivityId(), "ext-") && activityDO.getContext().stripLeading().startsWith("{")) {
+                ApprovalActivity task = JsonUtils.toObj(activityDO.getContext(), ApprovalActivity.class);
+                if (task.getStatus() == null) {
+                    task.setStatus(ApprovalActivityStatus.valueOfIgnoreCase(activityDO.getTaskStatus()));
+                }
+                list1 = Collections.singletonList(task);
+            } else {
+                list1 = JsonUtils.toList(activityDO.getContext(), new TypeReference<List<ApprovalActivity>>() {});
+            }
             RdpTicketProcessActivityStatus status = null;
 
             for (ApprovalActivity task : list1) {

@@ -77,6 +77,8 @@ public class GovTicketV2FullWidthLintTest {
     @Before
     public void setUp() {
         service = new GovTicketV2ServiceImpl();
+        ReflectionTestUtils.setField(service, "sqlUnitJobAdapter",
+            mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class));
 
         systemDal = mock(SystemDal.class);
         dbPairDal = mock(DbPairDal.class);

@@ -89,9 +89,9 @@ public interface RdpUserService {
 
     UpdateUserInfoMO updateUserEmailWithPwd(String uid, UpdateUserEmailWithPwdFO fo);
 
-    ResWebData<RdpUserAkSkVO> queryAkSk(String puid, QueryUserAkSkFO fo);
+    ResWebData<RdpUserAkSkVO> queryAkSk(String uid, QueryUserAkSkFO fo);
 
-    ResWebData<String> resetAkSk(String puid, ResetUserAkSkFO fo);
+    ResWebData<String> resetAkSk(String uid, ResetUserAkSkFO fo);
 
     //
     // -- for Other Manager

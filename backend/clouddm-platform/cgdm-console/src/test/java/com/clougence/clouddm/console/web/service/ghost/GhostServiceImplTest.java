@@ -227,6 +227,8 @@ public class GhostServiceImplTest {
         when(authDal.userMapper()).thenReturn(userMapper);
         // B6 M3 resume probe: the trusted ds identity lookup (no tenant check on that surface)
         when(dsMapper.queryDsIdentityById(DS_ID)).thenAnswer(inv -> ownedDs);
+        // queued dispatch needs the full projection: bindClusterId is the tool-session routing key
+        when(dsMapper.queryByDataSourceId(DS_ID)).thenAnswer(inv -> ownedDs);
 
         ReflectionTestUtils.setField(diagnosticExecutor, "queryService", queryService);
         ReflectionTestUtils.setField(service, "dsDal", dsDal);
@@ -277,6 +279,9 @@ public class GhostServiceImplTest {
             QueryRequest request = invocation.getArgument(2);
             String body = request.getQueryBody();
             executedSqls.add(body);
+            if (body.startsWith("SELECT CONCAT(@@server_uuid")) {
+                return queryResult(new String[] { "identity" }, new String[][] { { "abcd-1234|0" } });
+            }
             if (body.startsWith("DROP TABLE")) {
                 return dropResult;
             }
@@ -566,24 +571,9 @@ public class GhostServiceImplTest {
 
         GhostExecuteVO vo = service.execute(PUID, UID, fo);
 
-        // --- tool session context: configuration = GhostLaunchDTO JSON (Faker contract) ---
-        ArgumentCaptor<ToolSessionContextDTO> ctxCaptor = ArgumentCaptor.forClass(ToolSessionContextDTO.class);
-        verify(toolsService).createSession(eq(UID), eq(TOOL), ctxCaptor.capture());
-        ToolSessionContextDTO ctx = ctxCaptor.getValue();
-        assertNotNull(ctx.getSessionId());
-        assertEquals(32, ctx.getSessionId().length());
-        assertEquals(CLUSTER_ID, ctx.getBindClusterId());
-        GhostLaunchDTO launch = JsonUtils.toObj(ctx.getConfiguration(), GhostLaunchDTO.class);
-        assertEquals(DS_ID, launch.getDsId());
-        assertEquals(DB, launch.getSchema());
-        assertEquals(fo.getDdlSql(), launch.getDdlSql());
-        assertNotNull(launch.getOptions());
-        assertEquals(Integer.valueOf(777), launch.getOptions().getChunkSize());
-        assertNull(launch.getTicketId());
-        assertNull(launch.getStmtSeq());
-
-        // --- START right after creation ---
-        verify(toolsService).invoke(eq(UID), eq(vo.getSessionId()), eq("START"), eq(null));
+        // Admission is persisted before any tool session/process is created.
+        verify(toolsService, never()).createSession(anyString(), anyString(), any());
+        verify(toolsService, never()).invoke(anyString(), anyString(), anyString(), any());
 
         // --- AsyncTask: bizType=GHOST, bizId=sessionId, handler + configData ---
         ArgumentCaptor<AsyncTaskConfig> taskCaptor = ArgumentCaptor.forClass(AsyncTaskConfig.class);
@@ -603,7 +593,9 @@ public class GhostServiceImplTest {
         assertEquals(fo.getDdlSql(), cfg.getDdlSql());
 
         // --- response + audit payload ---
-        assertEquals(vo.getSessionId(), ctx.getSessionId());
+        assertEquals("QUEUED", cfg.getDispatchState());
+        assertEquals("QUEUED", cfg.getLastStatus());
+        assertEquals("abcd-1234|0|db1|t_order", cfg.getTargetKey());
         assertEquals(Long.valueOf(stored.getId()), vo.getTaskId());
         assertNotNull(vo.getAudit());
         assertEquals(Long.valueOf(DS_ID), vo.getAudit().getDsId());
@@ -647,45 +639,86 @@ public class GhostServiceImplTest {
         verify(toolsService, never()).createSession(anyString(), anyString(), any());
     }
 
+    private DmExecAsyncTaskDO queuedTask() {
+        GhostAsyncTaskConfig cfg = taskConfig(UID);
+        cfg.setDsId(DS_ID);
+        cfg.setDispatchState("QUEUED");
+        cfg.setLastStatus("QUEUED");
+        cfg.setTargetKey("abcd-1234|0|db1|t_order");
+        DmExecAsyncTaskDO queued = task(AsyncTaskStatus.RUNNING, cfg);
+        when(asyncTaskMapper.queryByBiz(SESSION_ID, TOOL)).thenReturn(queued);
+        when(asyncTaskMapper.selectList(any())).thenReturn(List.of(queued));
+        when(systemDal.fetchSystemConf(eq(RootUserConfig.Fields.ghostExecutionConcurrency), eq(Integer.class), any())).thenReturn(2);
+        return queued;
+    }
+
     @Test
-    public void execute_startFailure_closesSessionAndTranslatesPluginCode() {
+    public void dispatch_startFailure_closesSessionAndPersistsFailure() {
+        DmExecAsyncTaskDO queued = queuedTask();
         when(toolsService.invoke(anyString(), anyString(), eq("START"), eq(null)))
-                .thenThrow(new RuntimeException("GHOST_BINARY_MISSING: gh-ost binary not found at /opt/tools/gh-ost/gh-ost"));
-        try {
-            service.execute(PUID, UID, executeFO("ALTER TABLE t_order ADD COLUMN c INT"));
-            fail("START failure must surface translated");
-        } catch (ErrorMessageException e) {
-            assertEquals(DmI18nUtils.getMessage(I18nDmMsgKeys.GHOST_BINARY_MISSING.name(),
-                    "gh-ost binary not found at /opt/tools/gh-ost/gh-ost"), e.getMessage());
-        }
-        // the half-open session is cleaned up, no task is submitted
-        verify(toolsService).closeSession(eq(UID), anyString());
-        verify(asyncTaskServiceService, never()).submitTask(anyString(), any());
+            .thenThrow(new RuntimeException("GHOST_BINARY_MISSING: missing binary"));
+        GhostStatusDTO status = service.dispatchQueuedTask(UID, SESSION_ID);
+        assertEquals("FAILED", status.getStatus());
+        verify(toolsService).closeSession(UID, SESSION_ID);
+        assertEquals("FAILED", JsonUtils.toObj(queued.getConfigData(), GhostAsyncTaskConfig.class).getDispatchState());
     }
 
     @Test
-    public void execute_createSessionPluginRejection_translatesWithoutTaskSubmission() {
+    public void dispatch_createFailure_isRecordedWithoutDuplicateLaunch() {
+        queuedTask();
         when(toolsService.createSession(anyString(), eq(TOOL), any(ToolSessionContextDTO.class)))
-                .thenThrow(new RuntimeException("GHOST_TUNNEL_UNSUPPORTED: datasource uses an SSH tunnel"));
-        try {
-            service.execute(PUID, UID, executeFO("ALTER TABLE t_order ADD COLUMN c INT"));
-            fail("init rejection must surface translated");
-        } catch (ErrorMessageException e) {
-            assertEquals(DmI18nUtils.getMessage(I18nDmMsgKeys.GHOST_TUNNEL_UNSUPPORTED.name()), e.getMessage());
-        }
-        verify(asyncTaskServiceService, never()).submitTask(anyString(), any());
+            .thenThrow(new RuntimeException("GHOST_TUNNEL_UNSUPPORTED: datasource uses an SSH tunnel"));
+        assertEquals("FAILED", service.dispatchQueuedTask(UID, SESSION_ID).getStatus());
+        verify(toolsService, never()).invoke(anyString(), anyString(), anyString(), any());
     }
 
     @Test
-    public void execute_platformErrorMessage_passesThroughUntranslated() {
-        ErrorMessageException platform = new ErrorMessageException("cluster has no workers");
-        when(toolsService.createSession(anyString(), eq(TOOL), any(ToolSessionContextDTO.class))).thenThrow(platform);
-        try {
-            service.execute(PUID, UID, executeFO("ALTER TABLE t_order ADD COLUMN c INT"));
-            fail("platform error must pass through");
-        } catch (ErrorMessageException e) {
-            assertSame(platform, e);
-        }
+    public void dispatch_unknownStartAndCloseFailure_keepsReservation() {
+        DmExecAsyncTaskDO queued = queuedTask();
+        when(toolsService.invoke(anyString(), anyString(), eq("START"), eq(null)))
+            .thenThrow(new RuntimeException("transport lost"));
+        doThrow(new IllegalStateException("worker unreachable")).when(toolsService).closeSession(UID, SESSION_ID);
+        assertEquals("FAILED", service.dispatchQueuedTask(UID, SESSION_ID).getStatus());
+        assertEquals("STARTING", JsonUtils.toObj(queued.getConfigData(), GhostAsyncTaskConfig.class).getDispatchState());
+        service.dispatchQueuedTask(UID, SESSION_ID);
+        verify(toolsService).invoke(UID, SESSION_ID, "START", null);
+    }
+
+    @Test
+    public void dispatch_success_launchesPersistedConfigurationOnce() {
+        DmExecAsyncTaskDO queued = queuedTask();
+        assertEquals("RUNNING", service.dispatchQueuedTask(UID, SESSION_ID).getStatus());
+        assertEquals("LAUNCHED", JsonUtils.toObj(queued.getConfigData(), GhostAsyncTaskConfig.class).getDispatchState());
+        service.dispatchQueuedTask(UID, SESSION_ID);
+        verify(toolsService).invoke(UID, SESSION_ID, "START", null);
+    }
+
+    @Test
+    public void dispatch_fullCapacity_leavesTaskQueuedWithoutCreatingSession() {
+        DmExecAsyncTaskDO queued = queuedTask();
+        GhostAsyncTaskConfig running = taskConfig(UID);
+        running.setDispatchState("LAUNCHED");
+        running.setLastStatus("RUNNING");
+        running.setTargetKey("another");
+        DmExecAsyncTaskDO other = task(AsyncTaskStatus.RUNNING, running);
+        other.setId(queued.getId() - 1);
+        when(asyncTaskMapper.selectList(any())).thenReturn(List.of(other, queued));
+        when(systemDal.fetchSystemConf(eq(RootUserConfig.Fields.ghostExecutionConcurrency), eq(Integer.class), any())).thenReturn(1);
+        assertEquals("QUEUED", service.dispatchQueuedTask(UID, SESSION_ID).getStatus());
+        verify(toolsService, never()).createSession(anyString(), anyString(), any());
+        assertTrue(service.hasSession(UID, SESSION_ID));
+    }
+
+    @Test
+    public void stop_queuedTask_cancelsWithoutToolRpc() {
+        DmExecAsyncTaskDO queued = queuedTask();
+        when(asyncTaskServiceService.queryAsyncTaskByBizId(SESSION_ID, TOOL)).thenReturn(queued);
+        service.stop(PUID, UID, SESSION_ID);
+        GhostAsyncTaskConfig cfg = JsonUtils.toObj(queued.getConfigData(), GhostAsyncTaskConfig.class);
+        assertEquals("CANCELLED", cfg.getDispatchState());
+        assertEquals("ABORTED", cfg.getLastStatus());
+        verify(toolsService, never()).invoke(anyString(), anyString(), anyString(), any());
+        verify(asyncTaskServiceService).cancelTask(SESSION_ID, TOOL, "stop By console");
     }
 
     // ==================================================================================
@@ -1368,15 +1401,7 @@ public class GhostServiceImplTest {
 
         GhostExecuteVO vo = service.executeForTicket(PUID, UID, fo, 555L, 666L, null);
 
-        // launch DTO: fully-resolved options + the ticket binding
-        ArgumentCaptor<ToolSessionContextDTO> ctxCaptor = ArgumentCaptor.forClass(ToolSessionContextDTO.class);
-        verify(toolsService).createSession(eq(UID), eq(TOOL), ctxCaptor.capture());
-        GhostLaunchDTO launch = JsonUtils.toObj(ctxCaptor.getValue().getConfiguration(), GhostLaunchDTO.class);
-        assertEquals(Long.valueOf(555L), launch.getTicketId());
-        assertEquals(Integer.valueOf(2000), launch.getOptions().getChunkSize());
-        assertTrue(launch.getOptions().getVerbose());
-        // untouched admin keys stay at the plugin defaults
-        assertEquals(Integer.valueOf(10), launch.getOptions().getDmlBatchSize());
+        verify(toolsService, never()).createSession(anyString(), anyString(), any());
 
         // task configData: binding + effective-options snapshot (auditability, R14)
         ArgumentCaptor<AsyncTaskConfig> taskCaptor = ArgumentCaptor.forClass(AsyncTaskConfig.class);
@@ -1420,7 +1445,7 @@ public class GhostServiceImplTest {
     }
 
     @Test
-    public void execute_submitTaskFailure_releasesTheStartedSession_m2Step0Edge6() {
+    public void execute_submitTaskFailure_neverStartsAnUntrackedProcess() {
         // S4 debt closure (M1 check ruling 3): createSession + START already succeeded — a
         // failing submitTask must NOT leave an untracked live gh-ost session behind (nothing
         // would ever write back / release the sidecar slot, and a user retry could double-launch)
@@ -1434,9 +1459,8 @@ public class GhostServiceImplTest {
         } catch (IllegalStateException expected) {
             // the original failure surfaces to the caller
         }
-        ArgumentCaptor<String> sessionCaptor = ArgumentCaptor.forClass(String.class);
-        verify(toolsService).closeSession(eq(UID), sessionCaptor.capture());
-        verify(toolsService).invoke(eq(UID), eq(sessionCaptor.getValue()), eq("START"), eq(null));
+        verify(toolsService, never()).closeSession(anyString(), anyString());
+        verify(toolsService, never()).invoke(anyString(), anyString(), anyString(), any());
     }
 
     @Test

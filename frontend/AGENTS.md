@@ -13,6 +13,8 @@
 - Token 色值见 `DESIGN.md`；结构与反例见 `skill/ui-layout-consistency/reference.md`。
 - 规范中的标准类名/组件（如 `AppPageTabs`、`page-shell`）以 skill 为准；**全量页面落地进行中**，改页面前先对照
   skill，勿沿用旧页面临时写法。
+- 新增菜单页面以工单列表、工单详情为布局基准：列表复用 `src/layout/TableListLayout.vue`；详情内容使用
+  `page-shell__body page-shell__body--detail`。必须保留内容与左侧菜单分隔线之间的留白，具体结构与响应式尺寸见布局 skill §4。
 
 ## 作用范围
 

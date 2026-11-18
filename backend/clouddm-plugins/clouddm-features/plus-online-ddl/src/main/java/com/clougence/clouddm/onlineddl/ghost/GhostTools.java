@@ -71,7 +71,6 @@ public class GhostTools implements Tool, GhostMethod {
     private static final String  GHOST_BIN_NAME  = "gh-ost";
     private static final String  TOOLS_SUBDIR    = "tools" + File.separator + GHOST_BIN_NAME;
     private static final int     PAGE_LINES      = 25;
-    private static final long    STOP_WAIT_MILLIS = 15_000L;
     private static final long    VERSION_PROBE_TIMEOUT_MILLIS = 10_000L;
 
     private final SessionService    sessionService;
@@ -194,7 +193,20 @@ public class GhostTools implements Tool, GhostMethod {
     @Override
     public ToolResultDTO tailStatus(ToolRequestDTO requestDTO) {
         GhostStatusDTO statusDTO = this.progress.toStatusDTO();
+        statusDTO.setStatus(observedStatus(statusDTO.getStatus()));
         return ToolUtils.buildSuccess(JsonUtils.toJson(statusDTO));
+    }
+
+    private String observedStatus(String status) {
+        // An output/read failure can mark progress terminal just before process teardown.
+        // The queue may release its same-table lane only after the process actually exits.
+        if (this.executor != null && this.executor.isAlive()
+            && (GhostProgressState.STATUS_FAILED.equals(status)
+                || GhostProgressState.STATUS_COMPLETED.equals(status)
+                || GhostProgressState.STATUS_ABORTED.equals(status))) {
+            return GhostProgressState.STATUS_RUNNING;
+        }
+        return status;
     }
 
     @Override
@@ -259,19 +271,19 @@ public class GhostTools implements Tool, GhostMethod {
     public void close() {
         logger.info("ghost to stop.");
         if (this.executor != null) {
-            if (this.executor.isAlive()) {
-                // panic first so gh-ost aborts promptly, then wait, then force as a last resort
-                this.executor.stop();
-                if (!this.executor.waitForExit(STOP_WAIT_MILLIS)) {
-                    this.executor.destroyForcibly();
-                }
-            }
-            this.executor.clean();
+            this.executor.close();
         }
         logger.info("ghost stop complete.");
 
-        if (!Boolean.TRUE.equals(this.globalConfig.getKeepLog())) {
-            File logAbsFile = ToolUtils.getLogFile();
+        // Log cleanup only runs for an initialized session. A failed init leaves executor null:
+        // there is nothing spawned to clean, the closing thread may carry no session MDC (the
+        // manager's failure path closes the tool directly → NPE in ToolUtils.getLogFile), and the
+        // session main.log is then the ONLY trace of the real init failure — deleting it or
+        // replacing the error with "shutdown was not confirmed" destroys the diagnosis (2026-11-16).
+        // When initialized, take the path from the session config instead of the thread-local MDC
+        // so close() works from any thread.
+        if (this.executor != null && !Boolean.TRUE.equals(this.globalConfig.getKeepLog())) {
+            File logAbsFile = new File(this.executor.getContext().getLogFileFullPath());
             logAbsFile.delete();
             logAbsFile.getParentFile().delete();
         }
@@ -321,7 +333,7 @@ public class GhostTools implements Tool, GhostMethod {
         dto.setLogHost(HostUtil.getHostIp());
         dto.setLogArr(logArr);
         dto.setEndLine(endLine);
-        dto.setStatus(this.progress.getStatus());
+        dto.setStatus(observedStatus(this.progress.getStatus()));
         return dto;
     }
 

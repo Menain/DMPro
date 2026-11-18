@@ -509,7 +509,7 @@ public class RdpUserController {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         String uid = (String) request.getAttribute(RdpUserService.UID);
 
-        ResWebData<RdpUserAkSkVO> resWebData = this.rdpUserService.queryAkSk(puid, fo);
+        ResWebData<RdpUserAkSkVO> resWebData = this.rdpUserService.queryAkSk(uid, fo);
 
         if (resWebData.isSuccess()) {
             rdpOpAuditService.logAndAddOperationAudit(puid, uid, request.getRequestURI(), request
@@ -525,7 +525,7 @@ public class RdpUserController {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         String uid = (String) request.getAttribute(RdpUserService.UID);
 
-        ResWebData<String> resWebData = this.rdpUserService.resetAkSk(puid, fo);
+        ResWebData<String> resWebData = this.rdpUserService.resetAkSk(uid, fo);
 
         if (resWebData.isSuccess()) {
             rdpOpAuditService.logAndAddOperationAudit(puid, uid, request.getRequestURI(), request

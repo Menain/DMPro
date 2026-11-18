@@ -78,5 +78,9 @@ public interface DmExecAutoJobMapper extends BaseMapper<DmExecAutoJobDO> {
 
     void updateWorkerWaitExecuteJob(@Param("wsn") String wsn);
 
+    List<DmExecAutoJobDO> queryUnitJobsByWorker(@Param("wsn") String wsn);
+
+    List<DmExecAutoJobDO> queryStalledUnitJobs(@Param("date") Date date);
+
     List<DmExecAutoJobDO> queryErrorJob(@Param("wsn") String wsn);
 }

@@ -124,6 +124,8 @@ public class DmlBatchAsyncTask extends AsyncTask {
     @org.springframework.context.annotation.Lazy
     @Resource
     private com.clougence.clouddm.console.web.component.governance.DmlBatchCompletionService dmlBatchCompletionService;
+    @Resource
+    private com.clougence.clouddm.console.web.component.governance.ReleaseUnitRouteService releaseUnitRouteService;
 
     /** the batch tick's outcome classification (the framework transitions ride on it). */
     private enum TickOutcome { BATCH_DONE, RETRY_WAIT, RETRY_EXHAUSTED, COMPLETED, SAFE_FAILED, UNKNOWN_FAILED,
@@ -818,6 +820,19 @@ public class DmlBatchAsyncTask extends AsyncTask {
      */
     private void writeBackTerminal(DmlBatchAsyncTaskConfig cfg, DmExecAsyncTaskDO task,
                                    boolean success, String detail, Map<String, Object> summary) {
+        if (cfg.getReleaseStmtId() != null && cfg.getUnitId() != null) {
+            try {
+                // Rows already changed by committed batches (or an unresolved batch) make the unit's effect unknown.
+                boolean partial = cp(summary, "batchesDone") > 0 || Boolean.TRUE.equals(summary.get("unresolvedIntent"));
+                this.releaseUnitRouteService.onTerminal(cfg.getReleaseStmtId(), cfg.getUnitId(),
+                    task == null ? null : task.getId(), success ? "SUCCESS" : partial ? "UNKNOWN" : "FAILED",
+                    success ? batchSummary(summary) : detail);
+            } catch (Exception e) {
+                log.error("[DmlBatch] release unit writeback failed for release stmt {} unit {} (the sweep probe backstops)",
+                    cfg.getReleaseStmtId(), cfg.getUnitId(), e);
+            }
+            return;
+        }
         if (cfg.getTicketId() == null || cfg.getGroupId() == null) {
             return; // B8 seam: a standalone task (v1 has none) has no ticket writeback
         }
@@ -828,6 +843,15 @@ public class DmlBatchAsyncTask extends AsyncTask {
             log.error("[DmlBatch] ticket writeback failed for ticket {} group {} segment {} (the sweep probe backstops)",
                 cfg.getTicketId(), cfg.getGroupId(), cfg.getSegmentIndex(), e);
         }
+    }
+
+    private static long cp(Map<String, Object> summary, String key) {
+        Object value = summary == null ? null : summary.get(key);
+        return value instanceof Number number ? number.longValue() : 0L;
+    }
+
+    private static String batchSummary(Map<String, Object> summary) {
+        return "batches=" + cp(summary, "batchesDone") + ", rows=" + cp(summary, "rowsDone");
     }
 
     /**

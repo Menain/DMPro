@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.clougence.clouddm.platform.dal.mapper.approval.DmTicketSelectionLinkMapper">
+    <resultMap id="link" type="com.clougence.clouddm.platform.dal.model.approval.DmTicketSelectionLinkDO">
+        <result column="selection_hash" property="selectionHash"/>
+        <result column="primary_uid" property="primaryUid"/>
+        <result column="ticket_ids_json" property="ticketIdsJson"/>
+        <result column="token_hash" property="tokenHash"/>
+        <result column="token_cipher" property="tokenCipher"/>
+        <result column="expire_at" property="expireAt"/>
+    </resultMap>
+    <select id="queryBySelection" resultMap="link">
+        SELECT * FROM dm_ticket_selection_link WHERE selection_hash = #{selectionHash} AND expire_at > NOW()
+    </select>
+    <select id="queryByToken" resultMap="link">
+        SELECT * FROM dm_ticket_selection_link WHERE token_hash = #{tokenHash} AND expire_at > NOW()
+    </select>
+    <insert id="insertOrRenew">
+        INSERT INTO dm_ticket_selection_link (selection_hash,primary_uid,ticket_ids_json,token_hash,token_cipher,expire_at)
+        VALUES (#{selectionHash},#{primaryUid},#{ticketIdsJson},#{tokenHash},#{tokenCipher},#{expireAt})
+        ON DUPLICATE KEY UPDATE
+            token_hash = IF(expire_at &lt;= NOW(), VALUES(token_hash), token_hash),
+            token_cipher = IF(expire_at &lt;= NOW(), VALUES(token_cipher), token_cipher),
+            expire_at = IF(expire_at &lt;= NOW(), VALUES(expire_at), expire_at)
+    </insert>
+    <delete id="deleteExpired">DELETE FROM dm_ticket_selection_link WHERE expire_at &lt;= NOW()</delete>
+</mapper>

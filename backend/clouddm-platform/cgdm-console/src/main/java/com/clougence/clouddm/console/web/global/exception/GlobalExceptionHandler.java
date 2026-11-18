@@ -25,6 +25,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseBody;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import com.clougence.clouddm.api.common.exception.ConsoleRuntimeException;
 import com.clougence.clouddm.api.common.exception.DmErrorCode;
@@ -32,6 +34,8 @@ import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.api.common.rpc.ResWebData;
 import com.clougence.clouddm.api.common.rpc.ResWebDataUtils;
 import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
+import com.clougence.clouddm.console.web.global.handler.RequestLogContext;
+import com.clougence.clouddm.console.web.component.auth.DmUserService;
 import com.clougence.clouddm.sdk.model.exception.ThirdPartyApiException;
 import com.clougence.utils.ExceptionUtils;
 import com.clougence.utils.JsonUtils;
@@ -67,6 +71,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(value = MethodArgumentNotValidException.class)
     @ResponseBody
     public ResWebData<?> handleMethodArgumentException(MethodArgumentNotValidException e) {
+        logAndSaveExc(e);
         List<ObjectError> errors = e.getBindingResult().getAllErrors();
         List<String> errorMsgs = errors.stream().map(DefaultMessageSourceResolvable::getDefaultMessage).collect(Collectors.toList());
         String msgs = JsonUtils.toJson(errorMsgs);
@@ -88,8 +93,23 @@ public class GlobalExceptionHandler {
     }
 
     protected void logAndSaveExc(Throwable e) {
-        String errMsg = "msg:" + ExceptionUtils.getRootCauseMessage(e);
-        log.error(errMsg, e);
+        // Binding exceptions contain rejected values in their message and stack representation.
+        boolean validationFailure = e instanceof MethodArgumentNotValidException;
+        String errMsg = validationFailure ? "request validation failed (rejected values omitted)"
+            : "msg:" + ExceptionUtils.getRootCauseMessage(e);
+        Throwable loggedException = validationFailure ? null : e;
+        var attributes = RequestContextHolder.getRequestAttributes();
+        if (attributes instanceof ServletRequestAttributes servlet) {
+            var request = servlet.getRequest();
+            request.setAttribute(RequestLogContext.FAILED, true);
+            log.error("[HttpRequest] exception requestId={}, method={}, path={}, uid={}, params={}, body={}, {}",
+                RequestLogContext.id(request), request.getMethod(), RequestLogContext.text(request.getRequestURI()),
+                request.getAttribute(DmUserService.UID), RequestLogContext.parameters(request),
+                RequestLogContext.body(request), errMsg, loggedException);
+        } else {
+            log.error(errMsg, loggedException);
+        }
+        if (validationFailure) return;
         try {
             Sentry.captureException(e);
         } catch (Exception exception) {

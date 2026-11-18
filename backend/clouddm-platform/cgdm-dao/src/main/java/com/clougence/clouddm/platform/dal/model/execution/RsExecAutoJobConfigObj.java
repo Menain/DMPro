@@ -26,6 +26,7 @@ import lombok.Setter;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class RsExecAutoJobConfigObj {
 
+    private Integer       executionModelVersion;
     private boolean       enableTransactional;
     private ErrorStrategy errorStrategy;
 

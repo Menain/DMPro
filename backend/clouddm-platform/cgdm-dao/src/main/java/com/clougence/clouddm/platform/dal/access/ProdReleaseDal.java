@@ -18,6 +18,7 @@ package com.clougence.clouddm.platform.dal.access;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmGovRouteOverrideMapper;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmGovSchemaGateOverrideMapper;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseMapper;
+import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmReleasePublicTokenMapper;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseStmtMapper;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseStmtSchemaMapper;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseStmtSegmentMapper;
@@ -35,6 +36,8 @@ import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseStmtSe
 public interface ProdReleaseDal {
 
     DmProdReleaseMapper releaseMapper();
+
+    DmReleasePublicTokenMapper publicTokenMapper();
 
     DmProdReleaseStmtMapper stmtMapper();
 

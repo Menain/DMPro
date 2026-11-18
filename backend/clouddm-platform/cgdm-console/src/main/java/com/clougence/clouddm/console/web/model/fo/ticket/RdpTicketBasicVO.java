@@ -25,6 +25,10 @@ import lombok.Setter;
 @Getter
 @Setter
 public class RdpTicketBasicVO {
+    private Long projectId;
+    private String projectName;
+    private Long projectGroupId;
+    private String projectGroupName;
 
     // ----- from table dm_approval ------
 

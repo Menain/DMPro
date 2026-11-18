@@ -40,6 +40,8 @@ import com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeLedgerTick
 import com.clougence.clouddm.console.web.model.vo.prodrelease.GovLedgerTicketVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.LedgerDbItemVO;
 import com.clougence.clouddm.console.web.service.governance.GovLedgerService;
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
 import com.clougence.clouddm.platform.dal.access.ApprovalDal;
 import com.clougence.clouddm.platform.dal.access.DataSourceDal;
 import com.clougence.clouddm.platform.dal.access.DbPairDal;
@@ -83,6 +85,7 @@ public class GovOpenApiLedgerListTest {
     private GovLedgerService      govLedgerService;
     private ApprovalDal           approvalDal;
     private DmApprovalMapper      approvalMapper;
+    private ProjectOwnershipService ownershipService;
 
     private static final String PUID       = "puid-001";
     private static final String OTHER_PUID = "puid-other";
@@ -98,13 +101,93 @@ public class GovOpenApiLedgerListTest {
 
         ReflectionTestUtils.setField(service, "govLedgerService", govLedgerService);
         ReflectionTestUtils.setField(service, "approvalDal", approvalDal);
+        ownershipService = mock(ProjectOwnershipService.class);
+        ReflectionTestUtils.setField(service, "ownershipService", ownershipService);
     }
 
     // ==================== tenant isolation (prd A4 hard constraint) ====================
 
     @Test
+    public void connectorNoDatabaseChangeReturnsEmptyWithoutLedgerReads() {
+        var fo = new DbChangeLedgerListFO();
+        for (String no : List.of("false", "否")) {
+            fo.setInvolvesDatabaseChange(no);
+            var options = service.ledgerOptionsOpen(PUID, UID, fo);
+            assertEquals(List.of(), options.keyList());
+            assertEquals(List.of(), options.valueList());
+        }
+        verifyNoInteractions(govLedgerService, approvalMapper, ownershipService);
+    }
+
+    @Test
+    public void connectorRequiresDecisionAndBothProjectNamesWhenDatabaseChanges() {
+        var fo = new DbChangeLedgerListFO();
+        org.junit.jupiter.api.Assertions.assertThrows(com.clougence.clouddm.api.common.exception.ErrorMessageException.class,
+            () -> service.ledgerOptionsOpen(PUID, UID, fo));
+        fo.setInvolvesDatabaseChange("yes-typo");
+        org.junit.jupiter.api.Assertions.assertThrows(com.clougence.clouddm.api.common.exception.ErrorMessageException.class,
+            () -> service.ledgerOptionsOpen(PUID, UID, fo));
+        fo.setInvolvesDatabaseChange("是");
+        fo.setProjectId(17L);
+        fo.setProjectGroupId(19L); // IDs alone cannot replace connector names.
+        org.junit.jupiter.api.Assertions.assertThrows(com.clougence.clouddm.api.common.exception.ErrorMessageException.class,
+            () -> service.ledgerOptionsOpen(PUID, UID, fo));
+        fo.setProjectName("灵启项目");
+        fo.setProjectGroupName("  ");
+        org.junit.jupiter.api.Assertions.assertThrows(com.clougence.clouddm.api.common.exception.ErrorMessageException.class,
+            () -> service.ledgerOptionsOpen(PUID, UID, fo));
+        verifyNoInteractions(govLedgerService, ownershipService);
+    }
+
+    @Test
+    public void connectorOptionsKeepKeyAndTitleIndexesAfterScopeAndTenantFiltering() {
+        var fo = new DbChangeLedgerListFO();
+        fo.setInvolvesDatabaseChange("true");
+        fo.setProjectName("灵启项目");
+        fo.setProjectGroupName("订单产品线");
+        fo.setProjectId(999L); // Conflicting caller IDs cannot override the resolved names.
+        fo.setProjectGroupId(998L);
+        var ownership = new ProjectOwnershipVO();
+        ownership.setProjectId(17L);
+        ownership.setProjectGroupId(19L);
+        when(ownershipService.resolveNames("灵启项目", "订单产品线", false)).thenReturn(ownership);
+        fo.setPageSize(1); // connector options must not silently omit all but the first page
+        when(govLedgerService.list(eq(PUID), any())).thenReturn(List.of(
+            buildRow(9007199254740993L, "PRE_DDL", false), buildRow(102L, "PROD_DML", false),
+            buildRow(103L, "PRE_DDL", true), buildRow(104L, "PRE_DDL", false)));
+        when(approvalMapper.selectBatchIds(anyCollection())).thenReturn(List.of(
+            buildTicket(9007199254740993L, PUID), buildTicket(102L, PUID),
+            buildTicket(103L, PUID), buildTicket(104L, OTHER_PUID)));
+        var options = service.ledgerOptionsOpen(PUID, UID, fo);
+        assertEquals(List.of("9007199254740993", "102"), options.keyList());
+        assertEquals(List.of("工单-9007199254740993", "工单-102"), options.valueList());
+        var capture = org.mockito.ArgumentCaptor.forClass(DbChangeLedgerListFO.class);
+        verify(govLedgerService).list(eq(PUID), capture.capture());
+        assertEquals(Long.valueOf(17), capture.getValue().getProjectId());
+        assertEquals(Long.valueOf(19), capture.getValue().getProjectGroupId());
+        assertEquals(Boolean.FALSE, capture.getValue().getPromoted());
+    }
+
+    @Test
+    public void connectorNoMatchingLedgerReturnsTwoEmptyArrays() {
+        var fo = new DbChangeLedgerListFO();
+        fo.setInvolvesDatabaseChange("是");
+        fo.setProjectName("灵启项目");
+        fo.setProjectGroupName("订单产品线");
+        var ownership = new ProjectOwnershipVO();
+        ownership.setProjectId(17L);
+        ownership.setProjectGroupId(19L);
+        when(ownershipService.resolveNames("灵启项目", "订单产品线", false)).thenReturn(ownership);
+        when(govLedgerService.list(eq(PUID), any())).thenReturn(List.of());
+        var options = service.ledgerOptionsOpen(PUID, UID, fo);
+        assertEquals(List.of(), options.keyList());
+        assertEquals(List.of(), options.valueList());
+        verifyNoInteractions(approvalMapper);
+    }
+
+    @Test
     public void ledgerListOpen_crossTenantRows_droppedSilently() {
-        when(govLedgerService.list(PUID)).thenReturn(Arrays.asList(
+        when(govLedgerService.list(eq(PUID), any())).thenReturn(Arrays.asList(
             buildRow(100L, "PRE_DDL", false),
             buildRow(101L, "PRE_DDL", false)));
         when(approvalMapper.selectBatchIds(anyCollection())).thenReturn(Arrays.asList(
@@ -119,7 +202,7 @@ public class GovOpenApiLedgerListTest {
 
     @Test
     public void ledgerListOpen_allCrossTenant_emptyListNeverNotFound() {
-        when(govLedgerService.list(PUID)).thenReturn(Arrays.asList(
+        when(govLedgerService.list(eq(PUID), any())).thenReturn(Arrays.asList(
             buildRow(200L, "PRE_DDL", false),
             buildRow(201L, "PROD_DML", true)));
         when(approvalMapper.selectBatchIds(anyCollection())).thenReturn(Arrays.asList(
@@ -135,7 +218,7 @@ public class GovOpenApiLedgerListTest {
     @Test
     public void ledgerListOpen_ticketVanishedMidFlight_rowSkipped() {
         // projection row whose dm_approval row disappeared between the two reads → skipped, no NPE
-        when(govLedgerService.list(PUID)).thenReturn(Collections.singletonList(buildRow(300L, "PRE_DDL", false)));
+        when(govLedgerService.list(eq(PUID), any())).thenReturn(Collections.singletonList(buildRow(300L, "PRE_DDL", false)));
         when(approvalMapper.selectBatchIds(anyCollection())).thenReturn(Collections.emptyList());
 
         List<OpenDbChangeLedgerTicketVO> result = service.ledgerListOpen(PUID, UID, new DbChangeLedgerListFO());
@@ -147,11 +230,11 @@ public class GovOpenApiLedgerListTest {
     public void ledgerListOpen_delegatesAdmissionToConsoleProjection() {
         // single source of truth pin: the open method consumes GovLedgerService.list (never
         // reimplements the two admission branches) and passes the caller puid through
-        when(govLedgerService.list(PUID)).thenReturn(Collections.emptyList());
+        when(govLedgerService.list(eq(PUID), any())).thenReturn(Collections.emptyList());
 
         service.ledgerListOpen(PUID, UID, new DbChangeLedgerListFO());
 
-        verify(govLedgerService, times(1)).list(PUID);
+        verify(govLedgerService, times(1)).list(eq(PUID), any());
         verify(approvalMapper, never()).selectBatchIds(anyCollection()); // empty projection short-circuits
     }
 
@@ -171,7 +254,7 @@ public class GovOpenApiLedgerListTest {
         GovLedgerTicketVO row = buildRow(400L, "PRE_DDL", false);
         String capped = "UPDATE t SET c = 1 WHERE id = 42;"; // projection already caps at 200 chars
         row.setSqlSummary(capped);
-        when(govLedgerService.list(PUID)).thenReturn(Collections.singletonList(row));
+        when(govLedgerService.list(eq(PUID), any())).thenReturn(Collections.singletonList(row));
         when(approvalMapper.selectBatchIds(anyCollection()))
             .thenReturn(Collections.singletonList(buildTicket(400L, PUID)));
 
@@ -204,7 +287,7 @@ public class GovOpenApiLedgerListTest {
         row.setPreDbs(Collections.singletonList(preDb));
         row.setProdDbs(Collections.singletonList("prod-ds/prod_db"));
 
-        when(govLedgerService.list(PUID)).thenReturn(Collections.singletonList(row));
+        when(govLedgerService.list(eq(PUID), any())).thenReturn(Collections.singletonList(row));
         when(approvalMapper.selectBatchIds(anyCollection()))
             .thenReturn(Collections.singletonList(buildTicket(500L, PUID)));
 
@@ -233,7 +316,7 @@ public class GovOpenApiLedgerListTest {
 
     @Test
     public void ledgerListOpen_ticketTypeFilter() {
-        when(govLedgerService.list(PUID)).thenReturn(Arrays.asList(
+        when(govLedgerService.list(eq(PUID), any())).thenReturn(Arrays.asList(
             buildRow(600L, "PRE_DDL", false),
             buildRow(601L, "PROD_DML", false)));
         when(approvalMapper.selectBatchIds(anyCollection())).thenReturn(Arrays.asList(
@@ -250,7 +333,7 @@ public class GovOpenApiLedgerListTest {
 
     @Test
     public void ledgerListOpen_promotedTriStateFilter() {
-        when(govLedgerService.list(PUID)).thenReturn(Arrays.asList(
+        when(govLedgerService.list(eq(PUID), any())).thenReturn(Arrays.asList(
             buildRow(700L, "PRE_DDL", true),
             buildRow(701L, "PROD_DML", false)));
         when(approvalMapper.selectBatchIds(anyCollection())).thenReturn(Arrays.asList(
@@ -284,7 +367,7 @@ public class GovOpenApiLedgerListTest {
             rows.add(buildRow(id, "PRE_DDL", false));
             tickets.add(buildTicket(id, PUID));
         }
-        when(govLedgerService.list(PUID)).thenReturn(rows);
+        when(govLedgerService.list(eq(PUID), any())).thenReturn(rows);
         when(approvalMapper.selectBatchIds(anyCollection())).thenReturn(tickets);
 
         DbChangeLedgerListFO fo = new DbChangeLedgerListFO();
@@ -312,7 +395,7 @@ public class GovOpenApiLedgerListTest {
             rows.add(buildRow(id, "PRE_DDL", false));
             tickets.add(buildTicket(id, PUID));
         }
-        when(govLedgerService.list(PUID)).thenReturn(rows);
+        when(govLedgerService.list(eq(PUID), any())).thenReturn(rows);
         when(approvalMapper.selectBatchIds(anyCollection())).thenReturn(tickets);
 
         DbChangeLedgerListFO fo = new DbChangeLedgerListFO();
@@ -331,6 +414,7 @@ public class GovOpenApiLedgerListTest {
         // user sees the whole ledger). If this pin breaks, the console behavior was flipped —
         // tenant isolation belongs to ledgerListOpen ONLY.
         GovLedgerServiceImpl consoleService = new GovLedgerServiceImpl();
+        ReflectionTestUtils.setField(consoleService, "ownershipService", new com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService());
 
         TicketDbStmtDal stmtDal = mock(TicketDbStmtDal.class);
         DmTicketDbStmtMapper stmtMapper = mock(DmTicketDbStmtMapper.class);
@@ -423,6 +507,7 @@ public class GovOpenApiLedgerListTest {
     private GovLedgerTicketVO buildRow(long ticketId, String ticketType, boolean promoted) {
         GovLedgerTicketVO row = new GovLedgerTicketVO();
         row.setTicketId(ticketId);
+        row.setTicketTitle("工单-" + ticketId);
         row.setTicketType(ticketType);
         row.setPromoted(promoted);
         row.setPreDbs(Collections.emptyList());

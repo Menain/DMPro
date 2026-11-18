@@ -32,6 +32,12 @@ const SYSTEM_READY_POLL_INTERVAL_MS = 2000;
 // #/login(OIDC 直跳页)与 #/dologin(账密/OIDC 选择页)都是登录入口:
 // bootstrap 时跳过 getUserInfo 探测,否则未登录访问会被 401 重定向劫持,选择页无法直达
 const isLoginEntryHash = (hash) => hash === '#/login' || hash.startsWith('#/login?') || hash === '#/dologin' || hash.startsWith('#/dologin?');
+const isPublicReleaseHash = (hash) =>
+  hash === '#/public/release' ||
+  hash.startsWith('#/public/release?') ||
+  hash.startsWith('#/public/release/') ||
+  hash === '#/public/tickets' ||
+  hash.startsWith('#/public/tickets?');
 
 export default {
   name: 'App',
@@ -161,6 +167,13 @@ export default {
       }
     },
     async bootstrapApp() {
+      // Token-bound read-only links do not depend on login or console bootstrap settings.
+      if (isPublicReleaseHash(window.location.hash)) {
+        this.showChild = true;
+        this.removeLoadingEle();
+        return;
+      }
+
       const isInitializationRoute = () => window.location.hash.startsWith('#/initialization');
 
       // Check whether the system needs initialization - use the DM interface
@@ -193,7 +206,7 @@ export default {
         return;
       }
 
-      if (isLoginEntryHash(window.location.hash)) {
+      if (isLoginEntryHash(window.location.hash) || isPublicReleaseHash(window.location.hash)) {
         this.showChild = true;
         this.removeLoadingEle();
         return;

@@ -31,6 +31,7 @@ dependencies {
     implementation 'org.codehaus.plexus:plexus-classworlds:2.6.0'
 
     // test
+    testImplementation "org.springframework.boot:spring-boot-starter-test:${SPRINGBOOT_VERSION}"
 }
 
 description = 'cgdm-sidecar'

@@ -478,21 +478,19 @@ public class RdpUserServiceImpl implements RdpUserService, DmUserService {
     }
 
     @Override
-    public ResWebData<RdpUserAkSkVO> queryAkSk(String puid, QueryUserAkSkFO fo) {
-        //use parent user
-        DmAuthUserDO parentUserDO = this.authDal.userMapper().queryByUid(puid);
+    public ResWebData<RdpUserAkSkVO> queryAkSk(String uid, QueryUserAkSkFO fo) {
+        DmAuthUserDO userDO = this.authDal.userMapper().queryByUid(uid);
         RdpUserAkSkVO akSkVO = new RdpUserAkSkVO();
-        akSkVO.setAccessKey(parentUserDO.getAccessKey());
-        akSkVO.setSecretKey(CryptService.INSTANCE.decryptUseDefaultKeyAndSalt(parentUserDO.getSecretKey()));
+        akSkVO.setAccessKey(userDO.getAccessKey());
+        akSkVO.setSecretKey(CryptService.INSTANCE.decryptUseDefaultKeyAndSalt(userDO.getSecretKey()));
         return ResWebDataUtils.buildSuccess(akSkVO);
     }
 
     @Override
-    public ResWebData<String> resetAkSk(String puid, ResetUserAkSkFO fo) {
-        //use parent user
+    public ResWebData<String> resetAkSk(String uid, ResetUserAkSkFO fo) {
         String newAccessKey = this.namingDao.genAccessKey();
         String newSecretKey = CryptService.INSTANCE.encryptUseDefaultKeyAndSalt(this.namingDao.genSecretKey());
-        this.authDal.userMapper().updateUserAkSk(puid, newAccessKey, newSecretKey);
+        this.authDal.userMapper().updateUserAkSk(uid, newAccessKey, newSecretKey);
         return ResWebDataUtils.buildSuccess("OK");
     }
 

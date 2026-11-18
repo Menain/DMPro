@@ -25,6 +25,7 @@ import java.nio.file.StandardOpenOption;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.sql.Timestamp;
+import com.clougence.clouddm.console.web.component.governance.ReleaseExecutionPolicy;
 import java.util.*;
 import java.util.stream.Stream;
 import java.util.zip.Deflater;
@@ -80,6 +81,7 @@ import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
 import com.clougence.clouddm.platform.dal.model.execution.*;
 import com.clougence.clouddm.platform.dal.model.govticket.DmTicketDbStmtDO;
 import com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO;
+import com.clougence.clouddm.platform.dal.model.prodrelease.ProdReleaseStatus;
 import com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO;
 import com.clougence.clouddm.platform.dal.model.system.DmSysWorkerDO;
 import com.clougence.clouddm.platform.dal.model.system.SysAttachmentType;
@@ -111,6 +113,12 @@ public class AutoExecServiceImpl implements AutoExecService {
     private static final String        APPROVAL_MODE_VIA_RELEASE = "VIA_RELEASE";
     private static final String        SYSTEM_OPERATOR = "SYSTEM";
     private static final int           TASK_FETCH_BATCH_SIZE            = 100;
+    @Resource
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter sqlUnitJobAdapter;
+    @Resource
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService sqlExecutionStates;
+    @Resource
+    private com.clougence.clouddm.api.sidecar.autoexec.SqlUnitExecRService sqlUnitExecRService;
     @Resource
     private SystemDal                  systemDal;
     @Resource
@@ -149,6 +157,8 @@ public class AutoExecServiceImpl implements AutoExecService {
     @org.springframework.context.annotation.Lazy
     @Resource
     private com.clougence.clouddm.console.web.component.governance.ReleaseSegmentService releaseSegmentService;
+    @Resource
+    private com.clougence.clouddm.console.web.component.governance.ReleaseUnitRouteService releaseUnitRouteService;
     @Resource
     private com.clougence.clouddm.console.web.service.governance.GovExecutionGuardService govExecutionGuardService;
     @Resource
@@ -371,6 +381,14 @@ public class AutoExecServiceImpl implements AutoExecService {
             segTo = Integer.MAX_VALUE;
         }
 
+        if (Integer.valueOf(2).equals(group.getExecutionModelVersion())) {
+            if (StringUtils.isNotBlank(group.getExecSegments())) {
+                throw new IllegalStateException("Execution units cannot bypass routed segments.");
+            }
+            this.sqlUnitJobAdapter.bindGroup(job, group, uid);
+            return;
+        }
+
         // Split SQL and create tasks
         try (StringReader reader = new StringReader(group.getSqlContent());
              Stream<SplitScript> scripts = this.analysisService.analysisSplitStream(
@@ -438,13 +456,6 @@ public class AutoExecServiceImpl implements AutoExecService {
     public boolean createReleaseStmtJob(com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO stmt,
                                       String jobBizId, boolean transactional, ErrorStrategy errorStrategy,
                                       String languageTag, String uid) {
-        // Idempotency: clear old job for this stmt (both shapes — a retry/re-dispatch replaces the
-        // prior segment job; the segment runtime reset lives in ReleaseSegmentService.prepareRetry).
-        DmExecAutoJobDO oldJob = this.execDal.autoJobMapper().queryByDependOnReleaseStmtId(stmt.getId());
-        if (oldJob != null) {
-            this.doDeleteJob(oldJob.getId());
-        }
-
         // ADR-013 M2 segment-aware dispatch (design D3): the frozen manifest decides the shape.
         // segments → the orchestrator owns the WHOLE dispatch (AUTOEXEC segment job built+started /
         // GHOST launched / DML_BATCH blocked) and there is NO whole-stmt job for the caller to start;
@@ -456,6 +467,13 @@ public class AutoExecServiceImpl implements AutoExecService {
             // the orchestrator resolves the AUTOEXEC exec-config itself (self-contained mid-chain parity)
             this.releaseSegmentService.dispatchFirstReleaseSegment(stmt, uid);
             return false;
+        }
+
+        // Idempotency: clear old job for this stmt (both shapes — a retry/re-dispatch replaces the
+        // prior segment job; the segment runtime reset lives in ReleaseSegmentService.prepareRetry).
+        DmExecAutoJobDO oldJob = this.execDal.autoJobMapper().queryByDependOnReleaseStmtId(stmt.getId());
+        if (oldJob != null) {
+            this.doDeleteJob(oldJob.getId());
         }
 
         // Fetch DS config
@@ -492,6 +510,11 @@ public class AutoExecServiceImpl implements AutoExecService {
 
         // EXECUTING mark after job insert succeeds (design §8 inheritance fix)
         this.prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), "EXECUTING", null);
+
+        if (this.sqlUnitJobAdapter.isUnitRelease(stmt)) {
+            this.sqlUnitJobAdapter.bindRelease(job, stmt, uid);
+            return true;
+        }
 
         // Split SQL and create tasks
         try (StringReader reader = new StringReader(stmt.getSqlContent());
@@ -680,6 +703,122 @@ public class AutoExecServiceImpl implements AutoExecService {
     // ==================== P3 release job completion aggregation ====================
 
     @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void pauseReleaseJobsUnderLock(DmProdReleaseDO release) {
+        List<DmProdReleaseStmtDO> statements = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(release.getId());
+        for (var stmt : statements) {
+            if (!"EXECUTING".equals(stmt.getExecStatus())) continue;
+            var hint = execDal.autoJobMapper().queryByDependOnReleaseStmtId(stmt.getId());
+            if (hint == null) continue; // an external segment finishes at its normal completion boundary
+            var job = execDal.autoJobMapper().queryByIdForUpdate(hint.getId());
+            if (job == null || Set.of(AutoExecJobStatus.FINISH, AutoExecJobStatus.FAILED, AutoExecJobStatus.TERMINATION).contains(job.getStatus())) continue;
+            if (job.getStatus() == AutoExecJobStatus.PAUSE) {
+                prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), "PENDING", null);
+                continue;
+            }
+            boolean unitJob = job.getConfig() != null && Integer.valueOf(2).equals(job.getConfig().getExecutionModelVersion());
+            if (job.getWorkerSeqNumber() == null) {
+                if (unitJob) sqlExecutionStates.pauseUndispatched(job.getId());
+                execDal.autoJobMapper().pauseJobIfActive(job.getId());
+                prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), "PENDING", null);
+            } else {
+                // Commit the fence before the worker asks permission for its next unit.
+                execDal.autoJobMapper().updateJobStatus(job.getId(), AutoExecJobStatus.PAUSING);
+                // Versioned workers consult this persisted fence before each unit. Legacy
+                // workers receive a dedicated graceful-stop signal, never the cancel RPC.
+                if (!unitJob) execRService.pauseReleaseJob(CallUtils.buildSendDTO(job.getWorkerSeqNumber()), job.getId());
+            }
+        }
+        settleReleaseUnderLock(release);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void handleReleaseJobPaused(long jobId) {
+        var job = execDal.autoJobMapper().queryById(jobId);
+        if (job == null || job.getDependOnReleaseStmtId() == null) return;
+        var hint = prodReleaseDal.stmtMapper().queryById(job.getDependOnReleaseStmtId());
+        if (hint == null) return;
+        var release = prodReleaseDal.releaseMapper().selectByIdForUpdate(hint.getReleaseId());
+        var stmt = prodReleaseDal.stmtMapper().queryByIdForUpdate(hint.getId());
+        if (release == null || stmt == null || !"PAUSING".equals(release.getStatus())) return;
+        prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), "PENDING", null);
+        settleReleaseUnderLock(release);
+    }
+
+    @Override
+    public void markJobExecutionRunning(long jobId) {
+        var job = execDal.autoJobMapper().queryById(jobId);
+        if (job == null) return;
+        Long ticketId = null;
+        if (job.getDependOnReleaseStmtId() != null) {
+            var stmt = prodReleaseDal.stmtMapper().queryById(job.getDependOnReleaseStmtId());
+            var release = stmt == null ? null : prodReleaseDal.releaseMapper().queryById(stmt.getReleaseId());
+            if (release != null) ticketId = release.getApprovalId();
+        } else if (job.getDependOnGroupId() != null) {
+            var group = ticketDbStmtDal.stmtMapper().queryById(job.getDependOnGroupId());
+            if (group != null) ticketId = group.getTicketId();
+        }
+        if (ticketId != null) {
+            var ticket = approvalDal.approvalMapper().queryById(ticketId);
+            if (ticket != null) approvalStateService.markExecutionRunningActivities(ticket.getBizId());
+        }
+    }
+
+    @Override
+    public boolean resumePausedReleaseStmt(DmProdReleaseStmtDO stmt, String uid) {
+        var hint = execDal.autoJobMapper().queryByDependOnReleaseStmtId(stmt.getId());
+        if (hint == null || !Set.of(AutoExecJobStatus.PAUSE, AutoExecJobStatus.FAILED).contains(hint.getStatus())) return false;
+        var job = execDal.autoJobMapper().queryByIdForUpdate(hint.getId());
+        if (job == null || !Set.of(AutoExecJobStatus.PAUSE, AutoExecJobStatus.FAILED).contains(job.getStatus())) return false;
+        if (job.getConfig() != null && Integer.valueOf(2).equals(job.getConfig().getExecutionModelVersion())) return false;
+        var manifest = prodReleaseDal.segmentMapper().queryByReleaseStmtId(stmt.getId());
+        if (!manifest.isEmpty()) {
+            // Only the segment orchestrator may resume the matching failed segment job.
+            var target = manifest.stream().filter(seg -> !"SUCCESS".equals(seg.getStatus())).findFirst().orElse(null);
+            if (target == null || !"EXECUTING".equals(target.getStatus()) || job.getConfig() == null
+                || !Objects.equals(target.getSegIdx(), job.getConfig().getSegmentIdx())) return false;
+        }
+        // Reuse legacy task rows: retryTask excludes committed FINISH rows.
+        if (execDal.autoJobMapper().retryJob(job.getId()) != 1) throw new IllegalStateException("Release job retry rejected");
+        execDal.autoTaskMapper().retryTask(job.getId());
+        prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), "EXECUTING", null);
+        return true;
+    }
+
+    /** All active chains must stop before exposing failure/revision or acknowledging pause. */
+    private void settleReleaseUnderLock(DmProdReleaseDO release) {
+        List<DmProdReleaseStmtDO> all = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(release.getId());
+        if (all.isEmpty() || all.stream().anyMatch(row -> "EXECUTING".equals(row.getExecStatus()))) return;
+        boolean failed = all.stream().anyMatch(row -> "FAILED".equals(row.getExecStatus()));
+        if ("PAUSING".equals(release.getStatus())) {
+            if (failed) {
+                aggregateReleaseCompletion(release, false);
+            } else if (releaseStateMachine.transit(release.getId(), Set.of(ProdReleaseStatus.PAUSING), ProdReleaseStatus.PAUSED)) {
+                appendReleaseEvent(release.getId(), com.clougence.clouddm.platform.dal.model.dbchange.GovEventType.RELEASE_PAUSED,
+                    "PAUSING", "PAUSED", null, null);
+            }
+        } else if ("EXECUTING".equals(release.getStatus())) {
+            boolean done = all.stream().allMatch(row -> "SUCCESS".equals(row.getExecStatus()));
+            if (failed || done) {
+                aggregateReleaseCompletion(release, done);
+            } else if (ReleaseExecutionPolicy.activeTicketComplete(release, all)
+                && releaseStateMachine.transit(release.getId(), Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.PAUSED)) {
+                appendReleaseEvent(release.getId(), com.clougence.clouddm.platform.dal.model.dbchange.GovEventType.RELEASE_PAUSED,
+                    "EXECUTING", "PAUSED", null, com.clougence.utils.JsonUtils.toJson(Map.of(
+                        "reason", "TICKET_CONFIRMATION_REQUIRED", "sourceTicketId", release.getActiveTicketId())));
+                if (release.getApprovalId() != null) {
+                    approvalStateService.updateProcessStatus(release.getApprovalId(),
+                        com.clougence.clouddm.platform.dal.model.approval.ApprovalStage.EXECUTION,
+                        com.clougence.clouddm.platform.dal.model.approval.ApprovalProcessStatus.PAUSE, null);
+                    approvalStateService.updateApprovalStatus(release.getApprovalId(),
+                        com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus.EXEC_PAUSE, null);
+                }
+                log.info("[ProdRelease] stage=ticket_execution_paused, releaseId={}, sourceTicketId={}", release.getId(), release.getActiveTicketId());
+            }
+        }
+    }
+
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public void handleReleaseJobCompletion(long jobId, boolean success, String errorDetail) {
         DmExecAutoJobDO job = this.execDal.autoJobMapper().queryById(jobId);
@@ -698,6 +837,25 @@ public class AutoExecServiceImpl implements AutoExecService {
         DmProdReleaseDO release = this.prodReleaseDal.releaseMapper().selectByIdForUpdate(stmt.getReleaseId());
         if (release == null) {
             return;
+        }
+
+        stmt = this.prodReleaseDal.stmtMapper().queryByIdForUpdate(job.getDependOnReleaseStmtId());
+        if (stmt == null || "REVISION".equals(stmt.getExecStatus())
+            || (ReleaseExecutionPolicy.perTicket(release)
+                && (!ReleaseExecutionPolicy.allows(release, stmt) || !"EXECUTING".equals(stmt.getExecStatus())))) {
+            return;
+        }
+        if (this.sqlUnitJobAdapter.forRelease(stmt) != null) {
+            if (!"EXECUTING".equals(stmt.getExecStatus())) return;
+            // Recovery deletes the previous job. Use a current locking read, rather than
+            // this transaction's earlier RR snapshot, to reject its delayed callback.
+            DmExecAutoJobDO current = this.execDal.autoJobMapper().queryByIdForUpdate(jobId);
+            if (current == null || !java.util.Objects.equals(current.getDependOnReleaseStmtId(), stmt.getId())) return;
+        }
+
+        if (!success) {
+            log.error("[ProdRelease] stage=statement_execution_failed, releaseId={}, stmtId={}, sourceTicketId={}, sql={}, error={}",
+                release.getId(), stmt.getId(), stmt.getSourceTicketId(), stmt.getSqlContent(), errorDetail);
         }
 
         // ADR-013 M2 segment-aware completion (design D3/D9): a manifest-carrying stmt's job is ONE
@@ -747,36 +905,22 @@ public class AutoExecServiceImpl implements AutoExecService {
                                              com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO stmt,
                                              boolean stmtSuccess, String uid) {
         // Chained execution: on success, start the next PENDING stmt for the same DB
-        if (stmtSuccess) {
+        if (stmtSuccess && "EXECUTING".equals(release.getStatus())) {
             DmProdReleaseStmtDO next = this.prodReleaseDal.stmtMapper().nextPendingStmt(
                 release.getId(), stmt.getProdDsId(), stmt.getProdDbName(), stmt.getSeq());
-            if (next != null) {
+            if (next != null && ReleaseExecutionPolicy.allows(release, next)) {
                 boolean running = dispatchReleaseStmtUnderLock(release, next, uid);
                 if (running) {
                     return; // successor dispatched (job running / GHOST launched) — its callback owns the tail
                 }
                 // gate-denied OR blocked-at-dispatch (DML_BATCH / GHOST capability → next FAILED): the
                 // serial chain stops here — force PARTIAL_FAILED (never leave the release stuck EXECUTING).
-                aggregateReleaseCompletion(release, false);
+                settleReleaseUnderLock(release);
                 return;
             }
         }
 
-        // Aggregate: check if all stmts for this release are terminal. Locking read —
-        // bypasses this transaction's RR snapshot (established by the reads above), so a
-        // callback holding the release row lock sees every committed stmt status and the
-        // concurrent-completion double-skip cannot happen.
-        List<DmProdReleaseStmtDO> allStmts = this.prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(release.getId());
-        if (allStmts.isEmpty()) {
-            return; // no stmts — nothing to aggregate (guards vacuous all-terminal)
-        }
-        boolean allTerminal = allStmts.stream().allMatch(s ->
-            "SUCCESS".equals(s.getExecStatus()) || "FAILED".equals(s.getExecStatus()));
-
-        if (allTerminal) {
-            boolean anyFailed = allStmts.stream().anyMatch(s -> "FAILED".equals(s.getExecStatus()));
-            aggregateReleaseCompletion(release, !anyFailed);
-        }
+        settleReleaseUnderLock(release);
     }
 
     /**
@@ -791,6 +935,7 @@ public class AutoExecServiceImpl implements AutoExecService {
      */
     private boolean dispatchReleaseStmtUnderLock(com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO release,
                                                  DmProdReleaseStmtDO stmt, String uid) {
+        if (!ReleaseExecutionPolicy.allows(release, stmt)) return false;
         // Gate: re-hash before building job (anti-drift, design §4)
         String recomputed = com.clougence.clouddm.console.web.component.governance.GovSqlHashUtils.hash(stmt.getSqlContent());
         if (!recomputed.equals(stmt.getHash())) {
@@ -806,21 +951,18 @@ public class AutoExecServiceImpl implements AutoExecService {
         if (!passChainPlanGate(release, stmt)) {
             return false;
         }
-        // Gate: schema precondition check (design §6; ADR-011 fail-closed — deny unless a governed
-        // override is consumed; hash drift above stays NOT overridable)
-        com.clougence.clouddm.console.web.component.governance.PrecheckConclusion precheckResult
-            = this.releaseSchemaPrecheckService.precheck(stmt);
-        if (!passChainSchemaGate(release, stmt,
+        // Gate: schema precondition check + schema drift diff (design §6; ADR-011 fail-closed — deny
+        // unless a governed override is consumed). Unit-managed statements skip both: their units pass
+        // the security rules right before running, and schema failures stay revisable per unit.
+        boolean unitManaged = this.sqlUnitJobAdapter.isUnitManagedRelease(stmt);
+        if (!unitManaged && !passChainSchemaGate(release, stmt,
             com.clougence.clouddm.console.web.component.governance.SchemaGateOverrideService.GATE_PRECHECK,
-            precheckResult)) {
+            this.releaseSchemaPrecheckService.precheck(stmt))) {
             return false;
         }
-        // Gate: schema drift diff (sub-task A — order: hash → B precheck → A diff)
-        com.clougence.clouddm.console.web.component.governance.PrecheckConclusion diffResult
-            = this.releaseSchemaDiffService.diff(stmt);
-        if (!passChainSchemaGate(release, stmt,
+        if (!unitManaged && !passChainSchemaGate(release, stmt,
             com.clougence.clouddm.console.web.component.governance.SchemaGateOverrideService.GATE_DIFF,
-            diffResult)) {
+            this.releaseSchemaDiffService.diff(stmt))) {
             return false;
         }
         String jobBizId = com.clougence.clouddm.console.web.util.DmTeamUtils.nextExecJobBizId();
@@ -845,9 +987,7 @@ public class AutoExecServiceImpl implements AutoExecService {
         // a release left EXECUTING with every stmt terminal means the aggregation was
         // skipped (pre-fix binary, or an unforeseen callback loss) — finish it here.
         DmProdReleaseDO release = this.prodReleaseDal.releaseMapper().selectByIdForUpdate(releaseId);
-        if (release == null
-            || !com.clougence.clouddm.platform.dal.model.prodrelease.ProdReleaseStatus.EXECUTING.name()
-                .equals(release.getStatus())) {
+        if (release == null || !Set.of("EXECUTING", "PAUSING").contains(release.getStatus())) {
             return; // not executing: nothing to recover (end-status guard vs a concurrent callback)
         }
         List<DmProdReleaseStmtDO> allStmts = this.prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(releaseId);
@@ -867,6 +1007,12 @@ public class AutoExecServiceImpl implements AutoExecService {
             List<com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtSegmentDO> manifest
                 = this.prodReleaseDal.segmentMapper().queryByReleaseStmtId(s.getId());
             if (manifest == null || manifest.isEmpty()) {
+                // a unit routed to gh-ost / DML batch whose terminal writeback was lost is replayed here
+                try {
+                    this.releaseUnitRouteService.probeUnderLock(release, s);
+                } catch (RuntimeException e) {
+                    log.warn("[AutoExec] release unit route probe failed for stmt {} (retried next cycle)", s.getId(), e);
+                }
                 continue; // legacy null-plan stmt — its job callback + the aggregation below backstop it
             }
             try {
@@ -881,17 +1027,31 @@ public class AutoExecServiceImpl implements AutoExecService {
             // probe-recovered SUCCESS stmt whose serial successor was never dispatched (the lost hook
             // owned that dispatch) is re-driven here so the chain does not stall.
             allStmts = this.prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(releaseId);
-            redriveStalledReleaseChains(release, allStmts);
+            if ("EXECUTING".equals(release.getStatus()) && !ReleaseExecutionPolicy.perTicket(release)) {
+                redriveStalledReleaseChains(release, allStmts);
+            }
             allStmts = this.prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(releaseId);
         }
 
-        boolean allTerminal = allStmts.stream().allMatch(s ->
-            "SUCCESS".equals(s.getExecStatus()) || "FAILED".equals(s.getExecStatus()));
-        if (!allTerminal) {
-            return; // still running jobs — the callbacks will aggregate
+        if ("EXECUTING".equals(release.getStatus()) && ReleaseExecutionPolicy.perTicket(release)) {
+            redriveStalledReleaseChains(release, allStmts);
         }
-        boolean anyFailed = allStmts.stream().anyMatch(s -> "FAILED".equals(s.getExecStatus()));
-        aggregateReleaseCompletion(release, !anyFailed);
+        settleReleaseUnderLock(release);
+    }
+
+    @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
+    @Override
+    public void continueReleaseStmtUnderLock(DmProdReleaseDO release, DmProdReleaseStmtDO stmt, String uid) {
+        if (!dispatchReleaseStmtUnderLock(release, stmt, uid)) {
+            settleReleaseUnderLock(release);
+        }
+    }
+
+    @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
+    @Override
+    public void redriveReleaseUnderLock(com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO release) {
+        redriveStalledReleaseChains(release, this.prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(release.getId()));
+        settleReleaseUnderLock(release);
     }
 
     /**
@@ -907,6 +1067,7 @@ public class AutoExecServiceImpl implements AutoExecService {
                                              List<DmProdReleaseStmtDO> allStmts) {
         Map<String, List<DmProdReleaseStmtDO>> byDb = new HashMap<>();
         for (DmProdReleaseStmtDO s : allStmts) {
+            if (!ReleaseExecutionPolicy.allows(release, s)) continue;
             byDb.computeIfAbsent(s.getProdDsId() + "|" + s.getProdDbName(), k -> new ArrayList<>()).add(s);
         }
         for (List<DmProdReleaseStmtDO> group : byDb.values()) {
@@ -950,7 +1111,7 @@ public class AutoExecServiceImpl implements AutoExecService {
             writeBackViaReleaseSourceTickets(release);
         } else {
             this.releaseStateMachine.transit(release.getId(),
-                java.util.Set.of(com.clougence.clouddm.platform.dal.model.prodrelease.ProdReleaseStatus.EXECUTING),
+                java.util.Set.of(com.clougence.clouddm.platform.dal.model.prodrelease.ProdReleaseStatus.valueOf(release.getStatus())),
                 com.clougence.clouddm.platform.dal.model.prodrelease.ProdReleaseStatus.PARTIAL_FAILED);
             // PARTIAL_FAILED: no writeback — release is still active (occupied), recovery via retry/returnStmt.
         }
@@ -1358,6 +1519,8 @@ public class AutoExecServiceImpl implements AutoExecService {
         // Phase 7 touchpoint #3: gate-two guard (covers retry/reschedule paths — §4.6)
         DmExecAutoJobDO guardJob = this.execDal.autoJobMapper().queryById(jobId);
         if (guardJob != null) {
+            log.info("[SqlExecution] stage=dispatch_claimed, jobId={}, groupId={}, releaseStmtId={}, dsId={}",
+                jobId, guardJob.getDependOnGroupId(), guardJob.getDependOnReleaseStmtId(), guardJob.getDataSourceId());
             // P3 release branch: dependOnReleaseStmtId != null → release stmt → release
             if (guardJob.getDependOnReleaseStmtId() != null) {
                 com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO guardStmt
@@ -1367,11 +1530,14 @@ public class AutoExecServiceImpl implements AutoExecService {
                         = this.prodReleaseDal.releaseMapper().queryById(guardStmt.getReleaseId());
                     if (guardRelease != null) {
                         // Verify release is EXECUTING and stmt is PENDING/FAILED
-                        boolean releaseOk = "EXECUTING".equals(guardRelease.getStatus());
+                        boolean releaseOk = "EXECUTING".equals(guardRelease.getStatus())
+                            && ReleaseExecutionPolicy.allows(guardRelease, guardStmt);
                         boolean stmtOk = "PENDING".equals(guardStmt.getExecStatus())
                             || "FAILED".equals(guardStmt.getExecStatus())
                             || "EXECUTING".equals(guardStmt.getExecStatus());
                         if (!releaseOk || !stmtOk) {
+                            log.warn("[SqlExecution] stage=dispatch_denied, jobId={}, releaseId={}, stmtId={}, releaseStatus={}, stmtStatus={}",
+                                jobId, guardRelease.getId(), guardStmt.getId(), guardRelease.getStatus(), guardStmt.getExecStatus());
                             this.doDeleteJob(jobId);
                             this.prodReleaseDal.stmtMapper().updateExecStatus(guardStmt.getId(), "PENDING",
                                 "Release not EXECUTING or stmt not in retryable state");
@@ -1387,6 +1553,8 @@ public class AutoExecServiceImpl implements AutoExecService {
                         com.clougence.clouddm.console.web.component.governance.GuardConclusion guardConclusion
                             = this.govExecutionGuardService.checkByJob(guardTicket.getPrimaryUid(), jobId);
                         if (guardConclusion.isDeny()) {
+                            log.warn("[SqlExecution] stage=dispatch_denied, jobId={}, ticketId={}, groupId={}, reason=execution_guard",
+                                jobId, guardTicket.getId(), guardGroup.getId());
                             this.doDeleteJob(jobId);
                             // restore group to PENDING for retry
                             this.ticketDbStmtDal.stmtMapper().updateExecStatus(guardGroup.getId(), "PENDING", guardConclusion.getSummary());
@@ -1401,6 +1569,8 @@ public class AutoExecServiceImpl implements AutoExecService {
                     com.clougence.clouddm.console.web.component.governance.GuardConclusion guardConclusion
                         = this.govExecutionGuardService.checkByJob(guardTicket.getPrimaryUid(), jobId);
                     if (guardConclusion.isDeny()) {
+                        log.warn("[SqlExecution] stage=dispatch_denied, jobId={}, ticketId={}, reason=execution_guard",
+                            jobId, guardTicket.getId());
                         // Delete job+tasks (not markJobFailed) to free the depend_on_biz_id
                         // UNIQUE constraint (uk_exec_auto_job_depend_biz) for re-confirmation —
                         // matches prepareExecJobAsync catch pattern (deleteJob + restore).
@@ -1410,6 +1580,42 @@ public class AutoExecServiceImpl implements AutoExecService {
                     }
                 }
             }
+        }
+        DmExecAutoJobDO unitJob = this.execDal.autoJobMapper().queryById(jobId);
+        if (unitJob != null && unitJob.getConfig() != null
+            && Integer.valueOf(2).equals(unitJob.getConfig().getExecutionModelVersion())) {
+            try {
+                this.dispatchUnitJob(unitJob);
+            } catch (RuntimeException e) {
+                String safeMessage = com.clougence.clouddm.console.web.util.DbErrorSanitizer.sanitize(e.getMessage());
+                TransactionTemplate failedTx = new TransactionTemplate(this.txManager);
+                failedTx.executeWithoutResult(status -> {
+                    // Use the same coordinator → job → plan order as result and revision paths.
+                    if (unitJob.getDependOnReleaseStmtId() != null) {
+                        var stmt = this.prodReleaseDal.stmtMapper().queryById(unitJob.getDependOnReleaseStmtId());
+                        if (stmt == null || this.prodReleaseDal.releaseMapper().selectByIdForUpdate(stmt.getReleaseId()) == null) return;
+                    } else if (unitJob.getDependOnGroupId() != null) {
+                        var group = this.ticketDbStmtDal.stmtMapper().queryById(unitJob.getDependOnGroupId());
+                        if (group == null || this.approvalDal.approvalMapper().selectByIdForUpdate(group.getTicketId()) == null) return;
+                    }
+                    DmExecAutoJobDO failed = this.execDal.autoJobMapper().queryByIdForUpdate(jobId);
+                    // No assignment was committed, therefore no worker could have received this attempt.
+                    // Once a WSN exists, even a dispatch RPC error must remain UNKNOWN until fenced.
+                    if (failed != null && failed.getWorkerSeqNumber() == null) {
+                        var attempt = this.sqlExecutionStates.getAttemptForJob(jobId);
+                        if (attempt != null) {
+                            this.sqlExecutionStates.markLostAttempt(jobId, safeMessage);
+                            this.sqlExecutionStates.confirmAttemptStopped(jobId, attempt.getAttemptId(),
+                                SYSTEM_OPERATOR, "CONSOLE_NOT_DISPATCHED");
+                        }
+                        this.execDal.autoJobMapper().markJobFailedIfActive(jobId);
+                        if (failed.getDependOnReleaseStmtId() != null) this.handleReleaseJobCompletion(jobId, false, safeMessage);
+                        else this.handleV2JobCompletion(jobId, false, safeMessage);
+                    }
+                });
+                throw e;
+            }
+            return;
         }
         AutoExecTaskPackageInfo taskPackage;
         try {
@@ -1461,6 +1667,31 @@ public class AutoExecServiceImpl implements AutoExecService {
             this.execRService.dispatchJob(dispatch.getKey(), dispatch.getValue());
         } catch (Throwable e) {
             log.error("dispatch auto exec job failed, jobId: " + jobId, e);
+        }
+    }
+
+    private void dispatchUnitJob(DmExecAutoJobDO job) {
+        TransactionTemplate tx = new TransactionTemplate(this.txManager);
+        Map.Entry<RSocketSendDTO, com.clougence.clouddm.api.sidecar.autoexec.SqlUnitJobDTO> dispatch = tx.execute(status -> {
+            DmExecAutoJobDO locked = this.execDal.autoJobMapper().queryByIdForUpdate(job.getId());
+            if (locked == null || locked.getStatus() != AutoExecJobStatus.PACKAGING) return null;
+            DsCacheEntry ds = this.cacheDao.queryByDsId(locked.getDataSourceId());
+            RSocketSendDTO send = this.buildRSocketSendDTO(ds.getClusterId());
+            AutoExecJobDTO context = this.prepareJobData(locked, null);
+            var request = this.sqlUnitJobAdapter.prepare(locked, context.getContextDTO());
+            locked.setStatus(AutoExecJobStatus.WAIT_EXEC);
+            locked.setWorkerSeqNumber(send.getWorkerSeqNumber());
+            locked.setLastReportTime(new Date());
+            this.execDal.autoJobMapper().updateById(locked);
+            return new AbstractMap.SimpleImmutableEntry<>(send, request);
+        });
+        if (dispatch != null) {
+            // A distinct RPC is mandatory: old workers must never downgrade this to full SQL.
+            log.info("[SqlExecution] stage=dispatch_sending, jobId={}, attemptId={}, worker={}",
+                job.getId(), dispatch.getValue().getAttemptId(), dispatch.getKey().getWorkerSeqNumber());
+            this.sqlUnitExecRService.dispatchUnitJob(dispatch.getKey(), dispatch.getValue());
+            log.info("[SqlExecution] stage=dispatch_acknowledged, jobId={}, attemptId={}, worker={}",
+                job.getId(), dispatch.getValue().getAttemptId(), dispatch.getKey().getWorkerSeqNumber());
         }
     }
 
@@ -1639,6 +1870,7 @@ public class AutoExecServiceImpl implements AutoExecService {
 
     private AutoExecJobDTO prepareJobData(DmExecAutoJobDO job, AutoExecTaskPackageInfo taskPackage) {
         AutoExecJobDTO job4Auto = new AutoExecJobDTO();
+        job4Auto.setReleaseJob(job.getDependOnReleaseStmtId() != null);
         job4Auto.setErrorStrategy(job.getConfig().getErrorStrategy());
         job4Auto.setRetryCount(job.getConfig().getRetryCount());
         job4Auto.setRetryWaitTime(job.getConfig().getRetryWaitTime());
@@ -1668,6 +1900,10 @@ public class AutoExecServiceImpl implements AutoExecService {
     @Override
     public void continueTask(String bizId, long taskId) {
         DmExecAutoJobDO job = requireJob(bizId);
+        if (job.getConfig() != null && Integer.valueOf(2).equals(job.getConfig().getExecutionModelVersion())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+        }
+
         if (job.getStatus() != AutoExecJobStatus.PAUSE && job.getStatus() != AutoExecJobStatus.FAILED) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.AUTO_EXEC_WRONG_OPERATE_ERROR_MESSAGE.name()));
         }
@@ -1686,6 +1922,10 @@ public class AutoExecServiceImpl implements AutoExecService {
     @Override
     public boolean skipTask(String bizId, long taskId) {
         DmExecAutoJobDO job = requireJob(bizId);
+        if (job.getConfig() != null && Integer.valueOf(2).equals(job.getConfig().getExecutionModelVersion())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+        }
+
         if (job.getStatus() != AutoExecJobStatus.PAUSE && job.getStatus() != AutoExecJobStatus.FAILED) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.AUTO_EXEC_WRONG_OPERATE_ERROR_MESSAGE.name()));
         }
@@ -1881,7 +2121,11 @@ public class AutoExecServiceImpl implements AutoExecService {
             return;
         }
 
-        this.execRService.pauseJob(CallUtils.buildSendDTO(job.getWorkerSeqNumber()), jobId);
+        if (job.getConfig() != null && Integer.valueOf(2).equals(job.getConfig().getExecutionModelVersion())) {
+            this.sqlUnitExecRService.pauseUnitJob(CallUtils.buildSendDTO(job.getWorkerSeqNumber()), jobId);
+        } else {
+            this.execRService.pauseJob(CallUtils.buildSendDTO(job.getWorkerSeqNumber()), jobId);
+        }
 
         job.setStatus(AutoExecJobStatus.PAUSING);
         this.execDal.autoJobMapper().updateById(job);
@@ -1908,6 +2152,10 @@ public class AutoExecServiceImpl implements AutoExecService {
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public void replaceTask(String bizId, long failedTaskId, String newExecSql) {
         DmExecAutoJobDO job = requireJob(bizId);
+        if (job.getConfig() != null && Integer.valueOf(2).equals(job.getConfig().getExecutionModelVersion())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+        }
+
 
         DmExecAutoTaskDO failedTask = this.execDal.autoTaskMapper().selectById(failedTaskId);
         if (failedTask == null || !Objects.equals(failedTask.getAutoExecJobId(), job.getId())) {

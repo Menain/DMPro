@@ -37,6 +37,9 @@ import com.clougence.clouddm.console.web.global.i18n.I18nRdpMsgKeys;
 import com.clougence.clouddm.console.web.model.vo.RdpApproTemplateVO;
 import com.clougence.clouddm.console.web.util.RdpConvertUtils;
 import com.clougence.clouddm.platform.dal.access.ApprovalDal;
+import com.clougence.clouddm.platform.dal.access.ProdReleaseDal;
+import com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO;
+import com.clougence.clouddm.console.web.component.approval.model.ApprovalMO;
 import com.clougence.clouddm.platform.dal.access.AuthDal;
 import com.clougence.clouddm.platform.dal.access.DbChangeEventDal;
 import com.clougence.clouddm.platform.dal.access.SystemDal;
@@ -123,6 +126,8 @@ public class ApprovalProviderServiceImpl implements ApprovalRefreshService {
     private AuthDal                                 authDal;
     @Resource
     private ApprovalDal                             approvalDal;
+    @Resource
+    private ProdReleaseDal                          prodReleaseDal;
     @Resource
     private ImSenderService                         imSenderService;
     @Resource
@@ -422,7 +427,7 @@ public class ApprovalProviderServiceImpl implements ApprovalRefreshService {
     /**
      * Three-step approval state migration, extracted from {@link #refreshApprovalStatus}.
      * <p>
-     * Mirrors the original switch block (L325-362) bit-for-bit when {@code meta == null}
+     * Preserves the existing callback switch when {@code meta == null}
      * (the DingTalk/Internal callback path). When {@code meta != null} (the open command
      * API path), additionally performs: state guards, flow-consistency guards (ADR-012:
      * FLOW_ID_MISMATCH / ROUND_MISMATCH — tolerant, blank/absent values skip; strict tier
@@ -436,9 +441,8 @@ public class ApprovalProviderServiceImpl implements ApprovalRefreshService {
      *   <li>handler(approBiz).approvalApproved|Rejected|Canceled(ticketId, approBiz, imSender)</li>
      * </ol>
      * <p>
-     * Row lock (selectByIdForUpdate) fronts the method for concurrent safety: when the
-     * scheduler sweep / detail-page refreshCache / open command race on the same ticket,
-     * the row lock serializes their mutations.
+     * Commands for production releases lock the release header before the current approval
+     * row, matching execution and resubmission. Standalone tickets lock the approval row.
      *
      * @param ticketId the dm_approval.id
      * @param status   the external approval instance status (COMPLETED/REFUSE/CANCELED/TERMINATED/FAILED)
@@ -447,7 +451,43 @@ public class ApprovalProviderServiceImpl implements ApprovalRefreshService {
      */
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public void applyExternalApprovalResult(long ticketId, ApprovalInstanceStatus status, ExternalCommandMeta meta) {
+        applyExternalApprovalResult(null, ticketId, status, meta);
+    }
+
+    /** Open commands recheck tenant and current release binding under the mutation locks. */
+    @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
+    public void applyExternalApprovalResult(String puid, long ticketId, ApprovalInstanceStatus status, ExternalCommandMeta meta) {
+        DmProdReleaseDO release = null;
+        if (meta != null) {
+            DmApprovalDO hint = approvalDal.approvalMapper().queryById(ticketId);
+            if (hint != null && hint.getApproBiz() == ApprovalBiz.DM_PROD_RELEASE) {
+                ApprovalMO info = JsonUtils.toObj(hint.getTicketInfo(), ApprovalMO.class);
+                if (info == null || info.getReleaseId() == null) throw commandError(I18nRdpMsgKeys.GOV_OPEN_RELEASE_BINDING_INVALID, ticketId);
+                // All release execution paths take the header lock before the approval lock.
+                release = prodReleaseDal.releaseMapper().selectByIdForUpdate(info.getReleaseId());
+                if (release == null || !Objects.equals(hint.getPrimaryUid(), release.getPrimaryUid())
+                    || (puid != null && !puid.equals(release.getPrimaryUid()))
+                    || !Objects.equals(release.getApprovalId(), ticketId)) {
+                    throw commandError(I18nRdpMsgKeys.GOV_OPEN_RELEASE_BINDING_INVALID, ticketId);
+                }
+            }
+        }
         DmApprovalDO ticket = approvalDal.approvalMapper().selectByIdForUpdate(ticketId);
+        if (ticket == null || (puid != null && !puid.equals(ticket.getPrimaryUid()))) {
+            throw new ErrorMessageException("GOV_OPEN_TICKET_NOT_FOUND", "Ticket not found: " + ticketId);
+        }
+        boolean releaseTerminal = release != null && (status == ApprovalInstanceStatus.REFUSE
+            || status == ApprovalInstanceStatus.TERMINATED || status == ApprovalInstanceStatus.CANCELED);
+        if (meta != null && ticket.getApproBiz() == ApprovalBiz.DM_PROD_RELEASE && release == null) {
+            throw commandError(I18nRdpMsgKeys.GOV_OPEN_RELEASE_BINDING_INVALID, ticketId);
+        }
+        if (release != null) {
+            ApprovalMO current = JsonUtils.toObj(ticket.getTicketInfo(), ApprovalMO.class);
+            if (current == null || !Objects.equals(current.getReleaseId(), release.getId())
+                || !Objects.equals(ticket.getPrimaryUid(), release.getPrimaryUid())) {
+                throw commandError(I18nRdpMsgKeys.GOV_OPEN_RELEASE_BINDING_INVALID, ticketId);
+            }
+        }
 
         // Guards — only for the command path (meta != null). The callback path
         // (meta == null) already checked isEndStatus/External in refreshApprovalStatus.
@@ -455,23 +495,20 @@ public class ApprovalProviderServiceImpl implements ApprovalRefreshService {
         // late / duplicate / stale-round callbacks leave a durable EXTERNAL_COMMAND_REJECTED
         // trail; the throw semantics and the zero-state-side-effect contract are unchanged (R2).
         if (meta != null) {
-            if (ApprovalStatus.isEndStatus(ticket.getTicketStatus())) {
+            if (!releaseTerminal && ApprovalStatus.isEndStatus(ticket.getTicketStatus())) {
                 appendRejectedCommandEvent(ticket, status, meta, REJECT_REASON_END_STATUS);
-                throw new ErrorMessageException(DmI18nUtils.getMessage(
-                    I18nRdpMsgKeys.GOV_OPEN_COMMAND_INVALID_STATUS.name(),
-                    ticketId, ticket.getTicketStatus(), status.name()));
+                throw commandError(I18nRdpMsgKeys.GOV_OPEN_COMMAND_INVALID_STATUS,
+                    ticketId, ticket.getTicketStatus(), status.name());
             }
-            if (ticket.getTicketStatus() != ApprovalStatus.WAIT_APPROVAL) {
+            if (!releaseTerminal && ticket.getTicketStatus() != ApprovalStatus.WAIT_APPROVAL) {
                 appendRejectedCommandEvent(ticket, status, meta, REJECT_REASON_STATUS_MISMATCH);
-                throw new ErrorMessageException(DmI18nUtils.getMessage(
-                    I18nRdpMsgKeys.GOV_OPEN_COMMAND_INVALID_STATUS.name(),
-                    ticketId, ticket.getTicketStatus(), status.name()));
+                throw commandError(I18nRdpMsgKeys.GOV_OPEN_COMMAND_INVALID_STATUS,
+                    ticketId, ticket.getTicketStatus(), status.name());
             }
             if (ticket.getApproType() != ApprovalType.External) {
                 appendRejectedCommandEvent(ticket, status, meta, REJECT_REASON_CHANNEL_MISMATCH);
-                throw new ErrorMessageException(DmI18nUtils.getMessage(
-                    I18nRdpMsgKeys.GOV_OPEN_COMMAND_CHANNEL_MISMATCH.name(),
-                    ticketId, ticket.getApproType()));
+                throw commandError(I18nRdpMsgKeys.GOV_OPEN_COMMAND_CHANNEL_MISMATCH,
+                    ticketId, ticket.getApproType());
             }
 
             // Guard 4 — flow consistency (ADR-012 Decision 2, form A): both sides non-blank
@@ -486,18 +523,16 @@ public class ApprovalProviderServiceImpl implements ApprovalRefreshService {
             if (StringUtils.isNotBlank(commandFlowId)) {
                 if (StringUtils.isNotBlank(recordedFlowId) && !recordedFlowId.equals(commandFlowId)) {
                     appendRejectedCommandEvent(ticket, status, meta, REJECT_REASON_FLOW_ID_MISMATCH);
-                    throw new ErrorMessageException(DmI18nUtils.getMessage(
-                        I18nRdpMsgKeys.GOV_OPEN_COMMAND_FLOW_MISMATCH.name(),
-                        ticketId, commandFlowId, recordedFlowId));
+                    throw commandError(I18nRdpMsgKeys.GOV_OPEN_COMMAND_FLOW_MISMATCH,
+                        ticketId, commandFlowId, recordedFlowId);
                 }
             } else if (isStrictFlowMode()) {
                 // Strict tier (ADR-012 Decision 3 — code in place, config-gated, default
                 // unreachable): missing flowId rejects once the bridge upgrade is confirmed
                 // and gray-released with integration-test evidence.
                 appendRejectedCommandEvent(ticket, status, meta, REJECT_REASON_FLOW_ID_MISSING);
-                throw new ErrorMessageException(DmI18nUtils.getMessage(
-                    I18nRdpMsgKeys.GOV_OPEN_COMMAND_FLOW_MISSING.name(),
-                    ticketId, mapToCommandName(status)));
+                throw commandError(I18nRdpMsgKeys.GOV_OPEN_COMMAND_FLOW_MISSING,
+                    ticketId, mapToCommandName(status));
             }
 
             // Guard 5 — approval-round binding (ADR-012 Decision 3, form B): a carried
@@ -511,15 +546,36 @@ public class ApprovalProviderServiceImpl implements ApprovalRefreshService {
                 Integer recordedRound = ticket.getApprovalRound();
                 if (recordedRound != null && !externalRound.equals(recordedRound)) {
                     appendRejectedCommandEvent(ticket, status, meta, REJECT_REASON_ROUND_MISMATCH);
-                    throw new ErrorMessageException(DmI18nUtils.getMessage(
-                        I18nRdpMsgKeys.GOV_OPEN_COMMAND_ROUND_MISMATCH.name(),
-                        ticketId, externalRound, recordedRound));
+                    throw commandError(I18nRdpMsgKeys.GOV_OPEN_COMMAND_ROUND_MISMATCH,
+                        ticketId, externalRound, recordedRound);
                 }
             } else if (isStrictFlowMode()) {
                 appendRejectedCommandEvent(ticket, status, meta, REJECT_REASON_ROUND_MISSING);
-                throw new ErrorMessageException(DmI18nUtils.getMessage(
-                    I18nRdpMsgKeys.GOV_OPEN_COMMAND_ROUND_MISSING.name(),
-                    ticketId, mapToCommandName(status)));
+                throw commandError(I18nRdpMsgKeys.GOV_OPEN_COMMAND_ROUND_MISSING,
+                    ticketId, mapToCommandName(status));
+            }
+        }
+
+        if (releaseTerminal) {
+            // Release commands always bind a concrete external flow and round, independent of
+            // the legacy tolerant mode for standalone tickets. Check before idempotent return.
+            if (StringUtils.isBlank(meta.getExternalFlowId())) {
+                appendRejectedCommandEvent(ticket, status, meta, REJECT_REASON_FLOW_ID_MISSING);
+                throw commandError(I18nRdpMsgKeys.GOV_OPEN_COMMAND_FLOW_MISSING, ticketId, mapToCommandName(status));
+            }
+            if (meta.getExternalRound() == null || ticket.getApprovalRound() == null) {
+                appendRejectedCommandEvent(ticket, status, meta, REJECT_REASON_ROUND_MISSING);
+                throw commandError(I18nRdpMsgKeys.GOV_OPEN_COMMAND_ROUND_MISSING, ticketId, mapToCommandName(status));
+            }
+            boolean rejected = status == ApprovalInstanceStatus.REFUSE;
+            String target = rejected ? "REJECTED" : "CANCELLED";
+            ApprovalStatus ticketTarget = rejected ? ApprovalStatus.REJECTED : ApprovalStatus.CANCELED;
+            if (target.equals(release.getStatus()) && ticket.getTicketStatus() == ticketTarget) return;
+            if (!Set.of("APPROVING", "APPROVED").contains(release.getStatus())
+                || !Set.of(ApprovalStatus.WAIT_APPROVAL, ApprovalStatus.WAIT_CONFIRM, ApprovalStatus.WAIT_EXEC).contains(ticket.getTicketStatus())
+                || dbChangeEventDal.eventMapper().hasReleaseExecutionHistory(release.getId())) {
+                appendRejectedCommandEvent(ticket, status, meta, "RELEASE_EXECUTION_OR_STATE");
+                throw commandError(I18nRdpMsgKeys.GOV_OPEN_RELEASE_TERMINATION_INVALID, ticketId, release.getStatus(), ticket.getTicketStatus());
             }
         }
 
@@ -528,18 +584,16 @@ public class ApprovalProviderServiceImpl implements ApprovalRefreshService {
         if (meta != null && (StringUtils.isNotBlank(meta.getApprover()) || StringUtils.isNotBlank(meta.getComment()))) {
             String activityId = "ext-" + System.currentTimeMillis();
             ApprovalActivityStatus actStatus = mapToActivityStatus(status);
-            Map<String, Object> actContext = new HashMap<>();
-            if (StringUtils.isNotBlank(meta.getApprover())) {
-                actContext.put("userName", meta.getApprover());
-            }
-            if (StringUtils.isNotBlank(meta.getComment())) {
-                actContext.put("remark", meta.getComment());
-            }
-            actContext.put("finishTime", new java.util.Date());
+            ApprovalActivity activity = new ApprovalActivity();
+            activity.setActivityId(activityId);
+            activity.setStatus(actStatus);
+            activity.setUserName(meta.getApprover());
+            activity.setRemark(meta.getComment());
+            activity.setFinishTime(new java.util.Date());
             this.approvalStateService.initializeActivity(
                 ticketId, ApprovalStage.APPROVAL, activityId,
                 "External Approval", 0, actStatus != null ? actStatus.name() : null,
-                JsonUtils.toJson(actContext));
+                JsonUtils.toJson(Collections.singletonList(activity)));
         }
 
         // externalFlowId → approIdentity — only when the current approIdentity is empty
@@ -559,6 +613,7 @@ public class ApprovalProviderServiceImpl implements ApprovalRefreshService {
                 + " had not landed first)", ticketId, meta.getExternalFlowId());
         }
 
+        String commandFromStatus = ticket.getTicketStatus().name();
         // Three-step state migration (mirrors the former inline switch block).
         switch (status) {
             case CANCELED:
@@ -602,12 +657,21 @@ public class ApprovalProviderServiceImpl implements ApprovalRefreshService {
                 break;
         }
 
+        if (releaseTerminal) {
+            DmProdReleaseDO result = prodReleaseDal.releaseMapper().queryById(release.getId());
+            String expected = status == ApprovalInstanceStatus.REFUSE ? "REJECTED" : "CANCELLED";
+            if (result == null || !expected.equals(result.getStatus())) {
+                throw commandError(I18nRdpMsgKeys.GOV_OPEN_RELEASE_TERMINATION_INVALID,
+                    ticketId, result == null ? "MISSING" : result.getStatus(), ticket.getTicketStatus());
+            }
+        }
+
         // Audit event — only for the command path (meta != null).
         // operator = service account uid (NOT SYSTEM); eventData carries via + command metadata.
         if (meta != null) {
             GovEventType eventType = mapToEventType(status);
             if (eventType != null) {
-                String fromStatus = ApprovalStatus.WAIT_APPROVAL.name();
+                String fromStatus = commandFromStatus;
                 String toStatus = mapToTicketStatus(status);
                 appendExternalCommandEvent(ticketId, eventType, fromStatus, toStatus, meta, identityBackfill);
             }
@@ -701,6 +765,14 @@ public class ApprovalProviderServiceImpl implements ApprovalRefreshService {
      * decision requiring bridge-upgrade integration-test evidence (the §10.6 "events may precede
      * the outbound response" boundary collides with strict-by-default).
      */
+    private ErrorMessageException commandError(I18nRdpMsgKeys key, Object... args) {
+        String message = DmI18nUtils.getMessage(key, args);
+        if (StringUtils.isBlank(message) || "[null]".equals(message) || "null".equals(message)) {
+            message = key.name() + ": " + Arrays.toString(args);
+        }
+        return new ErrorMessageException(key.name(), message);
+    }
+
     private boolean isStrictFlowMode() {
         try {
             Boolean strict = systemDal.fetchSystemConf(RootUserConfig.Fields.govExternalCommandStrictFlow, Boolean.class);

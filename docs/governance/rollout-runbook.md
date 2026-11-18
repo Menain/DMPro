@@ -92,6 +92,45 @@ ORDER BY installed_rank;
 
 发布单详情（`/dbChange/release/detail`）展示语句组执行结果与事件时间线（复用 `dm_db_change_event` 表，`release_id` 列标识）。
 
+### 3.1 管理员强制处理（状态卡住时）
+
+发布单详情页对主账号/维护者显示"管理员强制处理"区块（发布单状态为 APPROVED / EXECUTING / PAUSING / PAUSED / PARTIAL_FAILED / REVISING 时可用），每条未成功语句另有"强制处理"菜单。接口统一为 `POST /api/entry/govrelease/adminRepair`（`RefPrimaryOrMaintainer`，服务端再校验主账号或维护者）：
+
+```json
+{"stmtId": 1, "action": "SUCCESS | FAILED | RETRY", "reason": "必填，≤500 字"}
+{"releaseId": 1, "action": "RETRY | DONE | CANCELLED", "reason": "必填，≤500 字"}
+```
+
+| 操作 | 效果 |
+|---|---|
+| 语句 · 强制标记成功 | 作废该语句仍在运行的执行任务；未完成单元标为人工确认已生效（SKIPPED_VERIFIED，与自动成功分开计数），gh-ost/分批段标为成功；随后按正常链路推进下一条或结束发布单 |
+| 语句 · 强制标记失败 | 作废任务；结果未知单元、或第一个未执行单元标为失败，进入"执行异常"，可退回修改/重试；发布单推导为部分失败 |
+| 语句 · 强制重试 | 作废任务；结果未知单元恢复为待执行，从未成功单元继续；已成功单元不重跑 |
+| 整单强制重试 | 作废全部任务，所有未成功语句重置为待执行，立即从断点继续执行 |
+| 强制完成 | 所有未成功语句按"强制标记成功"处理，发布单经正常汇总进入已完成，同步审批单完成与 VIA_RELEASE 源工单 |
+| 强制取消 | 作废全部任务，发布单置为已取消，语句/快照/冻结计划行删除，源工单回到可合并状态；审批单取消并通知钉钉；生产已成功单元仍记在 PROD 执行计划中，重新发布不会重放 |
+
+一致性约定：管理员只操作语句，发布单状态与审批状态始终由语句结果推导（全部成功 → 已完成；有失败/退回 → 部分失败；只剩待执行 → 继续执行）。作废任务即结束执行尝试并删除执行任务，Worker 或 gh-ost 之后的回报都会被拒绝；被作废时正在执行的 SQL 可能已经生效，操作前须由管理员自行到库中核对。每次操作写入 `RELEASE_ADMIN_REPAIR` 事件（操作类型、语句、原因，取消时附语句快照），执行单元变更另写 `dm_sql_execution_verification`（decision 为 `ADMIN_APPLIED` / `ADMIN_FAILED` / `ADMIN_RETRY`）。
+
+已知限制：若发布单内曾修订过某单元（生产 SQL 与源工单不同），强制取消后重新合并同一源工单，会因生产执行计划与新快照 SQL 不一致而无法派发，需要先在源工单修订一致。
+
+### 3.2 发布单与源工单隔离（2026-11-14）
+
+- 发布单的任何操作都不再改动源工单与其数据库组的状态。原 `returnStmt` 无执行计划分支（把源工单置为 REVISION、数据库组置为 FAILED）已移除：有执行单元记录的语句只在发布单内退回修改；没有执行单元记录的语句不能退回，由管理员强制处理或取消发布单。唯一保留的写回是 VIA_RELEASE 生产 DML 工单在发布单全部成功后由 WAIT_RELEASE 写为 FINISHED。
+- 执行完毕（FINISHED）的治理工单与发布单审批单状态锁定：`ApprovalStateServiceImpl.updateApprovalStatus` 拒绝把 `DM_CHANGE` / `DM_PROD_RELEASE` 审批单从 FINISHED 改为任何其他状态（`GOV_TICKET_FINISHED_LOCKED`），对所有调用路径生效。
+- 历史上被发布单退回误置为 REVISION 的预发工单，可由管理员在工单详情页使用"强制完成工单"恢复为已完成（只处理工单自身的数据库组，允许语句已合并到发布单）。
+
+### 3.3 工单管理员强制处理
+
+工单详情页（治理工单）对主账号/维护者显示"管理员强制处理"区块，状态为 WAIT_EXEC / RUNNING / EXEC_FAIL / EXEC_PAUSE / REVISION 时可用；FINISHED 工单不提供任何入口。每个未成功的数据库组另有"强制处理"菜单。接口 `POST /api/entry/dbChangeV2/adminRepair`（`RefPrimaryOrMaintainer`，服务端再校验）：
+
+```json
+{"groupId": 1, "action": "SUCCESS | FAILED | RETRY", "reason": "必填，≤500 字"}
+{"ticketId": 1, "action": "RETRY | DONE | CANCELLED", "reason": "必填，≤500 字"}
+```
+
+行为与发布单强制处理一致：作废运行中的执行尝试与任务（释放 gh-ost 会话；运行中的 DML 分批任务没有取消接口，会被拒绝，需先在异步任务中停止），执行单元用同一套 `adminSettle`；工单状态始终经正常汇总推导（全部组结束：有失败 → 执行失败，全部成功 → 已完成），重试复用原 `retryGroup` 入口。语句已合并到发布单时，除"强制完成工单"外的操作被拒绝，由发布单处理。每次操作写入 `TICKET_ADMIN_REPAIR` 事件。
+
 ---
 
 ## 阶段 4 · OpenAPI（三接口 + AK/SK）

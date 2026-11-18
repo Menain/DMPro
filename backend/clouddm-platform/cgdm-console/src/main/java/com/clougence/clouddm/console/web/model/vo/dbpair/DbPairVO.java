@@ -16,7 +16,6 @@
 package com.clougence.clouddm.console.web.model.vo.dbpair;
 
 import java.util.Date;
-import java.util.List;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -42,5 +41,8 @@ public class DbPairVO {
     private String remark;
     private Date   gmtCreate;
 
-    private List<DbPairServiceItemVO> services;
+    private Long projectId;
+    private String projectName;
+    private Long projectGroupId;
+    private String projectGroupName;
 }

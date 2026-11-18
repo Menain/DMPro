@@ -35,6 +35,7 @@ import com.clougence.clouddm.console.web.model.vo.browse.BrowseLevelsVO;
 import com.clougence.clouddm.console.web.service.browse.model.rdb.BrowseColumnMO;
 import com.clougence.clouddm.console.web.service.browse.model.rdb.BrowseObjectMO;
 import com.clougence.clouddm.console.web.service.datasource.DmDsWebService;
+import com.clougence.clouddm.console.web.service.envparam.DmEnvParamService;
 import com.clougence.clouddm.console.web.util.DmConvertUtils;
 import com.clougence.clouddm.platform.dal.access.DataSourceDal;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
@@ -42,10 +43,12 @@ import com.clougence.clouddm.platform.dal.model.datasource.DmDsTagDO;
 import com.clougence.clouddm.platform.plugin.PluginManager;
 import com.clougence.clouddm.sdk.execute.meta.DsElement;
 import com.clougence.clouddm.sdk.execute.session.rdb.RdbSupportSpi;
+import com.clougence.clouddm.sdk.model.env.EnvParamKeys;
 import com.clougence.schema.umi.special.rdb.*;
 import com.clougence.schema.umi.struts.UmiTypes;
 import com.clougence.schema.umi.struts.Value;
 import com.clougence.utils.CollectionUtils;
+import com.clougence.utils.StringUtils;
 
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -64,6 +67,8 @@ public class BrowseServiceImpl implements BrowseService {
     private DmDsConfigService dmDsConfigService;
     @Resource
     private DsSchemaService   dmDsSchemaService;
+    @Resource
+    private DmEnvParamService dmEnvParamService;
 
     /**
      * for service API '/browse/listLevels'
@@ -82,6 +87,10 @@ public class BrowseServiceImpl implements BrowseService {
         }
 
         List<DmDsDO> dsList = this.dsDal.dsMapper().listByDsIdsAndEnvId(dsIds, envId);
+        if (CollectionUtils.isEmpty(dsList)) {
+            return Collections.emptyList();
+        }
+
         List<DmDsTagDO> dsTags = this.dsDal.tagMapper().listByDsAndUser(dsIds, uid);
         Map<Long, String> dsTagMap = new HashMap<>();
         dsTags.forEach(dsTag -> dsTagMap.put(dsTag.getDataSourceId(), dsTag.getInstanceDesc()));
@@ -107,12 +116,16 @@ public class BrowseServiceImpl implements BrowseService {
 
         Map<Long, DmDsDO> dataSourceStatusMap = getDataSourceStatusMap(dsList);
 
+        // all ds rows here share the same env (mapper filters by envId), so query the env switch once
+        boolean allowCreateSchema = queryAllowCreateSchema(puid, dsList.get(0).getDsEnvId());
+
         return dsList.stream().map(dsDO -> {
             DataSourceConfig dsConfig = dsConfigMap.get(dsDO.getId());
             RdbSupportSpi supportSpi = dsRdbSupportMap.get(dsDO.getDataSourceType());
             String dsHost = dsHostMap.get(dsDO.getId());
             BrowseLevelsVO levelVO = DmConvertUtils.convertToBrowseLevelsVO(dsDO, dsConfig, dataSourceStatusMap.get(dsDO.getId()), supportSpi, dsHost);
             levelVO.setObjAlias(dsTagMap.get(dsDO.getId()));
+            levelVO.getObjAttr().put("allowCreateSchema", allowCreateSchema);
             return levelVO;
         }).collect(Collectors.toList());
     }
@@ -159,6 +172,19 @@ public class BrowseServiceImpl implements BrowseService {
     }
 
     /**
+     * Env-level UX switch (allow_create_schema): only drives the visibility of the "create schema" entry
+     * in the workbench right-click menu, no execution-path semantics. Default off — unbound env, unset
+     * param or any non-"true" value means not allowed (same parsing as dm_allow_all_statements).
+     */
+    private boolean queryAllowCreateSchema(String puid, Long dsEnvId) {
+        if (dsEnvId == null) {
+            return false;
+        }
+        String value = this.dmEnvParamService.queryParam(puid, dsEnvId, EnvParamKeys.ALLOW_CREATE_SCHEMA);
+        return StringUtils.equalsIgnoreCase("true", value);
+    }
+
+    /**
      * for service API '/browse/listLevels'
      */
     @Override
@@ -176,7 +202,7 @@ public class BrowseServiceImpl implements BrowseService {
      * for service API '/browse/detailLevels'
      */
     @Override
-    public BrowseLevelsVO detailDs(String uid, DsLevels dsLevels) {
+    public BrowseLevelsVO detailDs(String puid, String uid, DsLevels dsLevels) {
         List<Long> searchIds = Collections.singletonList(dsLevels.dsDO().getId());
         List<DmDsDO> dsList = this.dsDal.dsMapper().listByDsIdsAndEnvId(searchIds, dsLevels.envId());
         if (CollectionUtils.isEmpty(dsList)) {
@@ -192,6 +218,7 @@ public class BrowseServiceImpl implements BrowseService {
         BrowseLevelsVO levelVO = DmConvertUtils.convertToBrowseLevelsVO(detailDO, dsConfig, dmDsConfigDO, supportSpi, dsHost);
 
         levelVO.setObjAlias(dsTags != null ? dsTags.getInstanceDesc() : null);
+        levelVO.getObjAttr().put("allowCreateSchema", queryAllowCreateSchema(puid, detailDO.getDsEnvId()));
         return levelVO;
     }
 

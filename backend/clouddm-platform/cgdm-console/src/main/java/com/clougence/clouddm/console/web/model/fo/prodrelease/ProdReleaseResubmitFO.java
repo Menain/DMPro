@@ -39,4 +39,5 @@ public class ProdReleaseResubmitFO {
 
     /** Optional new title (overrides the original). */
     private String title;
+    private String changeDesc;
 }

@@ -215,6 +215,15 @@
                 </div>
               </template>
 
+              <template #schemaCreate="{ row }">
+                <div class="sql-limit-container">
+                  <a-switch v-model:checked="row.allowCreateSchema" @change="handleAllowCreateSchemaChange(row)" />
+                  <span :class="row.allowCreateSchema ? 'ticket-status-text' : 'ticket-status-text-error'">
+                    {{ row.allowCreateSchema ? $t('yi-qi-yong') : $t('wei-qi-yong') }}
+                  </span>
+                </div>
+              </template>
+
               <template #action="{ row }">
                 <Button v-if="myAuth.includes('RDP_ENV_MANAGE')" size="small" type="text" @click="handleEdit(row)">
                   {{ $t('bian-ji') }}
@@ -526,6 +535,12 @@ export default {
           slot: 'sqlLimit',
           width: 150,
           align: 'left'
+        },
+        {
+          title: this.$t('yun-xu-xin-jian-schema'),
+          slot: 'schemaCreate',
+          width: 150,
+          align: 'left'
         }
       ],
       APPROVAL_TYPE_I18N
@@ -700,6 +715,46 @@ export default {
         row.allowAllStatements = !row.allowAllStatements;
       }
     },
+    async handleAllowCreateSchemaChange(row) {
+      if (!row || !row.envId) {
+        return;
+      }
+
+      try {
+        if (row.allowCreateSchema) {
+          const res = await this.$services.dmEnvParamBindEnvParam({
+            data: {
+              envId: row.envId,
+              paramKey: 'allow_create_schema',
+              paramValue: 'true'
+            }
+          });
+
+          if (res.success) {
+            this.$Message.success(this.$t('huan-jing-yun-xu-xin-jian-schema-kai-qi', [row.envName]));
+          } else {
+            this.$Message.error(this.$t('huan-jing-yun-xu-xin-jian-schema-failed', [row.envName]));
+            row.allowCreateSchema = false;
+          }
+        } else {
+          const res = await this.$services.dmEnvParamUnbindEnvParam({
+            data: {
+              envId: row.envId,
+              paramKey: 'allow_create_schema'
+            }
+          });
+
+          if (res.success) {
+            this.$Message.success(this.$t('huan-jing-yun-xu-xin-jian-schema-guan-bi', [row.envName]));
+          } else {
+            this.$Message.error(this.$t('huan-jing-yun-xu-xin-jian-schema-failed', [row.envName]));
+            row.allowCreateSchema = true;
+          }
+        }
+      } catch (error) {
+        row.allowCreateSchema = !row.allowCreateSchema;
+      }
+    },
     async handleSwitchSpecChange(row, kind) {
       this.currentEnv = row;
       this.currentSpecKind = kind;
@@ -866,6 +921,14 @@ export default {
         return;
       }
 
+      if (def.approvalType === 'External') {
+        this.templateList = [];
+        this.ticketDataSelected.approvalType = 'External';
+        this.ticketDataSelected.templateId = '';
+        this.ticketDataSelected.templateName = '';
+        return;
+      }
+
       const res = await this.$services.dmTicketListTemplates({
         data: {
           uid: this.userInfo.uid,
@@ -937,6 +1000,9 @@ export default {
 
       if (this.ticketDataSelected.approvalType === 'Disable') {
         data.approvalType = '';
+        data.templateId = '';
+        data.templateName = '';
+      } else if (this.ticketDataSelected.approvalType === 'External') {
         data.templateId = '';
         data.templateName = '';
       } else {

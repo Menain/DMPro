@@ -32,6 +32,7 @@ public interface CsrfTokenService {
      * behavior, dept columns NULL.
      */
     String pushToken(String secretToken, String deptIds, String deptNames);
+    String pushToken(String secretToken, String deptIds, String deptNames, String dingtalkUserId);
 
     String randomToken();
 
@@ -49,4 +50,5 @@ public interface CsrfTokenService {
      * update path leaves its dept columns untouched (the mapper's updateToken never writes them).
      */
     void storeSecretToken(String token, String secretToken, String deptIds, String deptNames);
+    void storeSecretToken(String token, String secretToken, String deptIds, String deptNames, String dingtalkUserId);
 }

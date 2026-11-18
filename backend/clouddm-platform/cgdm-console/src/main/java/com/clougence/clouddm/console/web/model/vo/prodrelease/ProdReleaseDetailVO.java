@@ -23,17 +23,33 @@ import lombok.Setter;
 @Getter
 @Setter
 public class ProdReleaseDetailVO {
+    private Long projectId;
+    private String projectName;
+    private Long projectGroupId;
+    private String projectGroupName;
+
 
     private Long   id;
     private String releaseNo;
     private String title;
     private String status;
+    private com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode executionMode;
+    private List<Long> executionTicketOrder;
+    private Long activeTicketId;
+    /** Successful release statement snapshots / all current release statement snapshots. */
+    private String executeStatus;
+    private String executionUnitProgress;
     private Long   approvalId;
+    /** Console-only flow projection; public detail is not populated with approval identities. */
+    private com.clougence.clouddm.console.web.model.vo.ticket.RdpTicketBaseInfoVO approvalProgress;
     private String creatorUid;
+    private String creatorDisplayName;
     private String gmtCreate;
     private String gateResult;
     private String returnReason;
     private List<SourceTicketEntry> sourceTickets;
+    /** Included source tickets, populated for every release status. */
+    private List<SourceTicketEntry> includedTickets;
     private List<StmtGroup> stmtGroups;
     private List<EventEntry> events;
 
@@ -49,6 +65,7 @@ public class ProdReleaseDetailVO {
     @Getter
     @Setter
     public static class StmtEntry {
+        private com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionViewVO execution;
 
         private long   id;
         private int    seq;
@@ -57,6 +74,7 @@ public class ProdReleaseDetailVO {
         private long   sourceTicketId;
         private long   sourceStmtId;
         private String sourceTicketType;   // PRE_DDL | PROD_DML (from source ticket ticketInfo)
+        private String sourceOwnerUid;
         private String execStatus;
         private String execDetail;
         private String gmtCreate;
@@ -118,6 +136,8 @@ public class ProdReleaseDetailVO {
         private String ticketTitle;
         private String ticketType;       // PRE_DDL | PROD_DML
         private String ticketStatus;
+        private Integer executionUnitCount;
+        private boolean preEnvironmentVerified;
         private boolean available;
         private String unavailableReason;
     }

@@ -1,101 +1,87 @@
 <template>
   <div class="page-shell slow-sql">
-    <div class="page-shell__body">
-      <section class="page-section">
-        <div class="slow-sql-toolbar">
-          <div class="slow-sql-toolbar__filters">
-            <Select
-              v-model="selectedDsId"
-              filterable
-              clearable
-              :placeholder="$t('man-sql-xuan-shi-shi-li')"
-              style="width: 240px"
-              @on-change="handleDsChange"
-            >
-              <Option v-for="inst in instanceList" :key="inst.dsId" :value="inst.dsId" :label="inst.dsName">
-                {{ inst.dsName }}
-              </Option>
-            </Select>
-            <DatePicker
-              v-model="dateRange"
-              type="datetimerange"
-              format="yyyy-MM-dd HH:mm:ss"
-              :placeholder="$t('qing-xuan-ze-shi-jian')"
-              style="width: 340px"
-              transfer
-              @on-change="handleDateRangeChange"
-            />
-            <Select v-model="quickTime" :placeholder="$t('man-sql-kuai-jie-shi-jian')" style="width: 120px" @on-change="handleQuickTime">
-              <Option :value="5">{{ $t('5-fen-zhong') }}</Option>
-              <Option :value="30">{{ $t('30-fen-zhong') }}</Option>
-              <Option :value="60">{{ $t('1-xiao-shi') }}</Option>
-              <Option :value="180">{{ $t('3-xiao-shi') }}</Option>
-              <Option :value="360">{{ $t('6-xiao-shi') }}</Option>
-              <Option :value="1440">{{ $t('yi-tian') }}</Option>
-              <Option :value="4320">{{ $t('man-sql-san-tian') }}</Option>
-              <Option :value="10080">{{ $t('yi-zhou') }}</Option>
-            </Select>
-            <Input v-model="schemaFilter" :placeholder="$t('man-sql-ku-ming-guo-lv')" style="width: 160px" clearable @on-enter="handleQuery" />
-            <Button type="primary" :loading="listLoading" :disabled="!canQuery" @click="handleQuery">
-              {{ $t('cha-xun') }}
-            </Button>
-          </div>
-          <div class="slow-sql-toolbar__actions">
-            <Button type="primary" ghost :loading="instanceLoading" @click="loadInstances">
-              {{ $t('shua-xin') }}
-            </Button>
-          </div>
-        </div>
+    <TableListLayout>
+      <template #left>
+        <Select
+          v-model="selectedDsId"
+          filterable
+          clearable
+          :placeholder="$t('man-sql-xuan-shi-shi-li')"
+          style="width: 240px"
+          @on-change="handleDsChange"
+        >
+          <Option v-for="inst in instanceList" :key="inst.dsId" :value="inst.dsId" :label="inst.dsName">
+            {{ inst.dsName }}
+          </Option>
+        </Select>
+        <DatePicker
+          v-model="dateRange"
+          type="datetimerange"
+          format="yyyy-MM-dd HH:mm:ss"
+          :placeholder="$t('qing-xuan-ze-shi-jian')"
+          style="width: 340px"
+          transfer
+          @on-change="handleDateRangeChange"
+        />
+        <Select v-model="quickTime" :placeholder="$t('man-sql-kuai-jie-shi-jian')" style="width: 120px" @on-change="handleQuickTime">
+          <Option :value="5">{{ $t('5-fen-zhong') }}</Option>
+          <Option :value="30">{{ $t('30-fen-zhong') }}</Option>
+          <Option :value="60">{{ $t('1-xiao-shi') }}</Option>
+          <Option :value="180">{{ $t('3-xiao-shi') }}</Option>
+          <Option :value="360">{{ $t('6-xiao-shi') }}</Option>
+          <Option :value="1440">{{ $t('yi-tian') }}</Option>
+          <Option :value="4320">{{ $t('man-sql-san-tian') }}</Option>
+          <Option :value="10080">{{ $t('yi-zhou') }}</Option>
+        </Select>
+        <Input v-model="schemaFilter" :placeholder="$t('man-sql-ku-ming-guo-lv')" style="width: 160px" clearable @on-enter="handleQuery" />
+        <Button type="primary" ghost :loading="listLoading" :disabled="!canQuery" @click="handleQuery">
+          {{ $t('cha-xun') }}
+        </Button>
+      </template>
+      <template #right>
+        <Button type="primary" ghost :loading="instanceLoading" @click="loadInstances">
+          {{ $t('shua-xin') }}
+        </Button>
+      </template>
 
+      <template #table>
         <div v-if="instanceList.length === 0 && !instanceLoading" class="slow-sql-empty-hint">
           {{ $t('man-sql-shi-li-kong-ti-shi') }}
         </div>
 
-        <div class="table-container">
-          <Table
-            size="small"
-            border
-            stripe
-            :loading="listLoading"
-            :columns="tableColumns"
-            :data="topSqlRows"
-            row-key="md5"
-            @change="handleTableChange"
-          >
-            <template #sqlTemplate="{ row }">
-              <Poptip trigger="hover" placement="bottom" transfer :width="500" :word-wrap="true">
-                <span class="slow-sql-sql-cell">{{ row.sqlTemplate }}</span>
-                <template #content>
-                  <pre class="slow-sql-popover-pre">{{ row.sqlText || row.sqlTemplate }}</pre>
-                  <Button size="small" type="primary" style="margin-top: 8px" @click="copyText(row.sqlText || row.sqlTemplate)">
-                    {{ $t('fu-zhi') }}
-                  </Button>
-                </template>
-              </Poptip>
-            </template>
-            <template #action="{ row }">
-              <Button type="text" size="small" :loading="adviceLoading" @click="handleAdvice(row)">
-                {{ $t('man-sql-you-hua-jian-yi') }}
-              </Button>
-            </template>
-          </Table>
-        </div>
-
-        <div class="slow-sql-footer">
-          <Page
-            :total="totalCount"
-            :page-size="pageSize"
-            :model-value="currentPage"
-            show-total
-            show-sizer
-            show-elevator
-            :page-size-opts="[20, 50, 100]"
-            @on-change="handlePageChange"
-            @on-page-size-change="handlePageSizeChange"
-          />
-        </div>
-      </section>
-    </div>
+        <Table size="small" border :loading="listLoading" :columns="tableColumns" :data="topSqlRows" row-key="md5" @change="handleTableChange">
+          <template #sqlTemplate="{ row }">
+            <Poptip trigger="hover" placement="bottom" transfer :width="500" :word-wrap="true">
+              <span class="slow-sql-sql-cell">{{ row.sqlTemplate }}</span>
+              <template #content>
+                <pre class="slow-sql-popover-pre">{{ row.sqlText || row.sqlTemplate }}</pre>
+                <Button size="small" type="primary" style="margin-top: 8px" @click="copyText(row.sqlText || row.sqlTemplate)">
+                  {{ $t('fu-zhi') }}
+                </Button>
+              </template>
+            </Poptip>
+          </template>
+          <template #action="{ row }">
+            <Button type="text" size="small" :loading="adviceLoading" @click="handleAdvice(row)">
+              {{ $t('man-sql-you-hua-jian-yi') }}
+            </Button>
+          </template>
+        </Table>
+      </template>
+      <template #page>
+        <Page
+          :total="totalCount"
+          :page-size="pageSize"
+          :model-value="currentPage"
+          show-total
+          show-sizer
+          show-elevator
+          :page-size-opts="[20, 50, 100]"
+          @on-change="handlePageChange"
+          @on-page-size-change="handlePageSizeChange"
+        />
+      </template>
+    </TableListLayout>
 
     <CCModal v-model="adviceModalVisible" :title="$t('man-sql-you-hua-jian-yi')" :width="720" footer-hide>
       <Spin v-if="adviceLoading" fix />
@@ -143,6 +129,7 @@
 </template>
 
 <script>
+import TableListLayout from '@/layout/TableListLayout';
 import copyMixin from '@/mixins/copyMixin';
 
 const MAX_SPAN_DAYS = 7;
@@ -154,6 +141,7 @@ function formatTime(date) {
 
 export default {
   name: 'SlowSql',
+  components: { TableListLayout },
   mixins: [copyMixin],
   data() {
     return {
@@ -339,20 +327,6 @@ export default {
 </script>
 
 <style lang="less" scoped>
-.slow-sql-toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.slow-sql-toolbar__filters {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .slow-sql-empty-hint {
   padding: 32px;
   text-align: center;
@@ -377,11 +351,6 @@ export default {
   background: var(--bg-secondary);
   padding: 8px;
   border-radius: 4px;
-}
-.slow-sql-footer {
-  margin-top: 16px;
-  display: flex;
-  justify-content: flex-end;
 }
 .slow-sql-advice-item {
   margin-bottom: 16px;

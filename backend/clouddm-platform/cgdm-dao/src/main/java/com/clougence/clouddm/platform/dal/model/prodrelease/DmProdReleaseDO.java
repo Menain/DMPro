@@ -35,6 +35,11 @@ import lombok.Setter;
 @Setter
 @TableName(value = "dm_prod_release")
 public class DmProdReleaseDO {
+    private Long projectId;
+    private String projectName;
+    private Long projectGroupId;
+    private String projectGroupName;
+
 
     @TableId(type = IdType.AUTO)
     private Long   id;
@@ -58,4 +63,9 @@ public class DmProdReleaseDO {
     private String primaryUid;
 
     private String gateResult;
+
+    private ReleaseExecutionMode executionMode;
+    /** Source ticket IDs frozen in creation-time order, with ticket ID as a stable tie breaker. */
+    private String executionTicketOrder;
+    private Long activeTicketId;
 }

@@ -38,7 +38,7 @@ import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Ledger controller — read-only, visible to all logged-in users (D6).
+ * Ledger reads are visible to all logged-in users (D6); ownership correction checks actor and tenant.
  * No tenant filtering at service layer — every logged-in user sees all executed PRE_DDL tickets.
  */
 @RestController
@@ -51,10 +51,21 @@ public class GovLedgerController {
 
     @RequestAuth(strategy = RequestAuth.AuthStrategy.RefAnyOnes)
     @RequestMapping(value = "/govledger/list", method = RequestMethod.POST)
-    public ResWebData<?> list(HttpServletRequest request) {
+    public ResWebData<?> list(@RequestBody(required = false) com.clougence.clouddm.console.web.model.fo.ownership.OwnershipFilterFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
-        List<GovLedgerTicketVO> data = govLedgerService.list(puid);
+        List<GovLedgerTicketVO> data = govLedgerService.list(puid, fo);
         return ResWebDataUtils.buildSuccess(data);
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefAnyOnes)
+    @RequestMapping(value = "/govledger/ownership", method = RequestMethod.POST)
+    public ResWebData<?> correctOwnership(@Valid @RequestBody com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO fo,
+                                         HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+        boolean administrator = puid.equals(uid) || Boolean.TRUE.equals(request.getAttribute(RdpUserService.IS_MAINTAINER));
+        govLedgerService.correctOwnership(puid, uid, administrator, fo);
+        return ResWebDataUtils.buildSuccess();
     }
 
     @RequestAuth(strategy = RequestAuth.AuthStrategy.RefAnyOnes)

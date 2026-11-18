@@ -459,6 +459,36 @@ public class RecoveryTypeInferTest {
         assertEquals(RecoveryType.BACKUP_TEMPLATE, r.getStatements().get(1).getInferredRecovery());
     }
 
+    @Test
+    public void model2OrdinaryDmlDoesNotClaimWholeScriptTransaction() {
+        RecoveryTypeInferrer.Group direct = group("DML", List.of("UPDATE"));
+        direct.setPlatformTransactional(false);
+        assertEquals(RecoveryType.BACKUP_TEMPLATE,
+            RecoveryTypeInferrer.infer(input(List.of(direct), true, false, null)).getRecoveryType());
+        assertEquals(RecoveryType.UNSPECIFIED,
+            RecoveryTypeInferrer.infer(input(List.of(direct), false, false, null)).getRecoveryType());
+    }
+
+    @Test
+    public void model2StoredSignalPreventsLegacyTransactionInference() {
+        RecoveryTypeInferrer.Group direct = RecoveryTypeInferrer.groupFromPrecheckJson(
+            "{\"changeType\":\"DML\",\"executionModelVersion\":2,\"statements\":[{\"type\":\"UPDATE\"}]}");
+        assertEquals(Boolean.FALSE, direct.getPlatformTransactional());
+        assertEquals(RecoveryType.BACKUP_TEMPLATE,
+            RecoveryTypeInferrer.infer(input(List.of(direct), true, false, null)).getRecoveryType());
+        RecoveryTypeInferrer.Group legacy = group("DML", List.of("UPDATE"));
+        assertEquals(RecoveryType.TRANSACTION,
+            RecoveryTypeInferrer.infer(input(List.of(legacy), true, false, null)).getRecoveryType());
+    }
+
+    @Test
+    public void mixedLegacyAndUnitGroupsNeverClaimWholeTicketTransaction() {
+        RecoveryTypeInferrer.Group direct = group("DML", List.of("UPDATE"));
+        direct.setPlatformTransactional(false);
+        assertEquals(RecoveryType.BACKUP_TEMPLATE,
+            RecoveryTypeInferrer.infer(input(List.of(group("DML", List.of("UPDATE")), direct), true, false, null)).getRecoveryType());
+    }
+
     // ==================== never-throw degradation ====================
 
     @Test

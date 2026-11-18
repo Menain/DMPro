@@ -11,6 +11,7 @@
         <result column="secret_token" property="secretToken"/>
         <result column="dept_ids" property="deptIds"/>
         <result column="dept_names" property="deptNames"/>
+        <result column="dingtalk_user_id" property="dingtalkUserId"/>
     </resultMap>
 
     <sql id="rdpCsrfToken">
@@ -21,7 +22,8 @@
         jump_url,
         secret_token,
         dept_ids,
-        dept_names
+        dept_names,
+        dingtalk_user_id
     </sql>
 
     <select id="queryByToken" resultMap="dmCsrfTokenDO">

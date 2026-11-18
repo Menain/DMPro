@@ -41,8 +41,8 @@ import lombok.extern.slf4j.Slf4j;
  * with the console pass-through — one write path, write-on-change). Session release is split by
  * form: STANDALONE keeps the session inspectable after a stop (the explicit /ghost/close owns
  * the release, unlike Faker); TICKET-bound tasks have no close button, so every terminal
- * transition releases the session here (deviation-6 closure — the sidecar GHOST concurrency
- * slot, cap 2, is only returned on session close).
+ * transition closes the tool session. Execution capacity is managed by the persistent
+ * console queue; retained terminal sessions do not consume migration capacity.
  */
 @Slf4j
 @Service
@@ -60,10 +60,36 @@ public class GhostAsyncTask extends AsyncTask {
     @org.springframework.context.annotation.Lazy
     @Resource
     private com.clougence.clouddm.console.web.component.governance.ReleaseSegmentService releaseSegmentService;
+    @Resource
+    private com.clougence.clouddm.console.web.component.governance.ReleaseUnitRouteService releaseUnitRouteService;
 
     @Override
     protected void executeTask(int retryCnt, String configData) {
         GhostAsyncTaskConfig taskConfig = JsonUtils.toObj(configData, GhostAsyncTaskConfig.class);
+        // The generic scheduler retains its initial configData snapshot. Queue admission and
+        // stop update the persisted row, which is authoritative on every tick.
+        var freshTask = this.executionDal.asyncTaskMapper().queryByBiz(taskConfig.getSessionId(), "GHOST");
+        if (freshTask != null) taskConfig = JsonUtils.toObj(freshTask.getConfigData(), GhostAsyncTaskConfig.class);
+
+        if ("QUEUED".equals(taskConfig.getDispatchState())) {
+            if (this.isInterrupted()) {
+                if (this.isCancel()) this.writeBackTerminal(taskConfig, false, "cancelled while queued");
+                this.finishTask(null);
+                return;
+            }
+            GhostStatusDTO dispatched = this.ghostService.dispatchQueuedTask(taskConfig.getUserId(), taskConfig.getSessionId());
+            if (GhostService.STATUS_QUEUED.equals(dispatched.getStatus())) {
+                this.updateProcessAndMessage(dispatched);
+                this.delayTask(1, TimeUnit.SECONDS);
+                return;
+            }
+            if (isToolTerminal(dispatched.getStatus())) {
+                String reason = dispatched.getMessage();
+                this.writeBackTerminal(taskConfig, false, reason);
+                this.failedTaskDoNotPause(new IllegalStateException(reason));
+                return;
+            }
+        }
 
         boolean hasInstance = this.ghostService.hasSession(taskConfig.getUserId(), taskConfig.getSessionId());
         if (!hasInstance) {
@@ -179,6 +205,15 @@ public class GhostAsyncTask extends AsyncTask {
                 log.error("[GhostAsyncTask] ticket writeback failed for ticket {} group {} (the sweep probe backstops)",
                         taskConfig.getTicketId(), taskConfig.getGroupId(), e);
             }
+        } else if (releaseBound && taskConfig.getUnitId() != null) {
+            try {
+                // gh-ost cuts over only at the end, so any failure leaves the original table unchanged.
+                this.releaseUnitRouteService.onTerminal(taskConfig.getReleaseStmtId(), taskConfig.getUnitId(), null,
+                        success ? "SUCCESS" : "FAILED", detail);
+            } catch (Exception e) {
+                log.error("[GhostAsyncTask] release unit writeback failed for release stmt {} unit {} (the sweep probe backstops)",
+                        taskConfig.getReleaseStmtId(), taskConfig.getUnitId(), e);
+            }
         } else if (releaseBound) {
             try {
                 this.releaseSegmentService.onReleaseGhostTerminal(
@@ -205,13 +240,8 @@ public class GhostAsyncTask extends AsyncTask {
     }
 
     /**
-     * Terminal session release, CHAIN forms only (ticket ∨ release — deviation-6 closure: the chain
-     * owns the session lifecycle, neither detail surface has a close button). The sidecar GHOST
-     * concurrency counter (cap 2) decrements ONLY on session close, so an unclosed terminal session
-     * permanently burns a slot and would starve every future auto-route/release dispatch after two
-     * migrations. Standalone sessions keep their explicit /ghost/close path and are NEVER touched here
-     * (dual-form compatibility; the ticket-bound release behavior is byte-identical — ADR-013 M2 only
-     * widens the guard to also cover the release-bound form). Best effort: a release failure only logs.
+     * Close chain-owned tool sessions after terminal writeback. Standalone sessions retain
+     * logs until explicit close. Unconfirmed external processes retain their queue reservation.
      */
     private void releaseChainSession(GhostAsyncTaskConfig taskConfig) {
         if (!isChainBound(taskConfig)) {

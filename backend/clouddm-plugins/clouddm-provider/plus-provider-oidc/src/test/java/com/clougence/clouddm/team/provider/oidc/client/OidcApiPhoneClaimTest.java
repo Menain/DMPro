@@ -66,4 +66,32 @@ public class OidcApiPhoneClaimTest {
         UserData data = decode("{\"sub\":\"uid-1\"}");
         assertNull(data.getPhone());
     }
+
+    @Test
+    public void dingtalkUserIdComesFromAccessToken() {
+        UserData data = decode("{\"sub\":\"uid-1\"}");
+        Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
+        String header = encoder.encodeToString("{\"alg\":\"none\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
+        String payload = encoder.encodeToString("{\"dingtalk_userid\":\"ding-user-001\"}".getBytes(StandardCharsets.UTF_8));
+        OidcApi.fillDingtalkUserIdFromAccessToken(data, header + "." + payload + ".");
+        assertEquals("ding-user-001", data.getDingtalkUserId());
+        OidcApi.fillDingtalkUserIdFromAccessToken(data, "opaque-token");
+        assertEquals("ding-user-001", data.getDingtalkUserId());
+    }
+
+    @Test
+    public void configuredRedirectUriOverridesRequestCallback() {
+        OidcCfg cfg = new OidcCfg();
+        cfg.setRedirectUri("https://login.example.com/oidc/callback");
+        OidcApi api = new OidcApi(null, "primaryUid", cfg);
+
+        assertEquals("https://login.example.com/oidc/callback", api.getRedirectUri("/rdp/callback/auth"));
+    }
+
+    @Test
+    public void blankRedirectUriKeepsRequestCallbackCompatibility() {
+        OidcApi api = new OidcApi(null, "primaryUid", new OidcCfg());
+
+        assertEquals("/rdp/callback/auth", api.getRedirectUri("/rdp/callback/auth"));
+    }
 }

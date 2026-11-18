@@ -45,12 +45,12 @@ public class DmToolConfigServiceImpl implements DmToolConfigService {
             config.setOnlineMaxConcurrent(50);
             return config;
         } else if (StringUtils.equals(toolName, GhostPluginConfig.TOOL_NAME)) {
-            // gh-ost is a heavyweight migration (shadow table doubles the disk footprint and
-            // streams the binlog), so its concurrency cap is deliberately far below FAKER's.
+            // Admission is owned by the persistent console queue. Retained terminal tool
+            // sessions must not consume migration slots or prevent the queue from draining.
             GhostPluginConfig config = new GhostPluginConfig();
 
-            config.setExportMaxConcurrent(2);
-            config.setOnlineMaxConcurrent(2);
+            config.setExportMaxConcurrent(0);
+            config.setOnlineMaxConcurrent(0);
             return config;
         } else {
             throw new UnsupportedOperationException();

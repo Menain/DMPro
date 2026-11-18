@@ -16,6 +16,7 @@
 package com.clougence.rdp.controller;
 
 import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.reflect.Method;
 
@@ -33,6 +34,119 @@ import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReturnF
  * Verifies @RequestAuth strategies and @McpTool presence match the design.
  */
 public class GovReleaseControllerAuthTest {
+
+    @Test
+    public void consoleAndGovernanceControllersCanBeScannedTogether() {
+        var registry = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+        var scanner = new org.springframework.context.annotation.ClassPathBeanDefinitionScanner(registry, false);
+        scanner.addIncludeFilter(new org.springframework.core.type.filter.AnnotationTypeFilter(
+            org.springframework.web.bind.annotation.RestController.class));
+        scanner.scan("com.clougence.clouddm.console.web.controller", "com.clougence.rdp.controller");
+
+        assertEquals(com.clougence.clouddm.console.web.controller.system.SqlExecutionController.class.getName(),
+            registry.getBeanDefinition("sqlExecutionManagementController").getBeanClassName());
+        assertEquals(SqlExecutionController.class.getName(),
+            registry.getBeanDefinition("sqlExecutionController").getBeanClassName());
+    }
+
+    @Test
+    public void executionManagementRequiresAdministratorOnEveryEndpoint() {
+        var controller = com.clougence.clouddm.console.web.controller.system.SqlExecutionController.class;
+        int endpoints = 0;
+        for (Method method : controller.getDeclaredMethods()) {
+            if (method.getAnnotation(org.springframework.web.bind.annotation.PostMapping.class) == null) continue;
+            endpoints++;
+            assertEquals(RequestAuth.AuthStrategy.RefPrimaryOrMaintainer, method.getAnnotation(RequestAuth.class).strategy());
+        }
+        assertEquals(3, endpoints);
+    }
+
+    @Test
+    public void executionConcurrencyValidatesBoundsAndRejectsMissingValue() {
+        try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            var validator = factory.getValidator();
+            var form = new com.clougence.clouddm.console.web.controller.system.SqlExecutionController.ConcurrencyFO();
+            assertFalse(validator.validate(form).isEmpty());
+            form.setQueueCapacity(200);
+            form.setGhostConcurrency(2);
+            for (int limit : new int[]{0, -1, Integer.MIN_VALUE}) {
+                form.setConcurrency(limit);
+                assertFalse(validator.validate(form).isEmpty());
+            }
+            for (int limit : new int[]{1, 15, 20, 21, 30, 100, Integer.MAX_VALUE}) {
+                form.setConcurrency(limit);
+                assertTrue(validator.validate(form).isEmpty());
+            }
+            for (int capacity : new int[]{0, 10001, -1}) {
+                form.setQueueCapacity(capacity);
+                assertFalse(validator.validate(form).isEmpty());
+            }
+            for (int capacity : new int[]{1, 200, 10000}) {
+                form.setQueueCapacity(capacity);
+                assertTrue(validator.validate(form).isEmpty());
+            }
+            for (int limit : new int[]{0, 201, -1}) {
+                form.setGhostConcurrency(limit);
+                assertFalse(validator.validate(form).isEmpty());
+            }
+            for (int limit : new int[]{1, 2, 200}) {
+                form.setGhostConcurrency(limit);
+                assertTrue(validator.validate(form).isEmpty());
+            }
+        }
+    }
+
+    @Test
+    public void executionConcurrencyWritesSystemRootSettingAndAudit() {
+        var controller = new com.clougence.clouddm.console.web.controller.system.SqlExecutionController();
+        var auth = org.mockito.Mockito.mock(com.clougence.clouddm.platform.dal.access.AuthDal.class);
+        var configs = org.mockito.Mockito.mock(com.clougence.clouddm.console.web.component.config.UserConfigService.class);
+        var audit = org.mockito.Mockito.mock(com.clougence.rdp.service.RdpOpAuditService.class);
+        var request = org.mockito.Mockito.mock(jakarta.servlet.http.HttpServletRequest.class);
+        var root = new com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO();
+        root.setUid("system-root");
+        org.mockito.Mockito.when(auth.queryRootUser()).thenReturn(root);
+        org.mockito.Mockito.when(request.getAttribute("puid")).thenReturn("tenant");
+        org.mockito.Mockito.when(request.getAttribute("uid")).thenReturn("admin");
+        org.mockito.Mockito.when(configs.upsertConfigValue(org.mockito.ArgumentMatchers.eq("system-root"), org.mockito.ArgumentMatchers.any()))
+            .thenReturn(java.util.List.of());
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "authDal", auth);
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "userConfigService", configs);
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "auditService", audit);
+        var form = new com.clougence.clouddm.console.web.controller.system.SqlExecutionController.ConcurrencyFO();
+        form.setConcurrency(5);
+        form.setQueueCapacity(300);
+        form.setGhostConcurrency(4);
+        assertTrue(controller.configure(form, request).isSuccess());
+        var capture = org.mockito.ArgumentCaptor.forClass(com.clougence.clouddm.console.web.model.fo.UpsertUserConfigFO.class);
+        org.mockito.Mockito.verify(configs).upsertConfigValue(org.mockito.ArgumentMatchers.eq("system-root"), capture.capture());
+        assertEquals("5", capture.getValue().getUpdateConfigs().get("sqlExecutionConcurrency"));
+        assertEquals("300", capture.getValue().getUpdateConfigs().get("sqlExecutionQueueCapacity"));
+        assertEquals("4", capture.getValue().getUpdateConfigs().get("ghostExecutionConcurrency"));
+        org.mockito.Mockito.verify(audit).logAndAddOperationAudit(org.mockito.ArgumentMatchers.eq("tenant"), org.mockito.ArgumentMatchers.eq("admin"),
+            org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.eq("admin"),
+            org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.eq(com.clougence.clouddm.platform.dal.model.monitor.SecurityLevel.HIGH),
+            org.mockito.ArgumentMatchers.eq(com.clougence.clouddm.platform.dal.model.monitor.AuditType.UPDATE_SYSTEM_CONFIG),
+            org.mockito.ArgumentMatchers.eq(com.clougence.clouddm.platform.dal.model.ResourceType.ACCOUNT));
+    }
+
+    @Test
+    public void executionLoadCannotProbeAnotherTenantsDatasource() {
+        var controller = new com.clougence.clouddm.console.web.controller.system.SqlExecutionController();
+        var dsDal = org.mockito.Mockito.mock(com.clougence.clouddm.platform.dal.access.DataSourceDal.class);
+        var dsMapper = org.mockito.Mockito.mock(com.clougence.clouddm.platform.dal.mapper.datasource.DmDsMapper.class);
+        var status = org.mockito.Mockito.mock(com.clougence.clouddm.api.sidecar.status.WorkerStatusRService.class);
+        var request = org.mockito.Mockito.mock(jakarta.servlet.http.HttpServletRequest.class);
+        org.mockito.Mockito.when(request.getAttribute("puid")).thenReturn("tenant");
+        org.mockito.Mockito.when(dsDal.dsMapper()).thenReturn(dsMapper);
+        org.mockito.Mockito.when(dsMapper.listByOwnerAndIds("tenant", java.util.List.of(7L))).thenReturn(java.util.List.of());
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "dsDal", dsDal);
+        org.springframework.test.util.ReflectionTestUtils.setField(controller, "workerStatus", status);
+        var form = new com.clougence.clouddm.console.web.controller.system.SqlExecutionController.DatasourceFO();
+        form.setDsId(7L);
+        assertThrows(com.clougence.clouddm.api.common.exception.ErrorMessageException.class, () -> controller.databaseLoad(form, request));
+        org.mockito.Mockito.verifyNoInteractions(status);
+    }
 
     @Test
     public void create_hasRefAnyOnes() throws Exception {

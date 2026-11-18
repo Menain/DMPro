@@ -54,6 +54,7 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 @RSocketApiClass
 public class ExecJobRServiceProvider extends AbstractBasicProvider implements ExecJobRService {
+    @Resource private com.clougence.clouddm.platform.dal.access.ProdReleaseDal prodReleaseDal;
     @Resource
     private MonitorDal           monitorDal;
     @Resource
@@ -75,10 +76,25 @@ public class ExecJobRServiceProvider extends AbstractBasicProvider implements Ex
         }
 
         DmExecAutoJobDO job = this.execDal.autoJobMapper().selectById(jobId);
-        if (job == null || this.execDal.autoJobMapper().startJob(jobId, identity.getWorkerSeqNumber()) <= 0) {
+        if (job == null || (job.getConfig() != null && Integer.valueOf(2).equals(job.getConfig().getExecutionModelVersion())) || this.execDal.autoJobMapper().startJob(jobId, identity.getWorkerSeqNumber()) <= 0) {
             return false;
         }
         return true;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public boolean startReleaseTask(WorkerIdentity identity, Long jobId) {
+        if (!checkAccessKey(identity)) return false;
+        var hint = execDal.autoJobMapper().queryById(jobId);
+        if (hint == null || hint.getDependOnReleaseStmtId() == null) return false;
+        var stmt = prodReleaseDal.stmtMapper().queryById(hint.getDependOnReleaseStmtId());
+        if (stmt == null) return false;
+        var release = prodReleaseDal.releaseMapper().selectByIdForUpdate(stmt.getReleaseId());
+        var job = execDal.autoJobMapper().queryByIdForUpdate(jobId);
+        return release != null && "EXECUTING".equals(release.getStatus()) && job != null
+            && job.getStatus() == AutoExecJobStatus.EXECUTING
+            && Objects.equals(job.getWorkerSeqNumber(), identity.getWorkerSeqNumber());
     }
 
     @Override
@@ -109,6 +125,14 @@ public class ExecJobRServiceProvider extends AbstractBasicProvider implements Ex
             return;
         }
         for (AutoExecMessageDTO message : messages) {
+            DmExecAutoJobDO reportedJob = null;
+            if (message.getJobId() != null) reportedJob = this.execDal.autoJobMapper().queryById(message.getJobId());
+            else if (message.getQueryId() != null) {
+                DmExecAutoTaskDO task = this.execDal.autoTaskMapper().queryByQueryId(message.getQueryId());
+                if (task != null) reportedJob = this.execDal.autoJobMapper().queryById(task.getAutoExecJobId());
+            }
+            if (reportedJob != null && reportedJob.getConfig() != null
+                && Integer.valueOf(2).equals(reportedJob.getConfig().getExecutionModelVersion())) continue;
             switch (message.getType()) {
                 // task
                 case TASK_START: {
@@ -195,6 +219,7 @@ public class ExecJobRServiceProvider extends AbstractBasicProvider implements Ex
             return;
         }
         this.jobLog(Loglevel.INFO, I18nDmMsgKeys.AUTO_EXEC_JOB_PAUSE_MESSAGE, dto.getJobId());
+        if (jobDO.getDependOnReleaseStmtId() != null) this.autoExecService.handleReleaseJobPaused(dto.getJobId());
     }
 
     private void transactionRollback(AutoExecMessageDTO message) {
@@ -341,8 +366,7 @@ public class ExecJobRServiceProvider extends AbstractBasicProvider implements Ex
         DmExecAutoJobDO jobDO = this.execDal.autoJobMapper().selectById(taskDO.getAutoExecJobId());
         if (jobDO != null) {
             if (jobDO.getDependOnReleaseStmtId() != null) {
-                // P3 release: stmt is already EXECUTING; no ticket-level RUNNING needed
-                // (release status aggregation is driven by handleReleaseJobCompletion)
+                this.autoExecService.markJobExecutionRunning(jobDO.getId());
             } else if (jobDO.getDependOnGroupId() != null) {
                 // V2: activity-only running mark through group → ticket chain. The ticket
                 // status must NOT move to RUNNING (processRunningCheck is legacy-shaped);

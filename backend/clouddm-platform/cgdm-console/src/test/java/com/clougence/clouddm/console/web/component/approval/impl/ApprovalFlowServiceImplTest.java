@@ -92,6 +92,23 @@ public class ApprovalFlowServiceImplTest {
     }
 
     @Test
+    public void genericTicketCancelCannotBypassReleaseStateAuthority() {
+        DmApprovalDO releaseTicket = new DmApprovalDO(); releaseTicket.setId(11L); releaseTicket.setDeleted(false);
+        releaseTicket.setApproBiz(ApprovalBiz.DM_PROD_RELEASE); releaseTicket.setTicketStatus(ApprovalStatus.WAIT_CONFIRM);
+        when(approvalMapper.queryById(11L)).thenReturn(releaseTicket);
+        try { flowService.cancelTicket("primary", 11L, "cancel"); org.junit.Assert.fail("Release cancellation bypassed authority"); }
+        catch (com.clougence.clouddm.api.common.exception.ErrorMessageException expected) {
+            assertEquals("GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY", expected.getErrorCode());
+        }
+        try { flowService.closeTicket(11L, "close", "primary", "applicant"); org.junit.Assert.fail("Release close bypassed authority"); }
+        catch (com.clougence.clouddm.api.common.exception.ErrorMessageException expected) {
+            assertEquals("GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY", expected.getErrorCode());
+        }
+        verifyNoInteractions(approvalStateService);
+        verify(processMapper, never()).listByTicketId(anyLong());
+    }
+
+    @Test
     public void shouldInitializeCompleteChangeApprovalUsersBeforeCreatingApprovalProcess() {
         assertCompleteApprovalUsers(ApprovalBiz.DM_CHANGE);
     }

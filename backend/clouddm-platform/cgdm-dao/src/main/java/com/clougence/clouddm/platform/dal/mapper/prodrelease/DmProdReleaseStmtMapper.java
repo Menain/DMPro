@@ -26,6 +26,8 @@ public interface DmProdReleaseStmtMapper extends BaseMapper<DmProdReleaseStmtDO>
 
     DmProdReleaseStmtDO queryById(@Param("id") long id);
 
+    DmProdReleaseStmtDO queryByIdForUpdate(@Param("id") long id);
+
     List<DmProdReleaseStmtDO> queryByReleaseId(@Param("releaseId") long releaseId);
 
     /**

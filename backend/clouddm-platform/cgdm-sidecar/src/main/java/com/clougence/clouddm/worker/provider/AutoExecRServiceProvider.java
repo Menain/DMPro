@@ -49,4 +49,8 @@ public class AutoExecRServiceProvider implements AutoExecRService {
             throw new RuntimeException(message, e);
         }
     }
+    @Override
+    public void pauseReleaseJob(RSocketSendDTO dto, Long jobId) {
+        this.autoExecJobManager.pauseReleaseJob(jobId);
+    }
 }

@@ -177,6 +177,10 @@ public enum I18nRdpMsgKeys {
 
     // -- for external open command
     GOV_OPEN_COMMAND_INVALID_STATUS,
+    GOV_OPEN_RELEASE_BINDING_INVALID,
+    GOV_OPEN_RELEASE_TERMINATION_INVALID,
+    GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY,
+    GOV_RELEASE_RETURN_ADMIN_ONLY,
     GOV_OPEN_COMMAND_CHANNEL_MISMATCH,
     // ADR-012 round binding (task 10-11-approval-round-binding): flow consistency + round guards
     GOV_OPEN_COMMAND_FLOW_MISMATCH,

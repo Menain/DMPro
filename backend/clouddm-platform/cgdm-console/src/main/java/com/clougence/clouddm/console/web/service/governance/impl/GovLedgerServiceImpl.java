@@ -17,6 +17,7 @@ package com.clougence.clouddm.console.web.service.governance.impl;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -27,6 +28,11 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import com.clougence.clouddm.console.web.model.fo.ownership.OwnershipFilterFO;
+import com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovOwnershipAuditMapper;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovOwnershipAuditDO;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.clougence.clouddm.console.web.component.approval.model.ApprovalMO;
@@ -52,6 +58,8 @@ import com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO;
 import com.clougence.utils.JsonUtils;
 import com.clougence.utils.format.DateFormatType;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 
@@ -80,6 +88,11 @@ public class GovLedgerServiceImpl implements GovLedgerService {
     private static final String STATUS_ENABLED       = "ENABLED";
 
     @Resource
+    private ProjectOwnershipService ownershipService;
+    @Resource
+    private DmGovOwnershipAuditMapper ownershipAuditMapper;
+
+    @Resource
     private TicketDbStmtDal    ticketDbStmtDal;
     @Resource
     private ApprovalDal         approvalDal;
@@ -92,9 +105,17 @@ public class GovLedgerServiceImpl implements GovLedgerService {
 
     @Override
     public List<GovLedgerTicketVO> list(String puid) {
-        // 1. Load all statement groups, ordered by id for deterministic first-stmt semantics
-        List<DmTicketDbStmtDO> stmts = ticketDbStmtDal.stmtMapper().selectList(
-            new LambdaQueryWrapper<DmTicketDbStmtDO>().orderByAsc(DmTicketDbStmtDO::getId));
+        return list(puid, null);
+    }
+
+    @Override
+    public List<GovLedgerTicketVO> list(String puid, OwnershipFilterFO filter) {
+        List<Long> candidates = ownershipService.candidateTicketIds(filter);
+        if (candidates != null && candidates.isEmpty()) return Collections.emptyList();
+        LambdaQueryWrapper<DmTicketDbStmtDO> query = new LambdaQueryWrapper<DmTicketDbStmtDO>()
+            .orderByAsc(DmTicketDbStmtDO::getId);
+        if (candidates != null) query.in(DmTicketDbStmtDO::getTicketId, candidates);
+        List<DmTicketDbStmtDO> stmts = ticketDbStmtDal.stmtMapper().selectList(query);
         if (stmts == null || stmts.isEmpty()) {
             return Collections.emptyList();
         }
@@ -162,19 +183,20 @@ public class GovLedgerServiceImpl implements GovLedgerService {
                 && ticketStmts.stream().allMatch(s -> EXEC_STATUS_SUCCESS.equals(s.getExecStatus()));
 
             boolean branchB = TICKET_TYPE_PROD_DML.equals(ticketType)
-                && APPROVAL_MODE_VIA_RELEASE.equals(approvalMode)
                 && (ticketStatus == ApprovalStatus.WAIT_RELEASE || ticketStatus == ApprovalStatus.FINISHED)
                 && ticketStmts.stream().allMatch(s -> EXEC_STATUS_PENDING.equals(s.getExecStatus()));
 
             if (!branchA && !branchB) continue;
 
-            // Promoted check: first stmt already in dm_prod_release_stmt (shared by both branches)
+            // A merged ticket belongs to the release history, not the pending ledger.
             DmTicketDbStmtDO firstStmt = ticketStmts.get(0);
-            DmProdReleaseStmtDO releaseStmt = prodReleaseDal.stmtMapper().queryBySourceStmtId(firstStmt.getId());
-            boolean promoted = releaseStmt != null;
+            boolean promoted = ticketStmts.stream().anyMatch(stmt ->
+                prodReleaseDal.stmtMapper().queryBySourceStmtId(stmt.getId()) != null);
+            if (promoted) continue;
 
             GovLedgerTicketVO vo = new GovLedgerTicketVO();
             vo.setTicketId(ticketId);
+            ownershipService.project(ticket, vo);
             vo.setTicketTitle(ticket.getTicketTitle());
             vo.setOwnerUid(ticket.getOwnerUid());
             vo.setGmtCreate(DateFormatType.s_yyyyMMdd_HHmmss.format(ticket.getGmtCreate()));
@@ -201,13 +223,6 @@ public class GovLedgerServiceImpl implements GovLedgerService {
             vo.setDmlBatchRouted(ticketStmts.stream().anyMatch(
                 s -> com.clougence.clouddm.console.web.component.governance.GhostRouteMarks
                     .hasDmlBatchRoute(s.getPrecheckResult())));
-            if (promoted && releaseStmt != null) {
-                DmProdReleaseDO release = prodReleaseDal.releaseMapper().queryById(releaseStmt.getReleaseId());
-                if (release != null) {
-                    vo.setReleaseNo(release.getReleaseNo());
-                    vo.setReleaseStatus(release.getStatus());
-                }
-            }
 
             voServiceIds.put(vo, mo.getServiceId());
             result.add(vo);
@@ -216,7 +231,52 @@ public class GovLedgerServiceImpl implements GovLedgerService {
         // 7. Batch-fill serviceName from dm_db_service
         fillServiceNames(voServiceIds);
 
+        result.sort(Comparator
+            .comparing((GovLedgerTicketVO row) -> ticketMap.get(row.getTicketId()).getGmtCreate(),
+                Comparator.reverseOrder())
+            .thenComparing(Comparator.comparingLong(GovLedgerTicketVO::getTicketId).reversed()));
         return result;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void correctOwnership(String puid, String uid, boolean administrator, OwnershipCorrectFO fo) {
+        DmApprovalDO ticket = approvalDal.approvalMapper().selectByIdForUpdate(fo.getTicketId());
+        if (ticket == null || !puid.equals(ticket.getPrimaryUid())
+            || (!administrator && !uid.equals(ticket.getOwnerUid()))) {
+            throw ProjectOwnershipService.error("OWNERSHIP_FORBIDDEN");
+        }
+        if (!java.util.Objects.equals(fo.getCurrentProjectGroupId(), ticket.getProjectGroupId())) {
+            throw ProjectOwnershipService.error("OWNERSHIP_CHANGED");
+        }
+        List<DmTicketDbStmtDO> stmts = ticketDbStmtDal.stmtMapper().queryByTicketId(ticket.getId());
+        ApprovalMO mo = JsonUtils.toObj(ticket.getTicketInfo(), ApprovalMO.class);
+        boolean admitted = mo != null && stmts != null && !stmts.isEmpty() && (
+            (TICKET_TYPE_PRE_DDL.equals(mo.getTicketType()) && ticket.getTicketStatus() == ApprovalStatus.FINISHED
+                && stmts.stream().allMatch(s -> EXEC_STATUS_SUCCESS.equals(s.getExecStatus())))
+            || (TICKET_TYPE_PROD_DML.equals(mo.getTicketType()) && ticket.getTicketStatus() == ApprovalStatus.WAIT_RELEASE
+                && stmts.stream().allMatch(s -> EXEC_STATUS_PENDING.equals(s.getExecStatus()))));
+        if (!admitted) throw ProjectOwnershipService.error("OWNERSHIP_NOT_LEDGER");
+        for (DmTicketDbStmtDO stmt : stmts) {
+            if (prodReleaseDal.stmtMapper().queryBySourceStmtId(stmt.getId()) != null) {
+                throw ProjectOwnershipService.error("OWNERSHIP_MERGED");
+            }
+        }
+        ProjectOwnershipVO before = ownershipService.snapshot(ticket);
+        ProjectOwnershipVO after = ownershipService.resolve(fo.getProjectGroupId(), true);
+        if (java.util.Objects.equals(before.getProjectGroupId(), after.getProjectGroupId())) return;
+        ownershipService.assign(ticket, mo, after);
+        DmApprovalDO update = new DmApprovalDO();
+        update.setId(ticket.getId());
+        update.setProjectGroupId(after.getProjectGroupId());
+        update.setTicketInfo(JsonUtils.toJson(mo));
+        approvalDal.approvalMapper().updateById(update);
+        DmGovOwnershipAuditDO audit = new DmGovOwnershipAuditDO();
+        audit.setTicketId(ticket.getId());
+        audit.setActorUid(uid);
+        audit.setBeforeOwnership(JsonUtils.toJson(before));
+        audit.setAfterOwnership(JsonUtils.toJson(after));
+        ownershipAuditMapper.insert(audit);
     }
 
     /**

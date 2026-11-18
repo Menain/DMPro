@@ -6,6 +6,12 @@
         <div class="content">
           <div class="option">
             <div class="left">
+              <ProjectOwnershipSelect
+                :project-id="ownershipFilter.projectId"
+                :model-value="ownershipFilter.projectGroupId"
+                :active-only="false"
+                @change="ownershipFilter = $event"
+              />
               <DatePicker
                 v-model="searchKey.daterange"
                 format="yyyy-MM-dd HH:mm:ss"
@@ -33,7 +39,7 @@
                 icon="md-add"
                 v-if="myAuth.includes('RDP_WORKER_ORDER_REQUEST')"
               >
-                {{ $t('ti-jiao-gong-dan') }}
+                {{ $t('chuang-jian-gong-dan') }}
               </Button>
             </div>
           </div>
@@ -45,6 +51,9 @@
                 <Tag v-else-if="row.ticketType === 'PROD_DML'" size="small" color="warning" style="margin-top: 2px">
                   {{ $t('gov-v2-type-prod-dml') }}
                 </Tag>
+              </template>
+              <template #ownership="{ row }">
+                <span>{{ row.projectName || $t('ownership-unassigned') }} / {{ row.projectGroupName || '-' }}</span>
               </template>
               <template #ticketStatus="{ row }">
                 <div :style="`display: flex;color:${TICKET_STATUS_COLOR[row.ticketStatus]}`">
@@ -144,6 +153,7 @@
 </template>
 
 <script>
+import ProjectOwnershipSelect from '@/components/function/ProjectOwnershipSelect';
 import { mapState } from 'vuex';
 import { TICKET_STATUS, TICKET_STATUS_COLOR } from '@/const';
 import { APPROV_BIZ_MAP } from './constant';
@@ -154,10 +164,11 @@ import copyMixin from '@/mixins/copyMixin';
 
 export default {
   name: 'Ticket',
-  components: { AppPageTabs, CustomIcon, DataSourceIcon },
+  components: { ProjectOwnershipSelect, AppPageTabs, CustomIcon, DataSourceIcon },
   mixins: [copyMixin],
   data() {
     return {
+      ownershipFilter: { projectId: null, projectGroupId: null },
       showTicketCreateModal: false,
       ticketType: '',
       loading: false,
@@ -176,10 +187,9 @@ export default {
       },
       ticketColumns: [
         {
-          title: this.$t('zhuang-tai'),
-          slot: 'ticketStatus',
-          width: 100,
-          align: 'center'
+          title: this.$t('gov-ledger-ticket-id'),
+          key: 'id',
+          width: 90
         },
         {
           title: this.$t('gong-dan-hao'),
@@ -187,15 +197,22 @@ export default {
           width: 160
         },
         {
-          title: this.$t('lei-xing'),
+          title: this.$t('gov-ledger-ticket-title'),
+          key: 'ticketTitle',
+          width: 240
+        },
+        { title: this.$t('ownership-title'), slot: 'ownership', width: 220 },
+        {
+          title: this.$t('gov-ledger-ticket-type'),
           slot: 'approBiz',
           width: 120,
           align: 'center'
         },
         {
-          title: this.$t('biao-ti'),
-          key: 'ticketTitle',
-          width: 240
+          title: this.$t('zhuang-tai'),
+          slot: 'ticketStatus',
+          width: 100,
+          align: 'center'
         },
         {
           title: this.$t('miao-shu'),
@@ -208,17 +225,12 @@ export default {
           width: 280
         },
         {
-          title: this.$t('gov-v2-service'),
-          key: 'serviceName',
-          width: 120
-        },
-        {
           title: this.$t('shen-qing-ren'),
           key: 'userName',
           width: 100
         },
         {
-          title: this.$t('shi-jian-1'),
+          title: this.$t('chuang-jian-shi-jian'),
           slot: 'time',
           width: 182
         },
@@ -239,7 +251,7 @@ export default {
   },
   computed: {
     ticketTableScroll() {
-      return { x: 1682 };
+      return { x: 1772 };
     },
     ticketQueryPlaceholder() {
       switch (this.searchKey.queryType) {
@@ -344,6 +356,7 @@ export default {
       }
       const res = await this.$services.rdpTicketListBasic({
         data: {
+          ...this.ownershipFilter,
           ticketId: null,
           userName: '',
           startTimeMs: new Date(this.searchKey.daterange[0]).getTime(),

@@ -23,12 +23,12 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 
 import com.clougence.clouddm.api.common.boot.UnifiedPostConstruct;
 import com.clougence.clouddm.console.web.component.config.ConsoleConfig;
 import com.clougence.clouddm.console.web.component.execute.AutoExecService;
+import com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService;
+import com.clougence.clouddm.platform.dal.model.execution.DmExecAutoJobDO;
 import com.clougence.clouddm.console.web.global.notify.DmWorkerRegisterNotify;
 import com.clougence.clouddm.platform.dal.access.ExecutionDal;
 import com.clougence.utils.ExceptionUtils;
@@ -47,6 +47,8 @@ public class AutoExecScheduleService implements UnifiedPostConstruct, DmWorkerRe
     private ConsoleConfig               config;
     @Resource
     private AutoExecService             autoExecService;
+    @Resource
+    private SqlExecutionStateService     sqlExecutionStateService;
 
     private ThreadPoolExecutor          threadPoolExecutor;
     private ScheduledThreadPoolExecutor scheduledThreadPoolExecutor;
@@ -80,6 +82,10 @@ public class AutoExecScheduleService implements UnifiedPostConstruct, DmWorkerRe
         try {
             Date date = new Date(new Date().getTime() - 5 * 60 * 1000);
             this.executionDal.autoJobMapper().updateOverOutJob(date);
+            for (DmExecAutoJobDO job : this.executionDal.autoJobMapper().queryStalledUnitJobs(date)) {
+                this.sqlExecutionStateService.markLostAttempt(job.getId(), "Worker result heartbeat unavailable");
+                this.executionDal.autoJobMapper().pauseJobIfActive(job.getId());
+            }
         } catch (Exception e) {
             log.error("updateOverOutJob failed, msg:" + ExceptionUtils.getRootCauseMessage(e), e);
         }
@@ -122,8 +128,14 @@ public class AutoExecScheduleService implements UnifiedPostConstruct, DmWorkerRe
     }
 
     @Override
-    @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
+    // Each state-service transaction must finish before updating the job row: callbacks lock job before plan.
     public void notifyRegister(String wsn) {
+        // Registration is not proof that a previously dispatched SQL did not execute.
+        // Preserve its active attempt until the recovery path proves executor quiescence.
+        for (DmExecAutoJobDO job : this.executionDal.autoJobMapper().queryUnitJobsByWorker(wsn)) {
+            this.sqlExecutionStateService.markLostAttempt(job.getId(), "Worker registered with unresolved SQL attempt");
+            this.executionDal.autoJobMapper().pauseJobIfActive(job.getId());
+        }
         this.executionDal.autoJobMapper().updateWorkerErrorJob(wsn);
         this.executionDal.autoJobMapper().updateWorkerWaitExecuteJob(wsn);
     }

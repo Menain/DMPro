@@ -27,6 +27,8 @@
         <result column="bind_type" property="bindType"
                 typeHandler="com.clougence.clouddm.platform.dal.handler.enums.AccountBindTypeTypeHandler"/>
         <result column="bind_account" property="bindAccount"/>
+        <result column="dingtalk_user_id" property="dingtalkUserId"/>
+        <result column="dingtalk_dept_id" property="dingtalkDeptId"/>
         <result column="allow_local" property="allowLocal"/>
         <result column="disable" property="disable"/>
         <result column="parent_id" property="parentId"/>
@@ -71,6 +73,8 @@
         account_type,
         bind_type,
         bind_account,
+        dingtalk_user_id,
+        dingtalk_dept_id,
         allow_local,
         disable,
         parent_id,
@@ -350,6 +354,23 @@
             dm_auth_user
         WHERE
             uid = #{uid}
+    </select>
+
+    <select id="queryByDingtalkUserId" resultMap="rdpUserDO">
+        SELECT
+            <include refid="rdpUser"/>
+        FROM dm_auth_user u
+        WHERE u.dingtalk_user_id = #{dingtalkUserId}
+          AND u.disable = 0
+          AND (
+              (u.parent_id IS NULL AND u.uid = #{primaryUid})
+              OR EXISTS (
+                  SELECT 1 FROM dm_auth_user p
+                  WHERE p.id = u.parent_id AND p.uid = #{primaryUid} AND p.disable = 0
+              )
+          )
+        ORDER BY CASE WHEN u.parent_id IS NULL THEN 0 ELSE 1 END, u.id
+        LIMIT 1
     </select>
 
     <select id="queryByAccessKey" resultMap="rdpUserDO">
@@ -700,6 +721,16 @@
             dm_auth_user
         SET
             access_token = #{accessToken}
+        WHERE
+            uid = #{uid}
+    </update>
+
+    <update id="updateDingtalkIdentity">
+        UPDATE
+            dm_auth_user
+        SET
+            dingtalk_user_id = COALESCE(#{dingtalkUserId}, dingtalk_user_id),
+            dingtalk_dept_id = COALESCE(#{dingtalkDeptId}, dingtalk_dept_id)
         WHERE
             uid = #{uid}
     </update>

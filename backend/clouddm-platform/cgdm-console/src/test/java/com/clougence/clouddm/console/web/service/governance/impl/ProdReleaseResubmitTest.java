@@ -23,7 +23,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectMapper;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectGroupMapper;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectDO;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectGroupDO;
 import org.junit.Before;
+import com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter;
+
 import org.junit.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -106,9 +114,28 @@ public class ProdReleaseResubmitTest {
     private static final String PUID = "puid-001";
     private static final String UID  = "uid-001";
 
+    private SqlUnitJobAdapter sqlUnitJobAdapter;
+
     @Before
     public void setUp() {
         service = new ProdReleaseServiceImpl();
+        ReflectionTestUtils.setField(service, "dingBridgeOutboundService",
+            mock(com.clougence.clouddm.console.web.component.bridge.DingBridgeOutboundService.class));
+        sqlUnitJobAdapter = mock(SqlUnitJobAdapter.class);
+        ReflectionTestUtils.setField(service, "sqlUnitJobAdapter", sqlUnitJobAdapter);
+        ProjectOwnershipService ownershipService = new ProjectOwnershipService();
+        DmGovProjectMapper ownershipProjectMapper = mock(DmGovProjectMapper.class);
+        DmGovProjectGroupMapper ownershipGroupMapper = mock(DmGovProjectGroupMapper.class);
+        DmGovProjectDO ownershipProject = new DmGovProjectDO();
+        ownershipProject.setId(1L); ownershipProject.setName("灵启项目"); ownershipProject.setEnabled(true);
+        DmGovProjectGroupDO ownershipGroup = new DmGovProjectGroupDO();
+        ownershipGroup.setId(11L); ownershipGroup.setProjectId(1L); ownershipGroup.setName("产品线A"); ownershipGroup.setEnabled(true);
+        when(ownershipProjectMapper.selectById(1L)).thenReturn(ownershipProject);
+        when(ownershipGroupMapper.selectById(11L)).thenReturn(ownershipGroup);
+        ReflectionTestUtils.setField(ownershipService, "projectMapper", ownershipProjectMapper);
+        ReflectionTestUtils.setField(ownershipService, "groupMapper", ownershipGroupMapper);
+        ReflectionTestUtils.setField(service, "ownershipService", ownershipService);
+
 
         ExecutionDal staticExecDal = mock(ExecutionDal.class);
         com.clougence.clouddm.platform.dal.mapper.execution.DmExecAutoJobMapper staticJobMapper
@@ -136,6 +163,7 @@ public class ProdReleaseResubmitTest {
         approvalDal = mock(ApprovalDal.class);
         approvalMapper = mock(DmApprovalMapper.class);
         when(approvalDal.approvalMapper()).thenReturn(approvalMapper);
+        when(approvalMapper.selectByIdForUpdate(anyLong())).thenAnswer(invocation -> approvalMapper.queryById(invocation.getArgument(0)));
 
         dbPairDal = mock(DbPairDal.class);
         pairMapper = mock(DmDbPairMapper.class);
@@ -243,7 +271,6 @@ public class ProdReleaseResubmitTest {
         when(stmtMapper.queryBySourceStmtId(200L)).thenReturn(null);
         DmDbPairDO pair = buildPair(300L, 10L, "prod_db");
         when(pairMapper.selectById(300L)).thenReturn(pair);
-        when(releaseMapper.countActiveByProdDb(10L, "prod_db")).thenReturn(0);
         when(ticketSchemaMapper.queryByStmtId(200L)).thenReturn(java.util.Collections.emptyList());
         when(stmtMapper.insert(any(DmProdReleaseStmtDO.class))).thenAnswer(invocation -> {
             DmProdReleaseStmtDO arg = invocation.getArgument(0);
@@ -610,6 +637,7 @@ public class ProdReleaseResubmitTest {
         ticket.setId(id);
         ticket.setTicketStatus(status);
         ticket.setPrimaryUid(PUID);
+        ticket.setProjectGroupId(11L);
         ticket.setOwnerUid(UID);
         ticket.setTicketTitle("Test ticket " + id);
         // gmtCreate is used by the sort step (sourceEntries.sort by ticketGmtCreate);
@@ -658,7 +686,6 @@ public class ProdReleaseResubmitTest {
 
         DmDbPairDO pair = buildPair(pairId, prodDsId, prodDbName);
         when(pairMapper.selectById(pairId)).thenReturn(pair);
-        when(releaseMapper.countActiveByProdDb(prodDsId, prodDbName)).thenReturn(0);
         when(ticketSchemaMapper.queryByStmtId(stmtId)).thenReturn(java.util.Collections.emptyList());
 
         when(stmtMapper.insert(any(DmProdReleaseStmtDO.class))).thenAnswer(invocation -> {

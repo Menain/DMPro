@@ -106,6 +106,8 @@ import com.clougence.utils.format.DateFormatType;
 import com.clougence.utils.future.CgFuture;
 import com.fasterxml.jackson.core.type.TypeReference;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 
@@ -129,6 +131,9 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
     // console endpoint (ApprovalController @RequestMapping), so the sink's channel inference
     // yields the truthful CONSOLE arrival plane.
     private static final String         ROLLBACK_MATERIAL_CREATE_URI       = "/api/entry/approval/create";
+
+    @Resource
+    private ProjectOwnershipService ownershipService;
 
     @Resource
     private SystemDal                   systemDal;
@@ -168,6 +173,8 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
     private ApprovalStateService        approvalStateService;
     @Resource
     private TicketDbStmtDal             ticketDbStmtDal;
+    @Resource
+    private ProdReleaseDal              prodReleaseDal;
     @Resource
     private ApprovalProviderServiceImpl approvalProviderService;
     @Resource
@@ -235,6 +242,7 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
         Page<?> page = PageUtils.startPage(fo.getPage());
         DmAuthUserDO userDO = this.authDal.userMapper().queryByUid(fo.getUid());
         ArgApprovalQueryObj queryParams = ArgApprovalQueryObj.builder()
+            .ownershipTicketIds(ownershipService.candidateTicketIds(fo))
             .ticketStatus(fo.getTicketStatus())
             .uids(Collections.singletonList(String.valueOf(userDO.getUid())))
             .ticketTitleName(fo.getTicketTitleName())
@@ -251,6 +259,7 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
     private IPage<DmApprovalDO> getCanConfirmTicketsByPage(RdpListTicketFO fo) {
         Page<?> page = PageUtils.startPage(fo.getPage());
         ArgApprovalQueryObj queryParams = ArgApprovalQueryObj.builder()
+            .ownershipTicketIds(ownershipService.candidateTicketIds(fo))
             .ticketStatus(fo.getTicketStatus())
             .ticketTitleName(fo.getTicketTitleName())
             .ticketDescription(fo.getTicketDescription())
@@ -267,6 +276,7 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
     private IPage<DmApprovalDO> getAllTicketsByPage(RdpListTicketFO fo, String puid) {
         Page<?> page = PageUtils.startPage(fo.getPage());
         ArgApprovalQueryObj queryParams = ArgApprovalQueryObj.builder()
+            .ownershipTicketIds(ownershipService.candidateTicketIds(fo))
             .ticketStatus(fo.getTicketStatus())
             .ticketTitleName(fo.getTicketTitleName())
             .ticketDescription(fo.getTicketDescription())
@@ -354,6 +364,7 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
         for (int i = 0; i < records.size(); i++) {
             DmApprovalDO tdo = records.get(i);
             RdpTicketBasicVO vo = vos.get(i);
+            ownershipService.project(tdo, vo);
             if (vo.getTicketType() == null || vo.getTicketType().isEmpty()) {
                 continue;
             }
@@ -435,6 +446,7 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
         vo.setOutboundError(approvalDO.getOutboundError());
         vo.setApproTemplateName(approvalDO.getApproTemplateName());
         vo.setDescription(approvalDO.getDescription());
+        ownershipService.project(approvalDO, vo);
         vo.setStatusMessage(approvalDO.getStatusMessage());
         vo.setTicketTitle(approvalDO.getTicketTitle());
         vo.setDsEnvName(approvalDO.getEnvName());
@@ -628,6 +640,16 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
      */
     private List<DmExecAutoJobDO> resolveExecutionJobs(DmApprovalDO approvalDO) {
         List<DmExecAutoJobDO> jobs = new ArrayList<>();
+        if (approvalDO.getApproBiz() == ApprovalBiz.DM_PROD_RELEASE) {
+            ApprovalMO info = JsonUtils.toObj(approvalDO.getTicketInfo(), ApprovalMO.class);
+            if (info != null && info.getReleaseId() != null) {
+                for (var stmt : prodReleaseDal.stmtMapper().queryByReleaseId(info.getReleaseId())) {
+                    var job = executionDal.autoJobMapper().queryByDependOnReleaseStmtId(stmt.getId());
+                    if (job != null) jobs.add(job);
+                }
+            }
+            return jobs;
+        }
         DmExecAutoJobDO legacyJob = this.executionDal.autoJobMapper().queryByDependOnBizId(approvalDO.getBizId());
         if (legacyJob != null) {
             jobs.add(legacyJob);
@@ -1042,10 +1064,13 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
         Map<UmiTypes, Object> levelsParam = dsLevels.levelsParam();
         SqlContentType contentType = fo.getContentType();
         // Fetch dsConfig + declare checkResult before switch so risk assessment can use them (design D2).
-        DataSourceConfig dsConfig = this.dmDsConfigService.fetchDsConfigFromExists(dsDO.getId());
+        DataSourceConfig dsConfig = null;
+        if (approBiz != ApprovalBiz.DM_PROD_RELEASE) dsConfig = this.dmDsConfigService.fetchDsConfigFromExists(dsDO.getId());
         SecRulesCheckResult v1CheckResult = new SecRulesCheckResult();
         DmTicketResultVO result = switch (contentType) {
             case INLINE -> {
+                // Release SQL is frozen in source snapshots; this row contains only a display comment.
+                if (approBiz == ApprovalBiz.DM_PROD_RELEASE) yield new DmTicketResultVO();
                 if (StringUtils.isBlank(fo.getRawSql())) {
                     throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.TICKET_SQL_REQUIRED_ERROR.name()));
                 }
@@ -1205,6 +1230,15 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
 
     @Override
     public String confirmTicket(String puid, long ticketId, DmConfirmTicketFO fo) {
+        var releaseTicket = this.checkTicket(ticketId);
+        if (releaseTicket.getApproBiz() == com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz.DM_PROD_RELEASE
+            && fo.getConfirmActionType() == DmConfirmActionType.CONFIRM) {
+            checkJobOperationEnable(releaseTicket, fo.getConfirmUid());
+            if (!puid.equals(releaseTicket.getPrimaryUid())) throw new ErrorMessageException("Ticket not found");
+            var info = JsonUtils.toObj(releaseTicket.getTicketInfo(), ApprovalMO.class);
+            prodReleaseService.confirmRelease(puid, fo.getConfirmUid(), info.getReleaseId());
+            return null;
+        }
         ApprovalStatus actionStatus = statusFromConfirmAction(fo.getConfirmActionType(), fo.getAutoExecConfig().getAutoExecType());
         if (actionStatus == ApprovalStatus.WAIT_EXEC) {
             String jobBizId = DmTeamUtils.nextExecJobBizId();
@@ -1397,6 +1431,12 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
 
     @Override
     public void confirmTicketBySystem(long ticketId, DmAutoExecConfigFO autoExecConfig) {
+        var releaseTicket = this.checkTicket(ticketId);
+        if (releaseTicket.getApproBiz() == com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz.DM_PROD_RELEASE) {
+            var info = JsonUtils.toObj(releaseTicket.getTicketInfo(), ApprovalMO.class);
+            prodReleaseService.confirmRelease(releaseTicket.getPrimaryUid(), SYSTEM_OPERATOR, info.getReleaseId());
+            return;
+        }
         DmConfirmTicketFO fo = new DmConfirmTicketFO();
         fo.setTicketId(ticketId);
         fo.setConfirmActionType(DmConfirmActionType.CONFIRM);

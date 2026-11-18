@@ -1,6 +1,6 @@
 <template>
-  <div class="page-shell ticket-detail-page">
-    <div class="page-shell__body ticket-detail-container">
+  <div class="page-shell page-shell--has-fab ticket-detail-page">
+    <div class="page-shell__body page-shell__body--detail ticket-detail-container">
       <div class="ticket-detail-back">
         <Button type="primary" ghost @click="handleBack">
           {{ $t('fan-hui') }}
@@ -26,9 +26,6 @@
             </Button>
             <Button type="primary" ghost v-if="ticketDetail.canClose" @click="handleShowCloseTicketModal">
               {{ $t('guan-bi') }}
-            </Button>
-            <Button type="primary" ghost class="refresh-btn" :loading="loading" @click="getTicketDetail('refresh')">
-              {{ $t('shua-xin') }}
             </Button>
           </div>
         </div>
@@ -111,12 +108,11 @@
                 <Tag v-if="ticketDetail.rowsEstimated === false" color="default">{{ $t('risk-level-rows-unestimated') }}</Tag>
               </span>
             </div>
-            <div v-if="ticketDetail.serviceName" class="ticket-meta-item">
-              <span class="ticket-meta-item__label ticket-meta-item__label--with-icon">
-                <Icon type="ios-people-outline" />
-                {{ $t('gov-v2-service') }}
+            <div v-if="ticketDetail.ticketType || ticketDetail.approBiz === 'DM_PROD_RELEASE'" class="ticket-meta-item">
+              <span class="ticket-meta-item__label">{{ $t('ownership-title') }}</span>
+              <span class="ticket-meta-item__value">
+                {{ ticketDetail.projectName || $t('ownership-unassigned') }} / {{ ticketDetail.projectGroupName || '-' }}
               </span>
-              <span class="ticket-meta-item__value">{{ ticketDetail.serviceName }}</span>
             </div>
             <div class="ticket-meta-item">
               <span class="ticket-meta-item__label ticket-meta-item__label--with-icon">
@@ -164,6 +160,23 @@
                 <span class="ticket-meta-item__description">{{ ticketDetail.description || '-' }}</span>
               </Tooltip>
             </div>
+          </div>
+          <div v-if="['PRECHECK_PENDING', 'PRECHECK_FAILED'].includes(ticketDetail.ticketStatus)" class="ticket-overview__revision">
+            <Icon type="ios-information-circle-outline" />
+            <span>{{ ticketDetail.statusMessage || $t('submission.pendingHint') }}</span>
+            <Button
+              type="primary"
+              ghost
+              v-if="
+                ticketDetail.ticketStatus === 'PRECHECK_FAILED' &&
+                ticketDetail.ownerUid === userInfo.uid &&
+                myAuth.includes('RDP_WORKER_ORDER_REQUEST')
+              "
+              :loading="retryChecksLoading"
+              @click="retrySubmissionChecks"
+            >
+              {{ $t('submission.retry') }}
+            </Button>
           </div>
           <div v-if="ticketDetail.ticketStatus === 'FAILED' && ticketDetail.statusMessage" class="ticket-overview__error">
             <Icon type="ios-alert-outline" />
@@ -516,7 +529,7 @@
             >
               <div>
                 <span>{{ stepNodeLabel(activity) }}</span>
-                <strong>{{ activity.activityTitle }}</strong>
+                <strong>{{ stepTitleText(activity) }}</strong>
               </div>
               <div>
                 <span>{{ $t('chu-li-ren') }}</span>
@@ -534,7 +547,7 @@
         </div>
       </section>
 
-      <section v-if="ticketType === 'DM_QUERY' || ticketType === 'DM_CHANGE'" class="page-section ticket-sql-section">
+      <section v-if="(ticketType === 'DM_QUERY' || ticketType === 'DM_CHANGE') && !ticketDetail.ticketType" class="page-section ticket-sql-section">
         <div class="ticket-sql-toolbar">
           <div class="ticket-sql-toolbar__meta">
             <div class="page-section__title">{{ $t('sql-nei-rong') }}</div>
@@ -561,17 +574,21 @@
             </Button>
             <Button type="primary" ghost v-if="ticketDetail.rollBackSql" @click="handleShowRollbackSqlModal">
               {{ $t('cha-kan-hui-gun-sql') }}
+            </Button>
+            <!-- C10 M2 (design D6 色阶): 恢复类型 Tag + 恒常「未演练」伴随标注(红线 3——
+                 recoveryVerified 是读时常量 false,平台无恢复物验证/演练机制,不造已验证幻觉)。
+                 Tag 平级放在工具条上,不嵌进按钮——primary/ghost 按钮皮肤对 span 的级联染色
+                 会吞掉 Tag 自身文字色,实色 Tag 变成无字的纯色块 -->
+            <template v-if="ticketDetail.rollBackSql">
               <Tag v-if="ticketDetail.rollBackSqlGenerated" size="small" color="warning">{{ $t('xi-tong-sheng-cheng') }}</Tag>
               <Tag v-else size="small" color="success">{{ $t('shen-qing-ren-tian-xie') }}</Tag>
-              <!-- C10 M2 (design D6 色阶): 恢复类型 Tag + 恒常「未演练」伴随标注(红线 3——
-                   recoveryVerified 是读时常量 false,平台无恢复物验证/演练机制,不造已验证幻觉) -->
               <Tag v-if="ticketDetail.recoveryType" size="small" :color="recoveryTagColor(ticketDetail.recoveryType)">
                 {{ $t(recoveryLabelI18n(ticketDetail.recoveryType)) }}
               </Tag>
               <Tag v-if="ticketDetail.recoveryType && ticketDetail.recoveryVerified === false" size="small" color="default">
                 {{ $t('recovery-unverified') }}
               </Tag>
-            </Button>
+            </template>
             <Button type="primary" ghost v-if="ticketDetail.impactScopeText" @click="showImpactScopeModal = true">
               <Icon type="ios-information-circle-outline" />
               {{ $t('impact-scope') }}
@@ -585,23 +602,119 @@
           @reach-bottom="loadNextTicketSqlContent"
         />
       </section>
-      <section v-if="ticketDetail.ticketType && v2GroupList.length" class="page-section gov-v2-group-section">
-        <div class="page-section__title">{{ $t('gov-v2-group-list') }}</div>
+      <section v-if="ticketDetail.ticketType" class="page-section gov-v2-group-section">
+        <div class="ticket-sql-toolbar">
+          <div class="ticket-sql-toolbar__meta">
+            <div class="page-section__title">{{ $t('sqlExecution.groupedSqlTitle') }}</div>
+            <span v-if="ticketDetail.ticketMessage" class="parse-error-msgContent">{{ ticketDetail.ticketMessage }}</span>
+          </div>
+          <div class="ticket-sql-toolbar__actions">
+            <Button type="primary" ghost v-if="ticketDetail.rollBackSql" @click="handleShowRollbackSqlModal">
+              {{ $t('cha-kan-hui-gun-sql') }}
+            </Button>
+            <Button type="primary" ghost v-if="ticketDetail.impactScopeText" @click="showImpactScopeModal = true">
+              <Icon type="ios-information-circle-outline" />
+              {{ $t('impact-scope') }}
+            </Button>
+          </div>
+        </div>
         <div class="gov-v2-group-list">
           <div v-for="group in v2GroupList" :key="group.groupId" class="gov-v2-group-row">
             <div class="gov-v2-group-row__header">
               <div class="gov-v2-group-row__db">
+                <button
+                  type="button"
+                  class="gov-v2-group-row__toggle"
+                  :title="$t(groupCollapsed(group) ? 'wu-suo-seg-zhan-kai' : 'wu-suo-seg-shou-qi')"
+                  @click="toggleGroup(group)"
+                >
+                  <Icon :type="groupCollapsed(group) ? 'ios-arrow-forward' : 'ios-arrow-down'" />
+                </button>
                 <Icon type="ios-server-outline" />
-                <span>{{ group.dbName }}</span>
+                <strong class="gov-v2-group-row__db-label">{{ $t('sqlExecution.databaseNameLabel') }}：</strong>
+                <span class="gov-v2-group-row__db-name">{{ group.dbName }}</span>
               </div>
-              <span :class="['gov-v2-group-row__status', `is-${group.execStatus}`]">
-                {{ group.execStatus }}
-              </span>
+              <div class="gov-v2-group-row__state">
+                <span class="gov-v2-group-row__state-label">{{ $t('dang-qian-zhuang-tai') }}：</span>
+                <span :class="['gov-v2-group-row__status', `is-${group.execStatus}`]">{{ groupExecStatusText(group) }}</span>
+              </div>
+              <div class="gov-v2-group-row__tools">
+                <Button type="primary" ghost size="small" @click="handleShowGroupContent(group)">
+                  <Icon type="ios-eye-outline" />
+                  {{ $t('ticket-view-content') }}
+                </Button>
+                <Button type="primary" ghost size="small" @click="handleCopyGroupSql(group)">
+                  <Icon type="ios-copy-outline" />
+                  {{ $t('fu-zhi') }}
+                </Button>
+                <Button
+                  type="primary"
+                  ghost
+                  v-if="group.canEditInitialSql"
+                  size="small"
+                  :disabled="v2ResubmitLoading || v2GroupList.length <= 1"
+                  @click="confirmDeleteInitialGroup(group)"
+                >
+                  {{ $t('submission.deleteGroup') }}
+                </Button>
+                <Button type="primary" ghost size="small" @click="handleDownloadGroupSql(group)">
+                  <Icon type="ios-download-outline" />
+                  {{ $t('xia-zai') }}
+                </Button>
+              </div>
             </div>
-            <div class="gov-v2-group-row__body">
-              <div class="gov-v2-group-row__sql">
-                <read-only-editor :text="group.sqlContent" :ds-type="ticketDetail.dataSourceType" :max-height="200" />
+            <div v-show="!groupCollapsed(group)" class="gov-v2-group-row__body">
+              <div v-if="group.canEditInitialSql" class="gov-v2-group-row__sql">
+                <p class="gov-v2-group-row__detail">{{ $t('submission.initialEditHint') }}</p>
+                <read-only-editor
+                  v-model:text="initialCheckSqlMap[group.groupId]"
+                  :read-only="false"
+                  :ds-type="ticketDetail.dataSourceType"
+                  auto-height
+                  :max-height="240"
+                />
+                <div v-if="initialCheckErrorMap[group.groupId]" class="gov-v2-group-row__sql-failure">
+                  <div class="gov-v2-group-row__detail">
+                    <span>{{ $t('wu-suo-shi-bai-yuan-yin') }}: {{ initialCheckErrorMap[group.groupId] }}</span>
+                  </div>
+                </div>
+                <Button type="primary" ghost :loading="v2ResubmitLoading" @click="resubmitInitialChecks(group)">{{ $t('gov-v2-resubmit') }}</Button>
               </div>
+              <div
+                v-else-if="['PRECHECK_PENDING', 'PRECHECK_FAILED'].includes(ticketDetail.ticketStatus) && !group.execution"
+                class="gov-v2-group-row__sql"
+              >
+                <p class="gov-v2-group-row__detail">{{ $t('submission.pendingHint') }}</p>
+                <read-only-editor :text="group.sqlContent" :ds-type="ticketDetail.dataSourceType" auto-height :max-height="240" />
+              </div>
+              <div v-else-if="!group.execution" class="gov-v2-group-row__unavailable">
+                <p class="gov-v2-group-row__detail">
+                  {{ $t(group.executionModelVersion === 2 ? 'sqlExecution.executionUnavailable' : 'sqlExecution.legacyExecutionUnavailable') }}
+                </p>
+                <section data-execution-section="applied">
+                  <h4 class="panel-subheading">{{ $t('sqlExecution.appliedTitle') }}</h4>
+                  <p class="gov-v2-group-row__detail">{{ $t('sqlExecution.appliedEvidenceUnavailable') }}</p>
+                </section>
+                <section data-execution-section="pending">
+                  <h4 class="panel-subheading">{{ $t('sqlExecution.pendingTitle') }}</h4>
+                  <p class="gov-v2-group-row__detail">{{ $t('sqlExecution.pendingEvidenceUnavailable') }}</p>
+                </section>
+                <section class="gov-v2-group-row__sql">
+                  <h4 class="panel-subheading">{{ $t('sqlExecution.originalSqlTitle') }}</h4>
+                  <p class="gov-v2-group-row__detail">{{ $t('sqlExecution.originalSqlHint') }}</p>
+                  <read-only-editor :text="group.sqlContent" :ds-type="ticketDetail.dataSourceType" :max-height="200" />
+                </section>
+              </div>
+              <SqlExecutionUnits
+                v-if="group.execution"
+                :execution="group.execution"
+                :editable="canReviseExecutionGroup(group)"
+                :verify-enabled="canVerifyExecutionGroup(group)"
+                :draft-rows="executionDraftRows(group)"
+                :ds-type="ticketDetail.dataSourceType"
+                @update:draftRows="updateExecutionDraftRows(group, $event)"
+                @verify="openVerifyUnitModal(group, $event)"
+              />
               <!-- B6 M4 (design §6.8): collapsible segment/statement list — rendered ONLY for
                    segmented groups (exec_segments runtime ∨ precheck segments plan); pure-normal,
                    legacy and M1 flags-only groups keep the exact M1 chain below. The inline panel
@@ -688,48 +801,118 @@
                   <span class="ghost-route-msg">{{ route.message }}</span>
                 </div>
               </div>
-              <div v-if="group.execDetail" class="gov-v2-group-row__detail">
+              <!-- 预检失败时执行详情与预检原因携带的是同一段文本，只保留预检那一处 -->
+              <div v-if="group.execDetail && !initialCheckAttempted && !precheckErrorText(group)" class="gov-v2-group-row__detail">
                 <span>{{ $t('gov-v2-exec-detail') }}:</span>
                 <span>{{ group.execDetail }}</span>
               </div>
-              <div v-if="parsePrecheckResult(group.precheckResult)" class="gov-v2-group-row__precheck">
-                <span class="gov-v2-group-row__precheck-status">
-                  {{ $t('gov-v2-precheck-status') }}: {{ parsePrecheckResult(group.precheckResult).checkStatus }}
-                </span>
-                <span class="gov-v2-group-row__precheck-type">
-                  {{ parsePrecheckResult(group.precheckResult).changeType }}
-                </span>
+              <div v-for="failure in group.execution ? [] : group.sqlFailures || []" :key="failure.taskId" class="gov-v2-group-row__sql-failure">
+                <div class="gov-v2-group-row__detail">
+                  <span>{{ $t('xu-hao') }}: {{ failure.executeOrder }}</span>
+                  <span>{{ $t('wu-suo-shi-bai-yuan-yin') }}: {{ failure.errorMessage || '-' }}</span>
+                </div>
+                <read-only-editor :text="failure.execSql" :ds-type="ticketDetail.dataSourceType" :max-height="160" />
               </div>
-              <div v-if="ticketDetail.ticketStatus === 'REVISION' && group.execStatus === 'FAILED'" class="gov-v2-group-row__edit">
-                <Input v-model="v2ResubmitSqlMap[group.groupId]" type="textarea" :rows="6" :placeholder="$t('gov-v2-resubmit-placeholder')" />
+              <div v-if="parsePrecheckResult(group.precheckResult) && !initialCheckAttempted" class="gov-v2-group-row__precheck">
+                <div class="gov-v2-group-row__precheck-line">
+                  <span class="gov-v2-group-row__precheck-status">
+                    {{ $t('gov-v2-precheck-status') }}：{{ precheckStatusText(parsePrecheckResult(group.precheckResult)) }}
+                  </span>
+                  <span class="gov-v2-group-row__precheck-type">
+                    {{ $t('bian-geng-lei-xing') }}：{{ changeTypeText(parsePrecheckResult(group.precheckResult)) }}
+                  </span>
+                </div>
+                <!-- 预检失败的原因随预检结果一起持久化，重新进入详情页后仍要能看到；文本可能很长，独占一行 -->
+                <div v-if="precheckErrorText(group)" class="gov-v2-group-row__precheck-error">
+                  {{ $t('wu-suo-shi-bai-yuan-yin') }}：{{ precheckErrorText(group) }}
+                </div>
               </div>
+
+              <p
+                v-if="group.execStatus === 'FAILED' && ticketDetail.ticketStatus === 'REVISION' && group.executionModelVersion !== 2"
+                class="gov-v2-group-row__detail"
+              >
+                {{ $t('sqlExecution.legacyRevisionUnavailable') }}
+              </p>
               <div class="gov-v2-group-row__actions">
                 <Button
                   type="primary"
                   ghost
-                  v-if="group.execStatus === 'FAILED' && ticketDetail.canExecute"
+                  v-if="canRetryInitialExecution(group)"
+                  size="small"
+                  :loading="v2RetryLoading"
+                  @click="confirmRetryExecution(group)"
+                >
+                  {{ retryExecutionLabel(group) }}
+                </Button>
+                <Button
+                  type="primary"
+                  ghost
+                  v-if="
+                    group.execStatus === 'FAILED' &&
+                    !canRetryInitialExecution(group) &&
+                    ticketDetail.ticketStatus !== 'REVISION' &&
+                    group.execution?.status !== 'UNKNOWN' &&
+                    ticketDetail.canExecute &&
+                    executionGroupAvailable(group)
+                  "
                   size="small"
                   :loading="v2RetryLoading"
                   @click="handleRetryGroup(group.groupId)"
                 >
                   {{ $t('gov-v2-retry') }}
                 </Button>
-                <Button type="primary" ghost v-if="canReturnTicket" size="small" :loading="v2ReturnLoading" @click="showReturnTicketModal = true">
+                <Button
+                  type="primary"
+                  ghost
+                  v-if="canReturnTicket && group.canReturnForRevision"
+                  size="small"
+                  :loading="v2ReturnLoading"
+                  @click="showReturnTicketModal = true"
+                >
                   {{ $t('gov-v2-return-for-revision') }}
                 </Button>
                 <Button
                   type="primary"
                   ghost
-                  v-if="ticketDetail.ticketStatus === 'REVISION' && group.execStatus === 'FAILED'"
+                  v-if="canReviseExecutionGroup(group)"
                   size="small"
                   :loading="v2ResubmitLoading"
                   @click="openResubmitModal(group.groupId)"
                 >
                   {{ $t('gov-v2-resubmit') }}
                 </Button>
+                <Dropdown
+                  v-if="canAdminRepairGroup(group)"
+                  trigger="click"
+                  transfer
+                  placement="bottom-end"
+                  @on-click="openAdminRepair($event, group)"
+                >
+                  <Button type="primary" ghost size="small">
+                    {{ $t('ticketAdminRepair.groupMenu') }}
+                    <Icon type="ios-arrow-down" />
+                  </Button>
+                  <template #list>
+                    <DropdownMenu>
+                      <DropdownItem name="SUCCESS">{{ $t('ticketAdminRepair.action.GROUP_SUCCESS') }}</DropdownItem>
+                      <DropdownItem name="FAILED">{{ $t('ticketAdminRepair.action.GROUP_FAILED') }}</DropdownItem>
+                      <DropdownItem name="RETRY">{{ $t('ticketAdminRepair.action.GROUP_RETRY') }}</DropdownItem>
+                    </DropdownMenu>
+                  </template>
+                </Dropdown>
               </div>
             </div>
           </div>
+        </div>
+      </section>
+      <section v-if="canAdminRepairTicket" class="page-section">
+        <div class="page-section__title">{{ $t('ticketAdminRepair.title') }}</div>
+        <p class="ticket-admin-repair-hint">{{ $t('ticketAdminRepair.hint') }}</p>
+        <div class="ticket-admin-repair-actions">
+          <Button type="primary" ghost @click="openAdminRepair('RETRY')">{{ $t('ticketAdminRepair.action.TICKET_RETRY') }}</Button>
+          <Button type="primary" ghost @click="openAdminRepair('DONE')">{{ $t('ticketAdminRepair.action.TICKET_DONE') }}</Button>
+          <Button type="error" ghost @click="openAdminRepair('CANCELLED')">{{ $t('ticketAdminRepair.action.TICKET_CANCELLED') }}</Button>
         </div>
       </section>
       <section v-if="ticketType === 'DATA_SOURCE_AUTH'" class="page-section ticket-auth-section">
@@ -771,6 +954,58 @@
         </div>
       </section>
     </div>
+    <!-- 右下角悬浮刷新：SQL/执行明细可能非常长，刷新入口不随内容滚动 -->
+    <div class="page-shell__fab">
+      <Button class="page-shell__fab-btn" :loading="loading" @click="getTicketDetail('refresh')">
+        <Icon v-if="!loading" type="ios-refresh" />
+        {{ $t('shua-xin') }}
+      </Button>
+    </div>
+    <CCModal v-model="showAdminRepair" :title="adminRepairTitle" :footer-hide="true">
+      <p class="ticket-admin-repair-hint">{{ adminRepairEffect }}</p>
+      <label for="ticket-admin-repair-reason">{{ $t('ticketAdminRepair.reasonLabel') }}</label>
+      <Input
+        id="ticket-admin-repair-reason"
+        v-model="adminRepairReason"
+        type="textarea"
+        :rows="3"
+        :maxlength="500"
+        show-word-limit
+        :placeholder="$t('ticketAdminRepair.reasonPlaceholder')"
+      />
+      <template #footer>
+        <Button :disabled="adminRepairing" @click="showAdminRepair = false">{{ $t('qu-xiao') }}</Button>
+        <Button type="primary" :disabled="!adminRepairReason.trim()" :loading="adminRepairing" @click="submitAdminRepair">{{ $t('que-ren') }}</Button>
+      </template>
+    </CCModal>
+    <CCModal v-model="showVerifyUnitModal" :title="$t('sqlExecution.verify')" :footer-hide="true">
+      <p class="ticket-admin-repair-hint">{{ $t('sqlExecution.verifyHint') }}</p>
+      <div class="verify-unit__sql">
+        <read-only-editor :text="verifyUnitSql" :ds-type="ticketDetail.dataSourceType" :max-height="160" />
+      </div>
+      <label class="verify-unit__label">{{ $t('sqlExecution.decision') }}</label>
+      <RadioGroup v-model="verifyDecision" class="verify-unit__decisions">
+        <Radio v-for="option in verifyDecisions" :key="option" :label="option">
+          {{ $t(`sqlExecution.decisionLabel.${option}`) }}
+        </Radio>
+      </RadioGroup>
+      <label class="verify-unit__label" for="verify-unit-reason">{{ $t('sqlExecution.reason') }}</label>
+      <Input
+        id="verify-unit-reason"
+        v-model="verifyReason"
+        type="textarea"
+        :rows="3"
+        :maxlength="500"
+        show-word-limit
+        :placeholder="$t('sqlExecution.reasonPlaceholder')"
+      />
+      <template #footer>
+        <Button :disabled="verifyUnitSubmitting" @click="showVerifyUnitModal = false">{{ $t('qu-xiao') }}</Button>
+        <Button type="primary" :disabled="!verifyReason.trim()" :loading="verifyUnitSubmitting" @click="submitVerifyUnit">
+          {{ $t('sqlExecution.saveVerification') }}
+        </Button>
+      </template>
+    </CCModal>
     <CCModal v-model="showApprovalModal" :title="$t('shen-pi')" :closable="false">
       <Form>
         <FormItem :label="$t('yi-jian')">
@@ -848,20 +1083,34 @@
         <Button @click="showImpactScopeModal = false">{{ $t('guan-bi') }}</Button>
       </template>
     </CCModal>
-    <CCModal v-model="showTicketContentModal" :title="$t('gong-dan-nei-rong')" width="80vw" centered :draggable="false" class="responsive-sql-modal">
+    <CCModal
+      v-model="showTicketContentModal"
+      :title="selectedSqlGroup ? $t('sqlExecution.groupSqlTitle', { db: selectedSqlGroup.dbName }) : $t('gong-dan-nei-rong')"
+      width="80vw"
+      centered
+      :draggable="false"
+      class="responsive-sql-modal"
+    >
       <read-only-editor
-        :text="ticketSqlContent"
+        :text="selectedSqlGroup ? groupSqlContent(selectedSqlGroup) : ticketSqlContent"
         key="ticket-sql-content-modal"
         :max-height="500"
         :ds-type="ticketDetail.dataSourceType"
-        @reach-bottom="loadNextTicketSqlContent"
+        @reach-bottom="selectedSqlGroup || loadNextTicketSqlContent()"
       />
       <template #footer>
-        <Button type="primary" :loading="sqlContentAction === 'copy'" @click="handleCopyTicketSql">
+        <Button
+          type="primary"
+          :loading="sqlContentAction === 'copy'"
+          @click="selectedSqlGroup ? handleCopyGroupSql(selectedSqlGroup) : handleCopyTicketSql()"
+        >
           <Icon type="ios-copy-outline" />
           {{ $t('fu-zhi') }}
         </Button>
-        <Button :loading="sqlContentAction === 'download'" @click="handleDownloadTicketSql">
+        <Button
+          :loading="sqlContentAction === 'download'"
+          @click="selectedSqlGroup ? handleDownloadGroupSql(selectedSqlGroup) : handleDownloadTicketSql()"
+        >
           <Icon type="ios-download-outline" />
           {{ $t('xia-zai') }}
         </Button>
@@ -1054,6 +1303,7 @@
 
 <script>
 import appLogger from '@/utils/logger';
+import { isEqual } from '@/utils/lodash';
 import { mapState } from 'vuex';
 import { TICKET_PROCESS_STATUS } from '@/const';
 import ReadOnlyEditor from '@/components/editor/ReadOnlyEditor';
@@ -1062,12 +1312,35 @@ import { isCk, isMongoDB, RULE_WARN_LEVEL } from '@/utils';
 import GhostGroupPanel from './components/GhostGroupPanel.vue';
 import DmlBatchGroupPanel from './components/DmlBatchGroupPanel.vue';
 import DingBridgeOutboundPanel from '@/components/function/DingBridgeOutboundPanel.vue';
+import SqlExecutionUnits from '@/components/function/SqlExecutionUnits.vue';
 import { SEGMENT_STATUS_I18N, segmentRangeI18n } from '@/const/ghost';
 import { segmentTypeBadgeI18n, mapDmlBatchSegmentError } from '@/const/dmlBatch';
 import { recoveryTagColor, recoveryLabelI18n, recoveryNoteI18n } from '@/const/recoveryType';
 
 const TICKET_AUTO_REFRESH_INTERVAL_MS = 5000;
 const TICKET_TERMINAL_STATUSES = new Set(['REJECTED', 'FINISHED', 'CLOSED', 'CANCELED', 'FAILED']);
+const TICKET_ADMIN_REPAIRABLE_STATUSES = ['WAIT_EXEC', 'RUNNING', 'EXEC_FAIL', 'EXEC_PAUSE', 'REVISION'];
+
+// Responses belong to different detail endpoints. Patch only their own fields so a base-info
+// refresh cannot remove SQL detail, and equal arrays/objects keep their existing references.
+function patchTicketFields(target, source) {
+  for (const [key, value] of Object.entries(source)) {
+    if (!isEqual(target[key], value)) {
+      target[key] = value;
+    }
+  }
+}
+
+function retainTicketRows(current, incoming, idKey) {
+  const previous = new Map(current.map((row) => [row[idKey], row]));
+  return incoming.map((row) => {
+    const oldRow = previous.get(row[idKey]);
+    if (isEqual(oldRow, row)) {
+      return oldRow;
+    }
+    return row;
+  });
+}
 
 const dmlExplainChange = (row) => ({
   actions: [...(row.actions || [])].sort(),
@@ -1139,7 +1412,8 @@ export default {
     ReadOnlyEditor,
     GhostGroupPanel,
     DmlBatchGroupPanel,
-    DingBridgeOutboundPanel
+    DingBridgeOutboundPanel,
+    SqlExecutionUnits
   },
   mixins: [copyMixin],
   data() {
@@ -1284,6 +1558,7 @@ export default {
       showImpactScopeModal: false,
       showTicketContentModal: false,
       sqlContentAction: '',
+      selectedSqlGroup: null,
       showApprovalModal: false,
       approvalData: {
         action: 'approve',
@@ -1338,10 +1613,22 @@ export default {
       ticketType: '',
       authList: [],
       v2GroupList: [],
-      v2GroupLoading: false,
       v2RetryLoading: false,
+      showAdminRepair: false,
+      adminRepairing: false,
+      adminRepairAction: '',
+      adminRepairGroup: null,
+      adminRepairReason: '',
+      // 执行结果异常（FAILED/UNKNOWN）时的申请人核实：只有他能确认语句是否已经生效
+      showVerifyUnitModal: false,
+      verifyUnitSubmitting: false,
+      verifyUnitGroup: null,
+      verifyUnit: null,
+      verifyDecision: 'APPLIED',
+      verifyReason: '',
       v2ReturnLoading: false,
       v2ResubmitLoading: false,
+      v2ResubmitExecutionMap: {},
       v2ReturnReason: '',
       showReturnTicketModal: false,
       v2ResubmitReason: '',
@@ -1349,9 +1636,12 @@ export default {
       showResubmitModal: false,
       v2ResubmitGroupId: null,
       v2ResubmitSqlMap: {},
+      v2ResubmitUnitsMap: {},
       // B6 M4: per-group user overrides of the segment list collapse state (groupId → boolean);
       // an absent entry falls back to the status-derived default in segmentsOpen()
       segmentsExpanded: {},
+      // per-group user overrides of the whole database-block collapse state (groupId → boolean)
+      groupsCollapsed: {},
       releaseSummary: null,
       // B7 N3: the window-crash manual-verdict modal (design §7.4 — RERUN_BATCH/SKIP_BATCH over an
       // UNRESOLVED DML_BATCH segment; submit = retryGroup with the additive dmlBatchResolution)
@@ -1363,7 +1653,15 @@ export default {
       dmlResolutionGroup: null,
       dmlResolutionSeg: null,
       // 钉钉审批桥接(task 10-09):手动重发 in-flight 标记
-      bridgeReissuing: false
+      bridgeReissuing: false,
+      retryChecksLoading: false,
+      initialCheckSqlMap: {},
+      // Resubmit/precheck failures land on the group they belong to (keyed by groupId), so a
+      // multi-database ticket does not make the applicant hunt through toast popups.
+      initialCheckErrorMap: {},
+      // Once edited SQL is resubmitted, the verdict persisted from the previous submit describes
+      // text that no longer exists; hide it until a fresh group list confirms the new state.
+      initialCheckAttempted: false
     };
   },
   async mounted() {
@@ -1617,6 +1915,42 @@ export default {
         return false;
       }
       return (this.page - 1) * this.pageSize + this.selectedAutoExecTaskIndex < this.total - 1;
+    },
+    isTicketAdministrator() {
+      const info = this.userInfo || {};
+      return info.accountType === 'PRIMARY_ACCOUNT' || info.isMaintainer === true;
+    },
+    // 镜像后端 GovTicketAdminRepairService.REPAIRABLE；已执行完毕(FINISHED)的工单状态锁定，不提供任何强制处理入口。
+    canAdminRepairTicket() {
+      return this.v2GroupList.length > 0 && this.isTicketAdministrator && TICKET_ADMIN_REPAIRABLE_STATUSES.includes(this.ticketDetail.ticketStatus);
+    },
+    adminRepairKey() {
+      if (this.adminRepairGroup) return `GROUP_${this.adminRepairAction}`;
+      return `TICKET_${this.adminRepairAction}`;
+    },
+    adminRepairTitle() {
+      if (!this.adminRepairAction) return '';
+      return this.$t(`ticketAdminRepair.action.${this.adminRepairKey}`);
+    },
+    adminRepairEffect() {
+      if (!this.adminRepairAction) return '';
+      return this.$t(`ticketAdminRepair.effect.${this.adminRepairKey}`);
+    },
+    canReturnTicket() {
+      return (
+        this.myAuth.includes('RDP_WORKER_ORDER_REQUEST') &&
+        this.v2GroupList.some((group) => group.canReturnForRevision) &&
+        this.v2GroupList.every((group) => !group.execution || !['RUNNING', 'WAIT_EXEC'].includes(group.execution.status))
+      );
+    },
+    verifyDecisions() {
+      return ['APPLIED', 'NOT_APPLIED', 'PARTIAL'];
+    },
+    verifyUnitSql() {
+      if (!this.verifyUnit) return '';
+      return this.verifyUnit.unit.statements
+        .map((statement) => (statement.sql.trim().endsWith(';') ? statement.sql.trim() : statement.sql.trim() + '\n;'))
+        .join('\n');
     }
   },
   watch: {
@@ -1624,18 +1958,20 @@ export default {
       if (!items.some((item) => item.activityTitle === this.analysisResultTab)) {
         this.analysisResultTab = items[0]?.activityTitle || '';
       }
-    },
-    canReturnTicket() {
-      const status = this.ticketDetail.ticketStatus;
-      const hasFailedGroup = this.v2GroupList.some((g) => g.execStatus === 'FAILED');
-      const isOwner = this.userInfo && this.ticketDetail.ownerUid && this.userInfo.uid === this.ticketDetail.ownerUid;
-      return (status === 'EXEC_FAIL' || status === 'WAIT_EXEC') && hasFailedGroup && isOwner;
     }
   },
   methods: {
     isCk,
     isMongoDB,
     handleBack() {
+      if (this.$route.query.from === 'ledger') {
+        this.$router.push('/dbChange/ledger');
+        return;
+      }
+      if (this.$route.query.from === 'release' && this.$route.query.releaseId) {
+        this.$router.push(`/dbChange/release/${this.$route.query.releaseId}`);
+        return;
+      }
       this.$router.push('/ticket');
     },
     autoExecJobStatusText(status) {
@@ -1750,6 +2086,17 @@ export default {
     },
     stepNodeLabel(activity) {
       return this.isExecutionActivity(activity) ? this.$t('ticket-exec-step') : this.$t('shen-pi-jie-dian');
+    },
+    // The backend stores the three execution phases as the raw enum in activityTitle (unlike
+    // ticketStageTitle, which arrives pre-translated), so map them to their own labels here.
+    stepTitleText(activity) {
+      const keyMap = {
+        EXECUTION_PREPARATION: 'ticket-execution-preparation',
+        EXECUTION_DISPATCH: 'ticket-execution-dispatch',
+        EXECUTION_RUNNING: 'ticket-execution-running'
+      };
+      const key = keyMap[activity.activityTitle];
+      return key ? this.$t(key) : activity.activityTitle;
     },
     stepStatusText(activity) {
       const statusMap = this.isExecutionActivity(activity) ? this.executionActivityStatus : this.activityStatus;
@@ -2003,6 +2350,8 @@ export default {
 
       try {
         await this.getTicketDetail('auto');
+      } catch (error) {
+        appLogger.debug('Ticket auto refresh failed', error);
       } finally {
         this.scheduleTicketAutoRefresh();
       }
@@ -2159,19 +2508,20 @@ export default {
         }
       }
     },
-    async queryAutoExecJobInfo() {
+    async queryAutoExecJobInfo(modal = true) {
       const res = await this.$services.dmTicketQueryAutoExecJobInfo({
         data: {
           ticketId: this.ticketId
-        }
+        },
+        modal
       });
 
       if (res.success) {
-        this.autoExecJobInfo = res.data;
+        patchTicketFields(this, { autoExecJobInfo: res.data });
         this.autoExecTaskColumns = res.data.enableTransactional ? this.autoExecTaskColumnsWithTrans : this.autoExecTaskColumnsWithoutTrans;
       }
     },
-    async queryAutoExecTaskList(targetPage = this.page) {
+    async queryAutoExecTaskList(targetPage = this.page, modal = true) {
       const res = await this.$services.dmTicketQueryAutoExecTaskList({
         data: {
           ticketId: this.ticketId,
@@ -2179,11 +2529,12 @@ export default {
             pageNum: targetPage,
             pageSize: this.pageSize
           }
-        }
+        },
+        modal
       });
 
       if (res.success) {
-        this.autoExecTaskList = res.data.records;
+        patchTicketFields(this, { autoExecTaskList: retainTicketRows(this.autoExecTaskList, res.data.records, 'taskId') });
         this.page = res.data.current;
         this.pageSize = res.data.size;
         this.total = res.data.total;
@@ -2227,7 +2578,30 @@ export default {
       this.showRollbackSqlModal = true;
     },
     handleShowTicketContentModal() {
+      this.selectedSqlGroup = null;
       this.showTicketContentModal = true;
+    },
+    groupSqlContent(group) {
+      return group.execution?.fullSql || group.sqlContent || '';
+    },
+    handleShowGroupContent(group) {
+      this.selectedSqlGroup = group;
+      this.showTicketContentModal = true;
+    },
+    async handleCopyGroupSql(group) {
+      const content = this.groupSqlContent(group);
+      if (content) await this.copyText(content);
+    },
+    handleDownloadGroupSql(group) {
+      const content = this.groupSqlContent(group);
+      if (!content) return;
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `ticket-${this.ticketDetail.id || this.ticketId}-group-${group.groupId}.sql`;
+      link.click();
+      URL.revokeObjectURL(url);
     },
     async loadFullTicketSql() {
       const chunks = [];
@@ -2291,15 +2665,18 @@ export default {
         ticketId: this.ticketId,
         refreshCache: type === 'refresh'
       };
-      const res = await this.$services.rdpTicketQueryTicketBaseInfo({ data, modal: showLoading });
-
-      if (showLoading) {
-        this.loading = false;
+      let res;
+      try {
+        res = await this.$services.rdpTicketQueryTicketBaseInfo({ data, modal: showLoading });
+      } finally {
+        if (showLoading) {
+          this.loading = false;
+        }
       }
       if (res.success) {
         this.ticketType = res.data?.approBiz;
-        this.ticketDetail = res.data;
-        this.ticketDetail.ticketProcessVOList.forEach((item) => {
+        const baseInfo = res.data;
+        baseInfo.ticketProcessVOList.forEach((item) => {
           item.execUserName = '';
           item.execMsg = '';
           if (item.stageContext) {
@@ -2314,6 +2691,13 @@ export default {
             item.execUserNameList = [systemHandler];
           }
         });
+        baseInfo.ticketProcessVOList = retainTicketRows(this.ticketDetail.ticketProcessVOList || [], baseInfo.ticketProcessVOList, 'ticketProcessId');
+        // ticketMessage is also returned by the SQL-detail endpoint; keep its last value until
+        // that endpoint responds instead of temporarily restoring the base-info default.
+        if (['DM_QUERY', 'DM_CHANGE'].includes(baseInfo.approBiz)) {
+          delete baseInfo.ticketMessage;
+        }
+        patchTicketFields(this.ticketDetail, baseInfo);
         const processSteps = this.ticketDetail.ticketProcessVOList || [];
         const validStepKeys = new Set(['CREATE', ...processSteps.map((process) => String(process.ticketProcessId))]);
         if (!this.ticketStepManuallySelected || !validStepKeys.has(this.selectedStepKey)) {
@@ -2325,10 +2709,13 @@ export default {
 
         switch (res.data?.approBiz) {
           case 'DATA_SOURCE_AUTH':
-            const resAuth = await this.$services.rdpTicketQueryDataSourceAuthTicketDetail({ data: { ticketId: this.ticketId } });
+            const resAuth = await this.$services.rdpTicketQueryDataSourceAuthTicketDetail({
+              data: { ticketId: this.ticketId },
+              modal: showLoading
+            });
             if (resAuth.success) {
-              this.ticketDetail.applyAuths = resAuth.data.applyAuths;
-              this.authList = resAuth.data.applyAuths;
+              patchTicketFields(this.ticketDetail, { applyAuths: resAuth.data.applyAuths });
+              patchTicketFields(this, { authList: resAuth.data.applyAuths });
             }
             break;
           case 'DM_QUERY':
@@ -2337,16 +2724,19 @@ export default {
             const resQuery = await this.$services.dmTicketQueryQueryTicketDetail({
               data: {
                 ticketId: this.ticketId
-              }
+              },
+              modal: showLoading
             });
             if (resQuery.success) {
-              this.noPassedRuleList = resQuery.data.checkedList || [];
-              this.analysisBehaviors = resQuery.data.behaviors || [];
+              patchTicketFields(this, {
+                noPassedRuleList: resQuery.data.checkedList || [],
+                analysisBehaviors: resQuery.data.behaviors || []
+              });
               this.analysisSqlCount = resQuery.data.totalCount ?? null;
               this.autoExec = resQuery.data.autoExec;
               if (resQuery.data?.autoExec) {
-                await this.queryAutoExecJobInfo();
-                await this.queryAutoExecTaskList();
+                await this.queryAutoExecJobInfo(showLoading);
+                await this.queryAutoExecTaskList(this.page, showLoading);
               }
               this.ticketDetail.ticketMessage = resQuery.data?.ticketMessage || '';
               this.ticketDetail.rollBackSql = resQuery.data?.rollBackSql || '';
@@ -2363,7 +2753,7 @@ export default {
               this.ticketDetail.attachmentId = resQuery.data?.attachmentId;
               this.ticketDetail.attachmentFileName = resQuery.data?.attachmentFileName || '';
               this.ticketDetail.attachmentFileSize = resQuery.data?.attachmentFileSize || 0;
-              if (initializeSqlContent) {
+              if (initializeSqlContent && !this.ticketDetail.ticketType) {
                 await this.loadTicketSqlContent();
                 this.ticketSqlContentInitialized = true;
               }
@@ -2373,36 +2763,186 @@ export default {
             break;
         }
         if (this.ticketDetail.ticketType) {
-          await this.loadV2GroupList();
+          await this.loadV2GroupList(type === 'auto');
         }
         if (this.ticketType === 'DM_PROD_RELEASE') {
           await this.loadReleaseSummary();
         }
       }
     },
-    async loadV2GroupList() {
+    async loadV2GroupList(automatic = false) {
       if (!this.ticketDetail.ticketType) {
         return;
       }
-      this.v2GroupLoading = true;
-      try {
-        const res = await this.$services.dbChangeV2GroupList({
-          data: { ticketId: this.ticketId },
-          modal: false
-        });
-        if (res.success) {
-          this.v2GroupList = res.data || [];
-          // Pre-populate the resubmit SQL map with current group SQL for REVISION editing
-          const sqlMap = {};
-          for (const g of this.v2GroupList) {
-            if (g.execStatus === 'FAILED') {
-              sqlMap[g.groupId] = g.sqlContent || '';
+      const res = await this.$services.dbChangeV2GroupList({
+        data: { ticketId: this.ticketId },
+        modal: false
+      });
+      if (res.success) {
+        const incomingGroups = res.data || [];
+        // Seed drafts before publishing editable rows, including synchronous editor watchers.
+        for (const group of incomingGroups) {
+          if (group.canEditInitialSql && !Object.prototype.hasOwnProperty.call(this.initialCheckSqlMap, group.groupId)) {
+            this.initialCheckSqlMap[group.groupId] = group.acceptedSql || group.sqlContent;
+          }
+        }
+        patchTicketFields(this, { v2GroupList: retainTicketRows(this.v2GroupList, incomingGroups, 'groupId') });
+        // Background polling must not overwrite SQL the applicant is currently editing.
+        if (automatic === true) {
+          for (const group of this.v2GroupList) {
+            if (this.canReviseExecutionGroup(group) && !Object.prototype.hasOwnProperty.call(this.v2ResubmitSqlMap, group.groupId)) {
+              this.v2ResubmitSqlMap[group.groupId] = group.acceptedSql || group.execution.editableSql || '';
+              this.v2ResubmitUnitsMap[group.groupId] = this.initialExecutionDraftRows(group);
+              this.v2ResubmitExecutionMap[group.groupId] = this.executionRevisionIdentity(group);
             }
           }
-          this.v2ResubmitSqlMap = sqlMap;
+        } else {
+          const sqlMap = {};
+          for (const g of this.v2GroupList) {
+            if (this.canReviseExecutionGroup(g)) {
+              sqlMap[g.groupId] = g.acceptedSql || g.execution.editableSql || '';
+              this.v2ResubmitUnitsMap[g.groupId] = this.initialExecutionDraftRows(g);
+              this.v2ResubmitExecutionMap[g.groupId] = this.executionRevisionIdentity(g);
+            }
+          }
+          patchTicketFields(this, { v2ResubmitSqlMap: sqlMap });
+        }
+      }
+    },
+    canRetryInitialExecution(group) {
+      const execution = group.execution;
+      if (
+        this.ticketDetail.ticketType !== 'PRE_DDL' ||
+        !['EXEC_FAIL', 'RUNNING'].includes(this.ticketDetail.ticketStatus) ||
+        group.execStatus !== 'FAILED' ||
+        !group.canVerifyExecution ||
+        !this.myAuth.includes('RDP_WORKER_ORDER_REQUEST') ||
+        !execution ||
+        execution.activeAttemptId ||
+        !['FAILED', 'ROLLED_BACK', 'USER_ROLLED_BACK'].includes(execution.status)
+      )
+        return false;
+      if (execution.units.some((row) => ['UNKNOWN', 'RUNNING'].includes(row.status))) return false;
+      const boundary = execution.units.find((row) => !['SUCCESS', 'SKIPPED_VERIFIED'].includes(row.status));
+      // 核实为“人工确认已生效”后，故障单元被锁定，续跑边界落到后续尚未执行的单元；它必然是 PENDING，
+      // 若只认失败态，用户核实完就再无继续执行入口。
+      return !!boundary && ['FAILED', 'ROLLED_BACK', 'USER_ROLLED_BACK', 'PENDING'].includes(boundary.status);
+    },
+    /**
+     * 续跑边界落在尚未执行的单元时，按钮表达的是“从断点继续跑后续语句”，而不是重试那条已确认生效的失败语句；
+     * 两种文案分开，避免用户以为会重复执行已核实的语句。
+     */
+    retryExecutionLabel(group) {
+      const boundary = this.executionResumeBoundary(group);
+      const key = boundary && boundary.status === 'PENDING' ? 'sqlExecution.continueExecution' : 'sqlExecution.retryExecution';
+      return this.$t(key);
+    },
+    retryExecutionConfirmText(group) {
+      const boundary = this.executionResumeBoundary(group);
+      const key = boundary && boundary.status === 'PENDING' ? 'sqlExecution.continueExecutionConfirm' : 'sqlExecution.retryExecutionConfirm';
+      return this.$t(key);
+    },
+    executionResumeBoundary(group) {
+      if (!group.execution) return null;
+      return group.execution.units.find((row) => !['SUCCESS', 'SKIPPED_VERIFIED'].includes(row.status)) || null;
+    },
+    confirmRetryExecution(group) {
+      if (this.v2RetryLoading || !this.canRetryInitialExecution(group)) return;
+      this.$Modal.confirm({
+        title: this.retryExecutionLabel(group),
+        content: this.retryExecutionConfirmText(group),
+        loading: true,
+        onOk: async () => {
+          try {
+            if (!this.canRetryInitialExecution(group) || this.v2RetryLoading) return;
+            this.v2RetryLoading = true;
+            const boundary = this.executionResumeBoundary(group);
+            const res = await this.$services.dbChangeV2RetryExecutionUnit({
+              data: {
+                planId: group.execution.planId,
+                expectedRevision: group.execution.revision,
+                unitId: boundary.unit.unitId
+              }
+            });
+            if (res.success) await this.getTicketDetail('auto');
+          } finally {
+            this.v2RetryLoading = false;
+            this.$Modal.remove();
+          }
+        }
+      });
+    },
+    canAdminRepairGroup(group) {
+      return this.canAdminRepairTicket && group.execStatus !== 'SUCCESS';
+    },
+    canVerifyExecutionGroup(group) {
+      const execution = group.execution;
+      if (!execution || !group.canVerifyExecution || !this.myAuth.includes('RDP_WORKER_ORDER_REQUEST')) return false;
+      if (!['FAILED', 'UNKNOWN'].includes(execution.status) || execution.activeAttemptId) return false;
+      return execution.units.some((row) => ['FAILED', 'UNKNOWN'].includes(row.status));
+    },
+    openVerifyUnitModal(group, unitRow) {
+      if (this.verifyUnitSubmitting || !this.canVerifyExecutionGroup(group)) return;
+      this.verifyUnitGroup = group;
+      this.verifyUnit = unitRow;
+      this.verifyDecision = 'APPLIED';
+      this.verifyReason = '';
+      this.showVerifyUnitModal = true;
+    },
+    async submitVerifyUnit() {
+      const group = this.verifyUnitGroup;
+      const unitId = this.verifyUnit?.unit?.unitId;
+      const reason = this.verifyReason.trim();
+      if (this.verifyUnitSubmitting || !group || !unitId || !reason) return;
+      this.verifyUnitSubmitting = true;
+      try {
+        const res = await this.$services.dbChangeV2VerifyExecutionUnit({
+          data: {
+            planId: group.execution.planId,
+            expectedRevision: group.execution.revision,
+            unitId,
+            decision: this.verifyDecision,
+            reason
+          }
+        });
+        if (res.success) {
+          this.$Message.success(this.$t('sqlExecution.verificationSaved'));
+          this.showVerifyUnitModal = false;
+          this.verifyUnitGroup = null;
+          this.verifyUnit = null;
+          await this.getTicketDetail('auto');
+          await this.loadV2GroupList(true);
         }
       } finally {
-        this.v2GroupLoading = false;
+        this.verifyUnitSubmitting = false;
+      }
+    },
+    openAdminRepair(action, group = null) {
+      this.adminRepairAction = action;
+      this.adminRepairGroup = group;
+      this.adminRepairReason = '';
+      this.showAdminRepair = true;
+    },
+    async submitAdminRepair() {
+      const reason = this.adminRepairReason.trim();
+      if (this.adminRepairing || !reason) return;
+      this.adminRepairing = true;
+      const data = { action: this.adminRepairAction, reason };
+      if (this.adminRepairGroup) {
+        data.groupId = this.adminRepairGroup.groupId;
+      } else {
+        data.ticketId = Number(this.ticketId);
+      }
+      try {
+        const res = await this.$services.dbChangeV2AdminRepair({ data });
+        if (res.success) {
+          this.showAdminRepair = false;
+          this.$Message.success(this.$t('ticketAdminRepair.done'));
+          await this.getTicketDetail();
+          await this.loadV2GroupList();
+        }
+      } finally {
+        this.adminRepairing = false;
       }
     },
     async handleRetryGroup(groupId) {
@@ -2414,7 +2954,8 @@ export default {
       // RESOLUTION_REQUIRED) — intercept into the adjudication modal. The modal is DM_GHOST_EXEC
       // -gated (裁决 #15); a read-only user gets the guidance message instead of a doomed request.
       const group = this.v2GroupList.find((g) => g.groupId === groupId);
-      const unresolvedSeg = group ? this.findUnresolvedBatchSegment(group) : null;
+      if (!group || !this.executionGroupAvailable(group)) return;
+      const unresolvedSeg = this.findUnresolvedBatchSegment(group);
       if (unresolvedSeg) {
         if (!this.canGhostExec) {
           this.$Message.warning(this.$t('fen-pi-wu-cai-jue-quan-xian'));
@@ -2445,6 +2986,92 @@ export default {
         this.v2RetryLoading = false;
       }
     },
+    async retrySubmissionChecks() {
+      if (this.retryChecksLoading) return;
+      this.retryChecksLoading = true;
+      try {
+        const res = await this.$services.dbChangeV2RetryChecks({ data: { ticketId: this.ticketId } });
+        if (res.success) {
+          this.$Message.success(this.$t('submission.accepted'));
+          await this.getTicketDetail('auto');
+        }
+      } finally {
+        this.retryChecksLoading = false;
+      }
+    },
+    confirmDeleteInitialGroup(group) {
+      if (this.v2ResubmitLoading || !group.canEditInitialSql) return;
+      if (this.v2GroupList.length <= 1) {
+        this.$Message.warning(this.$t('submission.keepOneGroup'));
+        return;
+      }
+      this.$Modal.confirm({
+        title: this.$t('submission.deleteGroup'),
+        content: this.$t('submission.deleteGroupConfirm'),
+        className: 'dm-modal-destructive',
+        okText: this.$t('submission.deleteGroup'),
+        loading: true,
+        onOk: async () => {
+          try {
+            await this.resubmitInitialChecks(group, true);
+          } finally {
+            this.$Modal.remove();
+          }
+        }
+      });
+    },
+    async resubmitInitialChecks(group, deleted = false) {
+      if (this.v2ResubmitLoading || !group.canEditInitialSql) return;
+      if (deleted && this.v2GroupList.length <= 1) {
+        this.$Message.warning(this.$t('submission.keepOneGroup'));
+        return;
+      }
+      // All databases are checked together, so submit every visible draft together.
+      const groupsToCheck = this.v2GroupList.filter((item) => item.canEditInitialSql);
+      const inputs = this.v2GroupList
+        .filter((item) => item.canEditInitialSql)
+        .map((item) => {
+          if (deleted && item.groupId === group.groupId) return { groupId: item.groupId, deleted: true };
+          return { groupId: item.groupId, sqlContent: this.initialCheckSqlMap[item.groupId] };
+        });
+      if (inputs.some((input) => !input.deleted && !input.sqlContent?.trim())) {
+        this.$Message.warning(this.$t('gov-v2-resubmit-empty'));
+        return;
+      }
+      this.v2ResubmitLoading = true;
+      this.initialCheckErrorMap = {};
+      // From here on the stored verdict predates the SQL being submitted.
+      this.initialCheckAttempted = true;
+      try {
+        // The global error queue still reports the failure; the same text also lands under the
+        // failing group so a multi-database ticket does not need a toast-to-group hunt.
+        const res = await this.$services.dbChangeV2Resubmit({
+          data: { ticketId: this.ticketId, groups: inputs }
+        });
+        if (res.success) {
+          this.$Message.success(this.$t('submission.accepted'));
+          for (const input of inputs) delete this.initialCheckSqlMap[input.groupId];
+          await this.getTicketDetail('auto');
+        } else if (res.msg) {
+          this.applyInitialCheckErrors(res.msg, groupsToCheck);
+        }
+      } finally {
+        this.v2ResubmitLoading = false;
+      }
+    },
+    /**
+     * The server names the failing database in its message ("...（数据库 xxx）：..."). Attach the
+     * message to every group whose name appears in it; when no name matches (an older message
+     * shape), fall back to showing it under all editable groups so it is never silently swallowed.
+     */
+    applyInitialCheckErrors(message, groupsToCheck) {
+      const text = String(message || '');
+      const matched = groupsToCheck.filter((g) => g.dbName && text.includes(g.dbName));
+      const targets = matched.length ? matched : groupsToCheck;
+      const map = { ...this.initialCheckErrorMap };
+      for (const group of targets) map[group.groupId] = text;
+      this.initialCheckErrorMap = map;
+    },
     async handleReturnTicket() {
       if (this.v2ReturnLoading) {
         return;
@@ -2466,8 +3093,11 @@ export default {
       }
     },
     openResubmitModal(groupId) {
+      const group = this.v2GroupList.find((item) => item.groupId === groupId);
+      if (!group || !this.canReviseExecutionGroup(group)) return;
+      // 单位模型下允许把剩余单元全部删掉：清空即表示这些语句无需再执行，提交后由后端移除该 SQL 组
       const sqlContent = this.v2ResubmitSqlMap[groupId];
-      if (!sqlContent || !sqlContent.trim()) {
+      if (!this.v2ResubmitUnitsMap[groupId] && (!sqlContent || !sqlContent.trim())) {
         this.$Message.warning(this.$t('gov-v2-resubmit-empty'));
         return;
       }
@@ -2481,34 +3111,100 @@ export default {
       if (this.v2ResubmitLoading || !groupId) {
         return;
       }
-      const sqlContent = this.v2ResubmitSqlMap[groupId];
-      if (!sqlContent || !sqlContent.trim()) {
+      const sqlContent = this.v2ResubmitSqlMap[groupId] || '';
+      const unitRows = this.v2ResubmitUnitsMap[groupId];
+      if (!unitRows && !sqlContent.trim()) {
         this.$Message.warning(this.$t('gov-v2-resubmit-empty'));
         this.showResubmitModal = false;
         return;
+      }
+      const group = this.v2GroupList.find((item) => item.groupId === groupId);
+      if (!group || !this.canReviseExecutionGroup(group)) return;
+      const identity = this.v2ResubmitExecutionMap[groupId];
+      if (!identity || identity.expectedRevision !== group.execution.revision || identity.resumeFromUnitId !== group.execution.resumeFromUnitId) {
+        this.$Message.warning(this.$t('sqlExecution.staleVerification'));
+        return;
+      }
+      // 单位模型以 replacementUnits 为准；草稿被全部删除时提交空数组，后端据此清空该组剩余单元
+      const groupInput = { groupId, ...identity, replacementSql: sqlContent };
+      if (unitRows && !(group.acceptedSql && !group.acceptedUnits?.length)) {
+        const units = unitRows.map((row) => row.sql);
+        if (units.some((sql) => !sql.trim())) {
+          this.$Message.warning(this.$t('sqlExecution.emptyUnit'));
+          return;
+        }
+        groupInput.replacementUnits = units;
       }
       this.v2ResubmitLoading = true;
       try {
         const res = await this.$services.dbChangeV2Resubmit({
           data: {
             ticketId: this.ticketId,
-            groups: [{ groupId, sqlContent }],
-            reason: this.v2ResubmitReason || undefined,
+            groups: [groupInput],
+            reason: this.v2ResubmitReason.trim() || undefined,
             rollBackSql: this.v2ResubmitRollBackSql?.trim() || undefined
           }
         });
         if (res.success) {
-          this.$Message.success(this.$t('gov-v2-resubmit-success'));
+          this.$Message.success(this.$t('submission.accepted'));
           this.showResubmitModal = false;
           this.v2ResubmitReason = '';
           this.v2ResubmitRollBackSql = '';
           this.v2ResubmitGroupId = null;
-          await this.getTicketDetail();
-          await this.loadV2GroupList();
+          delete this.v2ResubmitSqlMap[groupId];
+          delete this.v2ResubmitUnitsMap[groupId];
+          delete this.v2ResubmitExecutionMap[groupId];
+          await this.getTicketDetail('auto');
+          await this.loadV2GroupList(true);
         }
       } finally {
         this.v2ResubmitLoading = false;
       }
+    },
+    initialExecutionDraftRows(group) {
+      if (group.acceptedUnits?.length) {
+        return group.acceptedUnits.map((sql, index) => ({ key: `accepted-${index}`, sql }));
+      }
+      if (group.acceptedSql) return [{ key: 'accepted-sql', sql: group.acceptedSql }];
+      return group.execution.units
+        .filter((row) => row.editable)
+        .map((row) => ({
+          key: row.unit.unitId,
+          unitId: row.unit.unitId,
+          sql: row.unit.statements
+            .map((statement) => (statement.sql.trim().endsWith(';') ? statement.sql.trim() : statement.sql.trim() + '\n;'))
+            .join('\n')
+        }));
+    },
+    executionDraftRows(group) {
+      return this.v2ResubmitUnitsMap[group.groupId] || [];
+    },
+    updateExecutionDraftRows(group, rows) {
+      this.v2ResubmitUnitsMap[group.groupId] = rows;
+      this.v2ResubmitSqlMap[group.groupId] = rows.map((row) => (row.sql.trim().endsWith(';') ? row.sql.trim() : row.sql.trim() + '\n;')).join('\n');
+    },
+    executionRevisionIdentity(group) {
+      return { expectedRevision: group.execution.revision, resumeFromUnitId: group.execution.resumeFromUnitId };
+    },
+    executionGroupAvailable(group) {
+      if (group.executionModelVersion === 2 && !group.execution) return false;
+      if (!group.execution) return true;
+      return (
+        !group.execution.activeAttemptId &&
+        !['RUNNING', 'WAIT_EXEC'].includes(group.execution.status) &&
+        !group.execution.units.some((row) => row.status === 'RUNNING')
+      );
+    },
+    canReviseExecutionGroup(group) {
+      if (!['REVISION', 'PRECHECK_FAILED'].includes(this.ticketDetail.ticketStatus) || group.execStatus !== 'FAILED') return false;
+      if (
+        group.executionModelVersion !== 2 ||
+        !group.execution ||
+        group.canVerifyExecution !== true ||
+        !this.myAuth.includes('RDP_WORKER_ORDER_REQUEST')
+      )
+        return false;
+      return this.executionGroupAvailable(group) && !!group.execution.resumeFromUnitId && group.execution.units.some((row) => row.editable);
     },
     parsePrecheckResult(json) {
       if (!json) {
@@ -2581,6 +3277,42 @@ export default {
         return this.segmentStatusOf(seg);
       }
       return this.$t(key);
+    },
+    groupExecStatusText(group) {
+      const keyMap = {
+        PENDING: 'ticket-execution-waiting',
+        EXECUTING: 'ticket-execution-running',
+        SUCCESS: 'cheng-gong',
+        FAILED: 'shi-bai'
+      };
+      const key = keyMap[group.execStatus];
+      return key ? this.$t(key) : group.execStatus;
+    },
+    groupCollapsed(group) {
+      return Boolean(this.groupsCollapsed[group.groupId]);
+    },
+    toggleGroup(group) {
+      this.groupsCollapsed = { ...this.groupsCollapsed, [group.groupId]: !this.groupCollapsed(group) };
+    },
+    precheckStatusText(precheck) {
+      const keyMap = { PASS: 'gov-v2-check-pass', FAIL: 'gov-v2-check-fail' };
+      const key = keyMap[precheck.checkStatus];
+      return key ? this.$t(key) : precheck.checkStatus || '-';
+    },
+    // Failed precheck keeps its reason in precheck_result so a reload shows the verdict that
+    // belongs to the SQL on screen, not the exec_detail of an earlier run.
+    precheckErrorText(group) {
+      const precheck = this.parsePrecheckResult(group.precheckResult);
+      if (!precheck || precheck.checkStatus !== 'FAIL') {
+        return '';
+      }
+      return precheck.errorMessage || '';
+    },
+    changeTypeText(precheck) {
+      const keyMap = { DDL: 'gov-v2-change-type-ddl', DML: 'gov-v2-change-type-dml', MIXED: 'gov-v2-change-type-mixed' };
+      const key = keyMap[precheck.changeType];
+      // changeType is absent when precheck fails before classification (e.g. SQL split failure); $t(undefined) throws and blanks the whole group.
+      return key ? this.$t(key) : precheck.changeType || '-';
     },
     segmentRangeText(seg) {
       const range = segmentRangeI18n(seg);
@@ -2725,12 +3457,10 @@ export default {
       try {
         const res = await this.$services.govReleaseDetail({ data: { releaseId }, modal: false });
         if (res.success && res.data) {
-          this.releaseSummary = res.data;
-        } else {
-          this.releaseSummary = null;
+          patchTicketFields(this, { releaseSummary: res.data });
         }
-      } catch {
-        this.releaseSummary = null;
+      } catch (error) {
+        appLogger.debug('Release summary refresh failed', error);
       }
     },
     // 手动重发钉钉桥接出站发起(task 10-09,design §4):后端同步语义——成功即 STARTED;
@@ -2908,7 +3638,6 @@ export default {
   height: 100%;
   min-height: 0;
   box-sizing: border-box;
-  padding: 20px;
   overflow-x: hidden;
   overflow-y: auto;
 
@@ -3533,10 +4262,8 @@ export default {
   width: 100%;
   height: 100%;
   min-height: 0;
-  padding: 16px 24px 24px;
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-gutter: stable;
 }
 
 .ticket-detail-page .page-section {
@@ -4724,7 +5451,6 @@ export default {
 @media (max-width: 1079px) {
   .ticket-detail-page .ticket-detail-container {
     gap: 20px;
-    padding: 12px 16px 20px;
   }
 
   .ticket-overview,
@@ -4846,11 +5572,6 @@ export default {
 }
 
 @media (max-width: 767px) {
-  .ticket-detail-page .ticket-detail-container {
-    padding-right: 12px;
-    padding-left: 12px;
-  }
-
   .ticket-info-section__heading {
     align-items: flex-start;
     flex-direction: column;
@@ -4875,47 +5596,152 @@ export default {
   }
 
   .gov-v2-group-row {
-    border: 1px solid #eaeaea;
-    border-radius: 6px;
-    overflow: hidden;
+    min-width: 0;
 
     &__header {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      padding: 8px 16px;
-      background: var(--bg-secondary, #f8fafc);
+      padding: 12px 16px;
+      background: var(--bg-secondary);
+      gap: 16px;
+      flex-wrap: wrap;
+
+      .gov-v2-group-row__toggle {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        padding: 0;
+        border: none;
+        background: transparent;
+        color: var(--text-primary);
+        font-size: 14px;
+        cursor: pointer;
+        flex: none;
+
+        &:hover {
+          color: var(--primary-color);
+        }
+      }
 
       .gov-v2-group-row__db {
         display: flex;
         align-items: center;
         gap: 8px;
-        font-size: 14px;
+        min-width: 0;
+        font-size: 18px;
         font-weight: 500;
-        color: #181d26;
+        color: var(--text-primary);
+        overflow-wrap: anywhere;
       }
 
-      .gov-v2-group-row__status {
+      // The status column sits between the database name and the action buttons: it takes the
+      // remaining width and centres its own content, which also pushes the tools to the right edge.
+      .gov-v2-group-row__state {
+        flex: 1 1 auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+
+      .gov-v2-group-row__state-label {
         font-size: 13px;
-        font-weight: 500;
+        font-weight: 400;
+        color: var(--text-secondary, #808695);
+        white-space: nowrap;
+      }
+
+      .gov-v2-group-row__db-label {
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      .gov-v2-group-row__db-name {
+        display: inline-block;
+        padding: 2px 8px;
+        border: 1px solid var(--border-color, #d9d9d9);
+        border-radius: 4px;
+        background: var(--bg-primary, #fff);
+        font-weight: 700;
+        line-height: 1.4;
+      }
+
+      // The status word itself is boxed so it reads as a chip: the tinted surface carries the
+      // semantic colour, which is why each state only sets its own colour and background.
+      .gov-v2-group-row__status {
+        display: inline-block;
+        padding: 1px 10px;
+        border-radius: 4px;
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 20px;
+        white-space: nowrap;
 
         &.is-SUCCESS {
-          color: #18b566;
+          color: #389e0d;
+          background: #f6ffed;
         }
         &.is-FAILED {
-          color: #ed4014;
+          color: #cf1322;
+          background: #fff1f0;
         }
         &.is-PENDING {
-          color: #707070;
+          color: #8c8c8c;
+          background: #f5f5f5;
         }
         &.is-EXECUTING {
-          color: #2d8cf0;
+          color: #1677ff;
+          background: #e6f4ff;
+        }
+      }
+    }
+
+    &__unavailable {
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+
+      .panel-subheading {
+        margin: 0 0 8px;
+      }
+    }
+
+    &__tools {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+
+      // The global primary-button skin uses !important and can override ghost
+      // buttons, leaving the action labels on a solid green background.
+      :deep(.ivu-btn.ivu-btn-primary.ivu-btn-ghost) {
+        color: var(--primary-color) !important;
+        background: transparent !important;
+        border-color: var(--primary-color) !important;
+
+        span,
+        .ivu-icon {
+          color: var(--primary-color) !important;
+        }
+
+        &:hover,
+        &:focus {
+          color: #fff !important;
+          background: var(--primary-color) !important;
+          border-color: var(--primary-color) !important;
+
+          span,
+          .ivu-icon {
+            color: #fff !important;
+          }
         }
       }
     }
 
     &__body {
-      padding: 16px;
+      padding: 16px 0;
       display: flex;
       flex-direction: column;
       gap: 12px;
@@ -4932,10 +5758,29 @@ export default {
       }
     }
 
+    // A rejected resubmit names the failing database, statement, line and column; keep it next to
+    // the SQL it refers to and read as an error, not as another grey hint.
+    &__sql-failure {
+      font-size: 13px;
+      color: #d92d20;
+
+      .gov-v2-group-row__detail,
+      .gov-v2-group-row__detail span:first-child {
+        color: #d92d20;
+      }
+    }
+
     &__precheck {
       display: flex;
-      gap: 16px;
+      flex-direction: column;
+      gap: 4px;
       font-size: 13px;
+
+      .gov-v2-group-row__precheck-line {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+      }
 
       .gov-v2-group-row__precheck-status {
         font-weight: 500;
@@ -4944,6 +5789,13 @@ export default {
 
       .gov-v2-group-row__precheck-type {
         color: #41454d;
+      }
+
+      // 预检原因常常是一整段后端文案，独占一行并按内容换行，避免把状态和变更类型挤到窄列里
+      .gov-v2-group-row__precheck-error {
+        color: #d92d20;
+        line-height: 1.5;
+        word-break: break-word;
       }
     }
 
@@ -4979,6 +5831,37 @@ export default {
       display: flex;
       gap: 8px;
     }
+  }
+
+  .ticket-admin-repair-hint {
+    margin-bottom: 16px;
+    color: var(--muted, #41454d);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .ticket-admin-repair-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .verify-unit__sql {
+    margin-bottom: 16px;
+  }
+
+  .verify-unit__label {
+    display: block;
+    margin: 12px 0 8px;
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  .verify-unit__decisions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   }
 
   // B6 M4: collapsible segment/statement list — flat style (soft surface + white segment rows,

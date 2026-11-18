@@ -27,7 +27,10 @@ import com.clougence.clouddm.console.web.component.approval.ApprovalHandler;
 import com.clougence.clouddm.console.web.component.approval.ApprovalStateService;
 import com.clougence.clouddm.console.web.component.approval.model.ApprovalAnalysisStateMO;
 import com.clougence.clouddm.console.web.component.approval.model.ApprovalExecutionStateMO;
+import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.console.web.component.cicd.ImSenderService;
+import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
+import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
 import com.clougence.clouddm.platform.dal.access.ApprovalDal;
 import com.clougence.clouddm.platform.dal.model.approval.*;
 import com.clougence.utils.JsonUtils;
@@ -37,6 +40,7 @@ import jakarta.annotation.Resource;
 
 @Service
 public class ApprovalStateServiceImpl implements ApprovalStateService {
+    private static final java.util.Set<ApprovalBiz> FINISHED_LOCKED_BIZ = java.util.Set.of(ApprovalBiz.DM_CHANGE, ApprovalBiz.DM_PROD_RELEASE);
     private static final List<String>             TYPES = List.of(//
             ApprovalExecutionStateMO.TYPE_PREPARATION,            //
             ApprovalExecutionStateMO.TYPE_DISPATCH,               //
@@ -55,6 +59,14 @@ public class ApprovalStateServiceImpl implements ApprovalStateService {
     @Override
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public void updateApprovalStatus(long ticketId, ApprovalStatus status, String message) {
+        // A finished governance ticket / release approval is a durable fact: no later return,
+        // revision or repair may move it again (an executed PRE ticket must never reopen).
+        if (status != ApprovalStatus.FINISHED) {
+            DmApprovalDO current = this.approvalDal.approvalMapper().queryById(ticketId);
+            if (current != null && current.getTicketStatus() == ApprovalStatus.FINISHED && FINISHED_LOCKED_BIZ.contains(current.getApproBiz())) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_FINISHED_LOCKED.name(), ticketId));
+            }
+        }
         this.approvalDal.approvalMapper().updateStatusByEnum(ticketId, status, message);
     }
 

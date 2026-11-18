@@ -2,12 +2,12 @@
 
 ## Purpose
 
-验证 PROD_DML 工单提交时的路径选择（直接审批 DIRECT / 随发布单 VIA_RELEASE）、台账待发布池展示与筛选、混合发布单创建与执行回写、退回/作废回池、returnStmt 修订重提回 WAIT_RELEASE、工单详情页 WAIT_RELEASE 容错。重点防止：VIA_RELEASE 工单存在单独审批入口（双执行窗口）、DIRECT 工单被发布单合并（资格互斥破坏）、台账不显示待发布行、发布单 DONE 后源工单悬挂中间态、退回后源工单不回池、详情页无 process 行时报错。
+验证 PROD_DML 工单提交时的「提交后处理方式」选择（直接创建审批流 DIRECT / 仅进入变更台账 VIA_RELEASE，两项均无默认选中）、台账待发布池展示与筛选、混合发布单创建与执行回写、退回/作废回池、returnStmt 修订重提回 WAIT_RELEASE、工单详情页 WAIT_RELEASE 容错。重点防止：VIA_RELEASE 工单存在单独审批入口（双执行窗口）、DIRECT 工单被发布单合并（资格互斥破坏）、台账不显示待发布行、发布单 DONE 后源工单悬挂中间态、退回后源工单不回池、详情页无 process 行时报错。
 
 ## Scope
 
 - 页面：工单提交页（`/ticket/create` GovTicketV2Create）、台账页（`/dbChange/ledger`）、发布单详情页（`/dbChange/release/:releaseId`）、工单详情页（`/ticket/:id`）。
-- 路由：`/#/ticket/create`、`/#/dbChange/ledger`、`/#/dbChange/release/:releaseId`、`/#/ticket/:id`。
+- 路由：`/#/ticket_create`、`/#/dbChange/ledger`、`/#/dbChange/release/:releaseId`、`/#/ticket/:id`。
 - 接口：`dbChangeV2/submit`（payload 含 `approvalMode`）、`govledger/list`（行含 `ticketType`/`approvalMode`）、`govrelease/create`、`govrelease/detail`（StmtEntry 含 `sourceTicketType`、sourceTickets 含 `ticketType`）、`govrelease/return`、`govrelease/resubmit`、`govrelease/cancel`、`govrelease/returnStmt`、`dbChangeV2/resubmit`。
 - 状态：工单 `WAIT_RELEASE`（非终态，非 listUnFinish IN 集）；事件 `TICKET_VIA_RELEASE_DONE`（operator=SYSTEM）。
 - 不覆盖：后端审批流互斥内部机制、调度器 sweep 逻辑、外部开放 API（`/api/open/dbchange/*`）端点直测（前端不调用，仅前端可见性口径）、执行面三门（hash→B→A）内部。
@@ -36,32 +36,33 @@
 
 ### PVR-SMOKE-01 提交页路径选择控件可见性与切换
 
-- 风险/目的：P0，确认 PROD_DML 时审批路径 RadioGroup 可见、PRE_DDL 时不可见，切换重置为 DIRECT。
-- 初始路由与状态：`/#/ticket/create`。
+- 风险/目的：P0，确认 PROD_DML 时「提交后处理方式」行可见且**无默认选中**（必选），PRE_DDL 时该行不可见，说明文案随选中项切换。
+- 初始路由与状态：`/#/ticket_create`（治理工单模式）。
 - 测试数据：无。
 - 准备方法：用主账号登录。
 - Chrome 操作：
-    1. 进入提交页，默认 ticketType=PRE_DDL，确认无「审批路径」控件。
-    2. 切换到 PROD_DML，确认「审批路径」RadioGroup 出现，默认选中「直接审批」，下方显示直接审批说明文案。
-    3. 选择「随发布单」，确认说明文案切换为随发布单说明，并出现混合顺序提示。
-    4. 切换回 PRE_DDL，确认审批路径控件消失。
-    5. 再切换到 PROD_DML，确认 approvalMode 重置为「直接审批」。
+    1. 进入提交页，确认「工单类型」独占一行且默认选中「预发变更」，其下一行小字为「预发类型的工单提交后自动执行，执行完毕后自动锁定进入变更台账，转生产发布单且经审批后进行生产SQL变更」，页面上没有「提交后处理方式」行。
+    2. 选中「生产库 DML」，确认第 1 行小字切换为「仅对生产数据库进行增删改查等DML操作，通常适用于数据清洗场景」，并新出现「提交后处理方式」行，两个选项都处于未选中状态、下方没有说明文字。
+    3. 选中「直接创建审批流」，确认说明变为「提交后进行预检，通过后直接创建对应的钉钉审批流，进行DML工单的审核以及后续执行」。
+    4. 选中「仅进入变更台账」，确认说明变为「提交后进行预检，通过后进入变更台账，可以和其他工单一同被选中来生成同一张生产发布单，共同走审批流后执行」。
+    5. 保持「提交后处理方式」未选中，把项目归属、SQL变更映射库、SQL、工单标题、需求描述都填好后分别点「预检」和「提交」，确认两次都被拦截并提示「请选择提交后处理方式」，且未发出 `dbChangeV2/check`、`dbChangeV2/submit` 请求。
+    6. 切换回「预发变更」，确认「提交后处理方式」行消失。
 - 预期结果：
-    1. PRE_DDL 无审批路径控件。
-    2. PROD_DML 显示 RadioGroup，默认 DIRECT，文案为「提交后直接进入钉钉审批流程…」。
-    3. 选 VIA_RELEASE 后文案切换为「提交后进入变更台账待发布池…」，混合顺序提示可见。
-    4. 切回 PRE_DDL 控件消失。
-    5. 再次切 PROD_DML 时 approvalMode 回到 DIRECT。
+    1. 工单类型行默认「预发变更」，说明小字随选中项变化。
+    2. 「提交后处理方式」只在 PROD_DML 下出现，无默认选中，属必填。
+    3. 两个选项的说明在同一位置切换，无残留文案。
+    4. 未选处理方式时预检与提交均不可发起。
+    5. 切回 PRE_DDL 后该行不占位。
 - 恢复/清理：无。
 
 ### PVR-MAIN-01 VIA_RELEASE 提交进入待发布池
 
 - 风险/目的：P0，确认 VIA_RELEASE 提交后工单状态为 WAIT_RELEASE、无审批流、出现在台账待发布行。
-- 初始路由与状态：`/#/ticket/create`。
+- 初始路由与状态：`/#/ticket_create`。
 - 测试数据：D01。
 - 准备方法：预先在 PROD 库建表 `codex_via_<ts> (id INT PRIMARY KEY, v INT)` 并插入 id=1。
 - Chrome 操作：
-    1. 选 PROD_DML + 随发布单，选映射库，填入 D01 SQL，点预检。
+    1. 工单类型选「生产库 DML」，提交后处理方式选「仅进入变更台账」，选项目归属与SQL变更映射库，在 D01 所属库的文本框内填入 SQL，填工单标题与需求描述，点预检。
     2. 确认预检通过。
     3. 点提交，确认跳转到工单详情页 `/ticket/<id>`。
     4. 查看工单状态徽章区显示「待发布」提示（WAIT_RELEASE notice）。
@@ -75,16 +76,17 @@
     4. 进度区仅有「创建」步骤，无报错无空白异常。
     5. 无审批/执行按钮。
     6. 台账显示 D01 待发布行，类型 Tag 为 warning 色「生产库 DML」，预发库列「—」，生产库列有值。
+    7. 详情页标题为「输入内容-创建时刻」，后缀是 14 位 `yyyyMMddHHmmss`（= 首次点击提交的时刻）；`dbChangeV2/submit` 请求体不含 `rollBackSql` 字段（提交页已无回滚SQL输入框），回滚材料完全由服务端按既有规则生成。
 - 恢复/清理：无（工单待发布，后续场景消费或退回）。
 
 ### PVR-MAIN-02 DIRECT 提交回归 pin
 
 - 风险/目的：P0，确认 DIRECT 路径与现状逐位一致：建审批流、状态 WAIT_APPROVAL、可被审批。
-- 初始路由与状态：`/#/ticket/create`。
+- 初始路由与状态：`/#/ticket_create`。
 - 测试数据：D02。
 - 准备方法：预先建表 `codex_dir_<ts>`。
 - Chrome 操作：
-    1. 选 PROD_DML + 直接审批，填入 D02 SQL，预检通过后提交。
+    1. 工单类型选「生产库 DML」、提交后处理方式选「直接创建审批流」，填入 D02 SQL、项目归属、工单标题与需求描述，预检通过后提交。
     2. 确认跳转详情页，状态为 WAIT_APPROVAL（非 WAIT_RELEASE）。
     3. 确认进度区有审批/确认/执行步骤（process 行存在）。
     4. 确认「审批」按钮可见（canApproval=true）。
@@ -99,14 +101,14 @@
 ### PVR-MAIN-03 PRE_DDL + VIA_RELEASE 被拒（入口校验）
 
 - 风险/目的：P0，确认 PRE_DDL 选 VIA_RELEASE 提交时后端 400 拒绝。
-- 初始路由与状态：`/#/ticket/create`。
+- 初始路由与状态：`/#/ticket_create`。
 - 测试数据：无。
 - Chrome 操作：
-    1. 选 PRE_DDL（无审批路径控件，approvalMode 不传或传 DIRECT）。
+    1. 工单类型选「预发变更」（页面不出现「提交后处理方式」行，请求不携带 `approvalMode`）。
     2. 提交。
     3. 确认提交成功（PRE_DDL 不受 approvalMode 影响）。
 - 预期结果：
-    1. PRE_DDL 提交页无审批路径控件（前端不暴露 VIA_RELEASE 给 PRE_DDL）。
+    1. PRE_DDL 提交页不出现「提交后处理方式」行（前端不把 VIA_RELEASE 暴露给 PRE_DDL，后端 PRE_DDL+VIA_RELEASE 恒 400）。
     2. PRE_DDL 提交行为不变。
 - 恢复/清理：关闭该 PRE_DDL 工单。
 
@@ -181,22 +183,22 @@
     3. D01 工单状态不变（WAIT_RELEASE）。
 - 恢复/清理：无。
 
-### PVR-MAIN-08 returnStmt 修订环回 WAIT_RELEASE
+### PVR-MAIN-08 发布单内修订不回写源工单
 
-- 风险/目的：P0，确认单语句执行失败后 returnStmt 使源工单 REVISION，修订重提后落回 WAIT_RELEASE。
-- 初始路由与状态：含 D01 的发布单执行部分失败（PARTIAL_FAILED）。
+- 风险/目的：P0，确认发布单退回修改只在发布单内进行，源工单状态与数据库组状态不被改动；没有执行单元记录的语句不提供退回修改。
+- 初始路由与状态：含 D01 的发布单执行部分失败（PARTIAL_FAILED），D01 对应语句有执行单元记录且存在失败单元。
 - 测试数据：D01。
 - Chrome 操作：
-    1. 在发布单详情页对 FAILED 的 D01 stmt 点「退回工单」（returnStmt）。
-    2. 确认发布单 stmt 行删除。
-    3. 切到 D01 工单详情页，确认状态变为 REVISION，失败组可编辑。
-    4. 修改 SQL 后点「重新提交」。
-    5. 确认工单状态回到 WAIT_RELEASE（非 WAIT_APPROVAL）。
-    6. 切到台账确认 D01 重新出现在待发布池。
+    1. 打开 D01 工单详情页，记下工单状态（WAIT_RELEASE）与各数据库组状态。
+    2. 在发布单详情页对 FAILED 的 D01 语句点「退回修改」，填写原因后确认。
+    3. 确认该语句显示「已退回修改，仅可编辑生产执行异常的单元」，出现「修改」按钮。
+    4. 点「修改」，改写失败单元并提交。
+    5. 刷新 D01 工单详情页。
 - 预期结果：
-    1. returnStmt 后 D01 工单 REVISION，失败组 group→FAILED。
-    2. 修订重提后落回 WAIT_RELEASE（跳过审批人重建）。
-    3. D01 重新入台账待发布池。
+    1. 发布单语句在发布单内进入退回修改，语句行保留。
+    2. D01 工单状态仍为 WAIT_RELEASE，数据库组状态与退回前一致，工单页没有可编辑入口。
+    3. 修改提交后发布单回到可执行状态，执行全部成功后 D01 由发布单写回为 FINISHED。
+    4. 没有执行单元记录的失败语句不显示「退回修改」，只对管理员显示「强制处理」菜单。
 - 恢复/清理：退回或作废相关发布单；清理测试表。
 
 ### PVR-STATE-01 WAIT_RELEASE 状态徽章与事件标签

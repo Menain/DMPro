@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.clougence.clouddm.platform.dal.mapper.executionunit.DmSqlExecutionPlanMapper">
+
+    <resultMap id="row" type="com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO">
+        <result column="id" property="id"/>
+        <result column="gmt_create" property="gmtCreate"/>
+        <result column="gmt_modified" property="gmtModified"/>
+        <result column="scope_key" property="scopeKey"/>
+        <result column="execution_scope" property="executionScope"/>
+        <result column="source_group_id" property="sourceGroupId"/>
+        <result column="ds_id" property="dsId"/>
+        <result column="db_name" property="dbName"/>
+        <result column="revision" property="revision"/>
+        <result column="plan_json" property="planJson"/>
+        <result column="state_json" property="stateJson"/>
+        <result column="status" property="status"/>
+        <result column="active_attempt_id" property="activeAttemptId"/>
+        <result column="sql_hash" property="sqlHash"/>
+        <result column="full_sql" property="fullSql"/>
+    </resultMap>
+
+    <sql id="columns">
+        id, gmt_create, gmt_modified, scope_key, execution_scope, source_group_id, ds_id, db_name, revision, plan_json, state_json, status, active_attempt_id, sql_hash, full_sql
+    </sql>
+
+    <select id="queryByScopeKey" resultMap="row">
+        SELECT
+            <include refid="columns"/>
+        FROM
+            dm_sql_execution_plan
+        WHERE
+            scope_key = #{scopeKey}
+    </select>
+
+    <select id="queryForUpdate" resultMap="row">
+        SELECT
+            <include refid="columns"/>
+        FROM
+            dm_sql_execution_plan
+        WHERE
+            id = #{id}
+        FOR UPDATE
+    </select>
+
+    <select id="queryBySourceGroupId" resultMap="row">
+        SELECT
+            <include refid="columns"/>
+        FROM
+            dm_sql_execution_plan
+        WHERE
+            source_group_id = #{sourceGroupId}
+        ORDER BY id
+    </select>
+
+    <update id="beginAttempt">
+        UPDATE
+            dm_sql_execution_plan
+        SET
+            active_attempt_id = #{attemptId},
+            status            = 'RUNNING'
+        WHERE
+            id = #{id}
+        AND
+            revision = #{revision}
+        AND
+            active_attempt_id IS NULL
+        AND
+            status IN ('PENDING', 'FAILED', 'ROLLED_BACK', 'USER_ROLLED_BACK', 'PAUSED')
+    </update>
+
+    <update id="updateState">
+        UPDATE
+            dm_sql_execution_plan
+        SET
+            state_json = #{stateJson},
+            status     = #{status}
+        WHERE
+            id = #{id}
+        AND
+            revision = #{revision}
+        AND
+            active_attempt_id = #{attemptId}
+    </update>
+
+    <update id="finishAttempt">
+        UPDATE
+            dm_sql_execution_plan
+        SET
+            state_json        = #{stateJson},
+            status            = #{status},
+            active_attempt_id = NULL
+        WHERE
+            id = #{id}
+        AND
+            revision = #{revision}
+        AND
+            active_attempt_id = #{attemptId}
+    </update>
+
+    <update id="replaceRevision">
+        UPDATE
+            dm_sql_execution_plan
+        SET
+            revision   = revision + 1,
+            plan_json  = #{planJson},
+            state_json = #{stateJson},
+            full_sql   = #{fullSql},
+            sql_hash   = #{sqlHash},
+            status     = #{status}
+        WHERE
+            id = #{id}
+        AND
+            revision = #{expectedRevision}
+        AND
+            active_attempt_id IS NULL
+        AND
+            status IN ('PENDING', 'FAILED', 'ROLLED_BACK', 'USER_ROLLED_BACK', 'UNKNOWN')
+    </update>
+
+    <update id="verifyState">
+        UPDATE
+            dm_sql_execution_plan
+        SET
+            state_json = #{stateJson},
+            status     = #{status}
+        WHERE
+            id = #{id}
+        AND
+            revision = #{revision}
+        AND
+            active_attempt_id IS NULL
+        AND
+            status = 'UNKNOWN'
+    </update>
+
+    <update id="adminState">
+        UPDATE
+            dm_sql_execution_plan
+        SET
+            state_json = #{stateJson},
+            status     = #{status}
+        WHERE
+            id = #{id}
+        AND
+            revision = #{revision}
+        AND
+            active_attempt_id IS NULL
+    </update>
+
+</mapper>

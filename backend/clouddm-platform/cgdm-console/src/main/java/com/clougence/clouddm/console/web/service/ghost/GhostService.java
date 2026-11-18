@@ -46,6 +46,7 @@ public interface GhostService {
 
     // ---- tool-level status wire values (GhostProgressState domain, mirrored for the console) ----
     String STATUS_INIT      = "INIT";
+    String STATUS_QUEUED    = "QUEUED";
     String STATUS_RUNNING   = "RUNNING";
     String STATUS_PAUSED    = "PAUSED";
     String STATUS_COMPLETED = "COMPLETED";
@@ -55,7 +56,7 @@ public interface GhostService {
     /** R3/R4 precheck: hard blocks + threshold suggestions + B4-caliber table stats */
     GhostPrecheckVO precheck(String puid, String uid, GhostPrecheckFO fo);
 
-    /** R2 launch: create the GHOST tool session, START it and submit the tracking AsyncTask */
+    /** Persist a queued migration; tool session creation and START happen after admission. */
     GhostExecuteVO execute(String puid, String uid, GhostExecuteFO fo);
 
     /** paged log tail; falls back to the task record when the session is already gone */
@@ -85,6 +86,7 @@ public interface GhostService {
     // ---- trusted handler surface (GhostAsyncTask only) ----
 
     boolean hasSession(String ownerUid, String sessionId);
+    GhostStatusDTO dispatchQueuedTask(String ownerUid, String sessionId);
 
     /** tailStatus pass-through WITHOUT tenant check + state capture; null when the session is gone */
     GhostStatusDTO tailStatusForTask(String ownerUid, String sessionId);
@@ -98,9 +100,8 @@ public interface GhostService {
     /**
      * Ticket-form terminal session release (B6 M1, deviation-6 closure): closeSession ONLY —
      * never-throw, no tenant check, no cancelTask, no audit (the caller IS the task transition).
-     * The sidecar releases the GHOST concurrency slot (cap 2) and the session-map entry only on
-     * session close, so every terminal outcome of a ticket-bound migration must call this;
-     * standalone sessions keep their explicit /ghost/close button path ({@link #close}).
+     * Closes the tool session after chain completion; an unconfirmed live external process
+     * retains its queue reservation. Standalone terminal sessions may retain logs until close.
      */
     void releaseSessionQuietly(String ownerUid, String sessionId);
 
@@ -192,4 +193,8 @@ public interface GhostService {
      * parse-equality check stays the authority.
      */
     DmExecAsyncTaskDO findTaskForReleaseStmt(long releaseStmtId, Integer segmentIndex);
+
+    /** Release execution unit routed to gh-ost at production run time; the terminal goes to the unit. */
+    GhostExecuteVO executeForReleaseUnit(String puid, String uid, GhostExecuteFO fo, long releaseStmtId,
+                                         long releaseId, String unitId);
 }

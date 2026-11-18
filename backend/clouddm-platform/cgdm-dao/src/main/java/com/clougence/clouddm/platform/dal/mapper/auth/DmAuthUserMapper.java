@@ -80,6 +80,9 @@ public interface DmAuthUserMapper extends BaseMapper<DmAuthUserDO> {
 
     DmAuthUserDO queryByUid(@CanBeReplaced String uid);
 
+    DmAuthUserDO queryByDingtalkUserId(@Param("primaryUid") String primaryUid,
+                                       @Param("dingtalkUserId") String dingtalkUserId);
+
     DmAuthUserDO queryByAccessKey(String accessKey);
 
     /**
@@ -128,6 +131,8 @@ public interface DmAuthUserMapper extends BaseMapper<DmAuthUserDO> {
     void updateUserStatus(String uid, UserStatus userStatus);
 
     void updateAccessTokenByUid(String uid, String accessToken);
+    void updateDingtalkIdentity(@Param("uid") String uid, @Param("dingtalkUserId") String dingtalkUserId,
+                                @Param("dingtalkDeptId") String dingtalkDeptId);
 
     void updateSubAccountAndName(String uid, String subAccount, String userName);
 

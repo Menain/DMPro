@@ -67,6 +67,11 @@ tasks.withType(JavaCompile).configureEach {
     options.release = 17
 }
 
+// Keep the thin archive separate so a later build cannot overwrite the deployable plugin.
+tasks.named('jar', Jar) {
+    archiveClassifier = 'plain'
+}
+
 task customFatJar(type: Jar, dependsOn: jar) {
     def sharedRuntimeArtifactNames = providers.provider {
         def sharedRuntime = configurations.detachedConfiguration(project.dependencies.project(path: ':cgdm-share-libs'))
@@ -118,10 +123,10 @@ tasks.register('buildx') {
 }
 
 tasks.register('local') {
-    dependsOn build
+    dependsOn build, customFatJar
     doLast {
         copy {
-            from("${buildDir}/libs") { include "${project.description}-lib.jar" }
+            from customFatJar.archiveFile
             into "${System.env.HOME}/clouddm/plugins"
         }
     }

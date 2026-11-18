@@ -293,6 +293,20 @@ public class ReleaseSegmentDispatchTest {
         verifyNoInteractions(ghostService); // the GHOST segment is not reached yet (serial)
     }
 
+    @Test
+    public void retryAutoexecSegmentRebindsExistingJobWithoutRebuildingSuccessfulTasks() {
+        var segment = seg(1, "AUTOEXEC", 1, 3, null, null, null, null, null, null, null, "PENDING");
+        when(stmtMapper.queryById(STMT_ID)).thenReturn(stmt("PENDING"));
+        when(segmentMapper.queryByReleaseStmtId(STMT_ID)).thenReturn(List.of(segment));
+        when(autoExecService.resumePausedReleaseStmt(any(), eq(UID))).thenReturn(true);
+        var job = new com.clougence.clouddm.platform.dal.model.execution.DmExecAutoJobDO(); job.setBizId("retry-original-job");
+        when(execDal.autoJobMapper().queryByDependOnReleaseStmtId(STMT_ID)).thenReturn(job);
+        segmentService.dispatchFirstReleaseSegment(stmt("PENDING"), UID);
+        assertEquals("retry-original-job", segment.getJobBizId());
+        verify(autoExecService, never()).createReleaseSegmentJob(any(), any(), anyString(), anyBoolean(), any(), any(), any());
+        verify(autoExecService, never()).startJob(anyString(), any());
+    }
+
     // ==================== segment advance + aggregation ====================
 
     @Test
@@ -670,6 +684,8 @@ public class ReleaseSegmentDispatchTest {
 
     private AutoExecServiceImpl autoExecWithSplit(int count) {
         AutoExecServiceImpl svc = new AutoExecServiceImpl();
+        ReflectionTestUtils.setField(svc, "sqlUnitJobAdapter",
+            mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class));
         splitScripts = new ArrayList<>();
         String[] sqls = {"INSERT INTO a VALUES (1)", "UPDATE b SET x=1",
             "ALTER TABLE t_big ADD c INT", "DELETE FROM c WHERE 1=1"};

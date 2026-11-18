@@ -28,6 +28,11 @@ import lombok.Setter;
 @Getter
 @Setter
 public class RdpTicketBaseInfoVO {
+    private Long projectId;
+    private String projectName;
+    private Long projectGroupId;
+    private String projectGroupName;
+
 
     private Long                      id;
     private String                    bizId;

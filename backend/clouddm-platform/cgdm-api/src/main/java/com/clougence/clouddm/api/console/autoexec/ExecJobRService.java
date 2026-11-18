@@ -24,6 +24,8 @@ import com.clougence.clouddm.comm.model.auth.WorkerIdentity;
 @RSocketApiClass
 public interface ExecJobRService {
 
+    boolean startReleaseTask(WorkerIdentity identity, Long jobId);
+
     boolean startJob(WorkerIdentity identity, Long jobId);
 
     byte[] readPackage(WorkerIdentity identity, Long jobId, long attachmentId, long offset, int length);

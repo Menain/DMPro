@@ -80,6 +80,8 @@ public class AutoExecJob implements Runnable {
     private List<AutoExecMessageDTO> messageList             = new LinkedList<>();
     private String                   runningQueryId;
     private WorkerIdentity           workerIdentity;
+    private final AtomicBoolean      gracefulPauseRequested = new AtomicBoolean(false);
+    private boolean transactionGranted;
     private final AtomicBoolean      pauseRequested          = new AtomicBoolean(false);
 
     public void init(AutoExecJobDTO job) {
@@ -324,8 +326,16 @@ public class AutoExecJob implements Runnable {
         String queryId = request.getQueryId();
         int retryCount = 0;
         while (true) {
-            if (pauseRequested.get()) {
+            if (pauseRequested.get() || (gracefulPauseRequested.get() && !transactionGranted)) {
                 return false;
+            }
+            if (job.isReleaseJob() && !transactionGranted) {
+                try {
+                    if (!execJobRService.startReleaseTask(identity(), job.getJobId())) return false;
+                    if (job.isEnableTransactional()) transactionGranted = true;
+                } catch (Exception e) {
+                    throw new IllegalStateException("Release execution permission could not be obtained", e);
+                }
             }
 
             this.runningQueryId = queryId;
@@ -384,7 +394,8 @@ public class AutoExecJob implements Runnable {
                     sendMessage(AutoExecMessageDTO.taskSkipMessage(job.getJobId(), this.runningQueryId), false);
                     return true;
                 }
-                log.error("sql exec failed, query id: {}, error msg:{}", queryId, e.getMessage());
+                log.error("sql exec failed, query id: {}, sql: {}, error msg:{}", queryId,
+                    request.getQueryBody(), e.getMessage(), e);
                 sendMessage(AutoExecMessageDTO.taskFailMessage(queryId, e.getMessage(), retryCount + 1), false);
                 throw e;
             }
@@ -404,6 +415,10 @@ public class AutoExecJob implements Runnable {
         } catch (IOException e) {
             log.warn("delete auto execution task file failed: {}", taskFile, e);
         }
+    }
+
+    public void pauseGracefully() {
+        this.gracefulPauseRequested.set(true);
     }
 
     public void pause() throws Exception {

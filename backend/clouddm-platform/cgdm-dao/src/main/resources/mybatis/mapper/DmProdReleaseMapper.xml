@@ -14,6 +14,13 @@
         <result column="creator_uid" property="creatorUid"/>
         <result column="primary_uid" property="primaryUid"/>
         <result column="gate_result" property="gateResult"/>
+        <result column="execution_mode" property="executionMode"/>
+        <result column="execution_ticket_order" property="executionTicketOrder"/>
+        <result column="active_ticket_id" property="activeTicketId"/>
+        <result column="project_id" property="projectId"/>
+        <result column="project_name" property="projectName"/>
+        <result column="project_group_id" property="projectGroupId"/>
+        <result column="project_group_name" property="projectGroupName"/>
     </resultMap>
 
     <sql id="dmProdRelease">
@@ -26,7 +33,14 @@
         approval_id,
         creator_uid,
         primary_uid,
-        gate_result
+        gate_result,
+        execution_mode,
+        execution_ticket_order,
+        active_ticket_id,
+        project_id,
+        project_name,
+        project_group_id,
+        project_group_name
     </sql>
 
     <select id="queryById" resultMap="dmProdReleaseDO">
@@ -72,6 +86,10 @@
             </foreach>
     </update>
 
+    <update id="updateActiveTicketId">
+        UPDATE dm_prod_release SET active_ticket_id = #{ticketId} WHERE id = #{id}
+    </update>
+
     <update id="updateApprovalId">
         UPDATE
             dm_prod_release
@@ -105,21 +123,6 @@
         </if>
         ORDER BY
             gmt_create DESC
-    </select>
-
-    <select id="countActiveByProdDb" resultType="int">
-        SELECT
-            COUNT(*)
-        FROM
-            dm_prod_release r
-        INNER JOIN
-            dm_prod_release_stmt s
-        ON
-            s.release_id = r.id
-        WHERE
-            s.prod_ds_id = #{prodDsId}
-            AND s.prod_db_name = #{prodDbName}
-            AND r.status NOT IN ('DONE', 'REJECTED', 'CANCELLED', 'RETURNED')
     </select>
 
     <select id="listActive" resultMap="dmProdReleaseDO">

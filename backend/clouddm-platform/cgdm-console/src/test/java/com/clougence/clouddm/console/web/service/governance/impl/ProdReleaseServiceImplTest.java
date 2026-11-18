@@ -18,12 +18,21 @@ package com.clougence.clouddm.console.web.service.governance.impl;
 import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
 
+import com.clougence.utils.JsonUtils;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectMapper;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectGroupMapper;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectDO;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectGroupDO;
 import org.junit.Before;
+import com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter;
+
 import org.junit.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -54,6 +63,7 @@ import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseMapper
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseStmtMapper;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseStmtSchemaMapper;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus;
+import com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
 import com.clougence.clouddm.platform.dal.model.dbchange.DmDbChangeEventDO;
 import com.clougence.clouddm.platform.dal.model.dbpair.DmDbPairDO;
@@ -64,7 +74,7 @@ import com.clougence.clouddm.platform.dal.model.prodrelease.ProdReleaseStatus;
 
 /**
  * Tests for ProdReleaseServiceImpl covering:
- * a) createRelease four-condition rejection branches + library lock
+ * a) createRelease source admission and independent releases on a shared production database
  * c) startExecution hash drift rejection + aggregation
  * d) handleRejected/handleCancelled delete rows (UK release)
  * e) retryReleaseStmt acceptance condition matrix
@@ -100,9 +110,30 @@ public class ProdReleaseServiceImplTest {
     private static final String PUID = "puid-001";
     private static final String UID  = "uid-001";
 
+    private SqlUnitJobAdapter sqlUnitJobAdapter;
+
     @Before
     public void setUp() {
         service = new ProdReleaseServiceImpl();
+        ReflectionTestUtils.setField(service, "dingBridgeOutboundService",
+            mock(com.clougence.clouddm.console.web.component.bridge.DingBridgeOutboundService.class));
+        var authDal = mock(com.clougence.clouddm.platform.dal.access.AuthDal.class, RETURNS_DEEP_STUBS);
+        ReflectionTestUtils.setField(service, "authDal", authDal);
+        sqlUnitJobAdapter = mock(SqlUnitJobAdapter.class);
+        ReflectionTestUtils.setField(service, "sqlUnitJobAdapter", sqlUnitJobAdapter);
+        ProjectOwnershipService ownershipService = new ProjectOwnershipService();
+        DmGovProjectMapper ownershipProjectMapper = mock(DmGovProjectMapper.class);
+        DmGovProjectGroupMapper ownershipGroupMapper = mock(DmGovProjectGroupMapper.class);
+        DmGovProjectDO ownershipProject = new DmGovProjectDO();
+        ownershipProject.setId(1L); ownershipProject.setName("灵启项目"); ownershipProject.setEnabled(true);
+        DmGovProjectGroupDO ownershipGroup = new DmGovProjectGroupDO();
+        ownershipGroup.setId(11L); ownershipGroup.setProjectId(1L); ownershipGroup.setName("产品线A"); ownershipGroup.setEnabled(true);
+        when(ownershipProjectMapper.selectById(1L)).thenReturn(ownershipProject);
+        when(ownershipGroupMapper.selectById(11L)).thenReturn(ownershipGroup);
+        ReflectionTestUtils.setField(ownershipService, "projectMapper", ownershipProjectMapper);
+        ReflectionTestUtils.setField(ownershipService, "groupMapper", ownershipGroupMapper);
+        ReflectionTestUtils.setField(service, "ownershipService", ownershipService);
+
 
         // Set up DmTeamUtils static executionDal (required by nextExecJobBizId/nextExecTaskBizId)
         com.clougence.clouddm.platform.dal.access.ExecutionDal staticExecDal
@@ -119,7 +150,10 @@ public class ProdReleaseServiceImplTest {
 
         prodReleaseDal = mock(ProdReleaseDal.class);
         releaseMapper = mock(DmProdReleaseMapper.class);
+        when(releaseMapper.selectByIdForUpdate(anyLong())).thenAnswer(call -> releaseMapper.queryById(call.getArgument(0)));
         stmtMapper = mock(DmProdReleaseStmtMapper.class);
+        when(stmtMapper.queryByReleaseIdForUpdate(anyLong())).thenAnswer(call -> stmtMapper.queryByReleaseId(call.getArgument(0)));
+        when(stmtMapper.queryByIdForUpdate(anyLong())).thenAnswer(call -> stmtMapper.queryById(call.getArgument(0)));
         when(prodReleaseDal.releaseMapper()).thenReturn(releaseMapper);
         when(prodReleaseDal.stmtMapper()).thenReturn(stmtMapper);
         // Sub-task A: schema mapper for freeze propagation
@@ -142,6 +176,7 @@ public class ProdReleaseServiceImplTest {
         approvalDal = mock(ApprovalDal.class);
         approvalMapper = mock(DmApprovalMapper.class);
         when(approvalDal.approvalMapper()).thenReturn(approvalMapper);
+        when(approvalMapper.selectByIdForUpdate(anyLong())).thenAnswer(invocation -> approvalMapper.queryById(invocation.getArgument(0)));
 
         dbPairDal = mock(DbPairDal.class);
         pairMapper = mock(DmDbPairMapper.class);
@@ -200,6 +235,8 @@ public class ProdReleaseServiceImplTest {
         // ADR-013 M2: retryReleaseStmt delegates the segment reset to the release orchestrator
         releaseSegmentService = mock(com.clougence.clouddm.console.web.component.governance.ReleaseSegmentService.class);
         ReflectionTestUtils.setField(service, "releaseSegmentService", releaseSegmentService);
+        ReflectionTestUtils.setField(service, "releaseUnitRouteService",
+            mock(com.clougence.clouddm.console.web.component.governance.ReleaseUnitRouteService.class));
     }
 
     // ==================== createRelease four-condition rejection branches ====================
@@ -281,33 +318,81 @@ public class ProdReleaseServiceImplTest {
     }
 
     @Test
-    public void createRelease_libraryLocked_throws() {
-        long ticketId = 104L;
-        DmApprovalDO ticket = buildTicket(ticketId, ApprovalStatus.FINISHED, "PRE_DDL");
-        when(approvalMapper.queryById(ticketId)).thenReturn(ticket);
-
-        DmTicketDbStmtDO stmt = buildTicketStmt(202L, ticketId, "SUCCESS");
-        when(ticketStmtMapper.queryByTicketId(ticketId)).thenReturn(List.of(stmt));
-
-        DmDbPairDO pair = buildPair(300L, 10L, "prod_db");
-        when(pairMapper.selectById(300L)).thenReturn(pair);
-        when(stmtMapper.queryBySourceStmtId(202L)).thenReturn(null);
-
-        com.clougence.clouddm.platform.dal.model.datasource.DmDsDO prodDs
-            = mock(com.clougence.clouddm.platform.dal.model.datasource.DmDsDO.class);
-        when(prodDs.getInstanceId()).thenReturn("inst-1");
-        when(dsMapper.queryDsIdentityById(10L)).thenReturn(prodDs);
-        when(releaseMapper.countActiveByProdDb(10L, "prod_db")).thenReturn(1);
-
-        ProdReleaseCreateFO fo = new ProdReleaseCreateFO();
-        fo.setTicketIds(List.of(ticketId));
-
-        try {
-            service.createRelease(PUID, UID, fo);
-            fail("Expected ErrorMessageException");
-        } catch (ErrorMessageException ex) {
-            assertTrue(ex.getMessage().contains("prod_db"));
+    public void createRelease_independentTicketsOnSameProductionDatabase_bothSucceed() {
+        for (long ticketId : List.of(104L, 105L)) {
+            var ticket = buildTicket(ticketId, ApprovalStatus.FINISHED, "PRE_DDL");
+            when(approvalMapper.queryById(ticketId)).thenReturn(ticket);
+            when(ticketStmtMapper.queryByTicketId(ticketId)).thenReturn(List.of(buildTicketStmt(ticketId + 100L, ticketId, "SUCCESS")));
         }
+        when(pairMapper.selectById(300L)).thenReturn(buildPair(300L, 10L, "prod_db"));
+        var ds = new com.clougence.clouddm.platform.dal.model.datasource.DmDsDO(); ds.setDsEnvId(1L);
+        when(dsMapper.queryDsIdentityById(10L)).thenReturn(ds);
+        var nextId = new java.util.concurrent.atomic.AtomicLong(600L);
+        when(releaseMapper.insert(any(DmProdReleaseDO.class))).thenAnswer(call -> {
+            call.getArgument(0, DmProdReleaseDO.class).setId(nextId.getAndIncrement()); return 1;
+        });
+        when(stmtMapper.insert(any(DmProdReleaseStmtDO.class))).thenAnswer(call -> {
+            call.getArgument(0, DmProdReleaseStmtDO.class).setId(nextId.getAndIncrement()); return 1;
+        });
+        var result = new com.clougence.clouddm.console.web.model.vo.ticket.DmTicketResultVO(); result.setTicketId(700L);
+        when(approvalControlService.createSqlTicket(any(), any(), any(), eq(com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz.DM_PROD_RELEASE))).thenReturn(result);
+        var approval = new DmApprovalDO(); approval.setTicketInfo(JsonUtils.toJson(new ApprovalMO()));
+        when(approvalMapper.queryById(700L)).thenReturn(approval);
+        ReflectionTestUtils.setField(service, "riskAssessmentService", new com.clougence.clouddm.console.web.component.governance.RiskAssessmentService());
+        var first = new ProdReleaseCreateFO(); first.setTicketIds(List.of(104L));
+        var second = new ProdReleaseCreateFO(); second.setTicketIds(List.of(105L));
+        assertNotEquals(service.createRelease(PUID, UID, first), service.createRelease(PUID, UID, second));
+        verify(releaseMapper, times(2)).insert(any(DmProdReleaseDO.class));
+        verify(stmtMapper, times(2)).insert(argThat((DmProdReleaseStmtDO stmt) -> stmt.getProdDsId() == 10L && "prod_db".equals(stmt.getProdDbName())));
+    }
+
+    @Test
+    public void createRelease_multipleSourceTicketsBindOneCallerToken() {
+        for (long ticketId : List.of(104L, 105L)) {
+            when(approvalMapper.queryById(ticketId)).thenReturn(buildTicket(ticketId, ApprovalStatus.FINISHED, "PRE_DDL"));
+            when(ticketStmtMapper.queryByTicketId(ticketId)).thenReturn(List.of(buildTicketStmt(ticketId + 100L, ticketId, "SUCCESS")));
+        }
+        when(pairMapper.selectById(300L)).thenReturn(buildPair(300L, 10L, "prod_db"));
+        var ds = new com.clougence.clouddm.platform.dal.model.datasource.DmDsDO(); ds.setDsEnvId(1L);
+        when(dsMapper.queryDsIdentityById(10L)).thenReturn(ds);
+        when(releaseMapper.insert(any(DmProdReleaseDO.class))).thenAnswer(call -> {
+            call.getArgument(0, DmProdReleaseDO.class).setId(600L); return 1;
+        });
+        var nextStmtId = new java.util.concurrent.atomic.AtomicLong(601L);
+        when(stmtMapper.insert(any(DmProdReleaseStmtDO.class))).thenAnswer(call -> {
+            call.getArgument(0, DmProdReleaseStmtDO.class).setId(nextStmtId.getAndIncrement()); return 1;
+        });
+        var result = new com.clougence.clouddm.console.web.model.vo.ticket.DmTicketResultVO(); result.setTicketId(700L);
+        when(approvalControlService.createSqlTicket(any(), any(), any(), eq(com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz.DM_PROD_RELEASE))).thenReturn(result);
+        var approval = new DmApprovalDO(); approval.setTicketInfo(JsonUtils.toJson(new ApprovalMO()));
+        when(approvalMapper.queryById(700L)).thenReturn(approval);
+        ReflectionTestUtils.setField(service, "riskAssessmentService", new com.clougence.clouddm.console.web.component.governance.RiskAssessmentService());
+        var publicLinks = mock(com.clougence.clouddm.console.web.component.bridge.ReleasePublicLinkService.class);
+        ReflectionTestUtils.setField(service, "releasePublicLinkService", publicLinks);
+        // Reverse input and equal timestamps still freeze the order by creation time, then ticket ID.
+        when(approvalMapper.queryById(104L)).thenAnswer(call -> {
+            var ticket = buildTicket(104L, ApprovalStatus.FINISHED, "PRE_DDL"); ticket.setGmtCreate(new Date(1000)); return ticket;
+        });
+        when(approvalMapper.queryById(105L)).thenAnswer(call -> {
+            var ticket = buildTicket(105L, ApprovalStatus.FINISHED, "PRE_DDL"); ticket.setGmtCreate(new Date(1000)); return ticket;
+        });
+        var fo = new ProdReleaseCreateFO(); fo.setTicketIds(List.of(105L, 104L)); fo.setPublicLinkToken("aB1234567890cDef");
+        fo.setExecutionMode(com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode.PER_TICKET_CONFIRM);
+        assertEquals(600L, service.createRelease(PUID, UID, fo));
+        verify(publicLinks).bind(PUID, "aB1234567890cDef", 600L);
+        var releaseCaptor = org.mockito.ArgumentCaptor.forClass(DmProdReleaseDO.class);
+        verify(releaseMapper).insert(releaseCaptor.capture());
+        assertEquals("[104,105]", releaseCaptor.getValue().getExecutionTicketOrder());
+        assertEquals(fo.getExecutionMode(), releaseCaptor.getValue().getExecutionMode());
+        verify(stmtMapper, times(2)).insert(any(DmProdReleaseStmtDO.class));
+    }
+
+    @Test
+    public void returnedTicketAvailabilityDoesNotDependOnOtherReleasesInSameDatabase() {
+        var ticket = buildTicket(104L, ApprovalStatus.FINISHED, "PRE_DDL");
+        when(ticketStmtMapper.queryByTicketId(104L)).thenReturn(List.of(buildTicketStmt(204L, 104L, "SUCCESS")));
+        when(pairMapper.selectById(300L)).thenReturn(buildPair(300L, 10L, "prod_db"));
+        assertNull(ReflectionTestUtils.invokeMethod(service, "checkTicketAvailability", ticket));
     }
 
     @Test
@@ -438,7 +523,6 @@ public class ProdReleaseServiceImplTest {
         // buildTicketStmt sets pairId=300L; mock pairMapper for that id
         DmDbPairDO pairA = buildPair(300L, 11L, "prod_db_a");
         when(pairMapper.selectById(300L)).thenReturn(pairA);
-        when(releaseMapper.countActiveByProdDb(11L, "prod_db_a")).thenReturn(0);
 
         // Second ticket: cross-tenant
         long ticketIdB = 121L;
@@ -479,7 +563,6 @@ public class ProdReleaseServiceImplTest {
         when(ticketStmtMapper.queryByTicketId(ticketId)).thenReturn(List.of(stmt));
         when(stmtMapper.queryBySourceStmtId(230L)).thenReturn(null);
         when(pairMapper.selectById(300L)).thenReturn(buildPair(300L, 11L, "prod_db_a"));
-        when(releaseMapper.countActiveByProdDb(11L, "prod_db_a")).thenReturn(0);
         when(releaseMapper.insert(any(DmProdReleaseDO.class))).thenAnswer(inv -> {
             inv.getArgument(0, DmProdReleaseDO.class).setId(600L);
             return 1;
@@ -537,7 +620,6 @@ public class ProdReleaseServiceImplTest {
         when(ticketStmtMapper.queryByTicketId(ticketId)).thenReturn(List.of(stmt));
         when(stmtMapper.queryBySourceStmtId(231L)).thenReturn(null);
         when(pairMapper.selectById(300L)).thenReturn(buildPair(300L, 11L, "prod_db_a"));
-        when(releaseMapper.countActiveByProdDb(11L, "prod_db_a")).thenReturn(0);
         when(releaseMapper.insert(any(DmProdReleaseDO.class))).thenAnswer(inv -> {
             inv.getArgument(0, DmProdReleaseDO.class).setId(600L);
             return 1;
@@ -610,6 +692,7 @@ public class ProdReleaseServiceImplTest {
         when(approval.getBizId()).thenReturn("biz-500");
         when(approvalMapper.queryById(anyLong())).thenReturn(approval);
 
+        when(releaseStateMachine.transit(releaseId, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.PARTIAL_FAILED)).thenReturn(true);
         // queryByReleaseId called twice: once for grouping, once for aggregation
         when(stmtMapper.queryByReleaseId(releaseId)).thenReturn(List.of(stmt), List.of(failedStmt));
 
@@ -887,6 +970,7 @@ public class ProdReleaseServiceImplTest {
         com.clougence.clouddm.console.web.model.vo.prodrelease.ProdReleaseDetailVO vo
             = service.getDetail(PUID, releaseId);
 
+        assertEquals("1/2", vo.getExecuteStatus());
         // the single-query pin: ONE by-release manifest read, the per-stmt N+1 is gone
         verify(segmentMapper).queryByReleaseId(releaseId);
         verify(segmentMapper, never()).queryByReleaseStmtId(anyLong());
@@ -929,7 +1013,7 @@ public class ProdReleaseServiceImplTest {
     public void handleRejected_deletesStmtRowsAndReleasesUk() {
         long releaseId = 700L;
         DmProdReleaseDO release = buildRelease(releaseId, ProdReleaseStatus.APPROVING);
-        when(releaseMapper.queryById(releaseId)).thenReturn(release);
+        when(releaseMapper.selectByIdForUpdate(releaseId)).thenReturn(release);
         when(releaseStateMachine.transit(eq(releaseId),
             eq(Set.of(ProdReleaseStatus.APPROVING, ProdReleaseStatus.APPROVED)),
             eq(ProdReleaseStatus.REJECTED))).thenReturn(true);
@@ -947,7 +1031,7 @@ public class ProdReleaseServiceImplTest {
     public void handleRejected_executingRelease_transitFails_noDelete() {
         long releaseId = 701L;
         DmProdReleaseDO release = buildRelease(releaseId, ProdReleaseStatus.EXECUTING);
-        when(releaseMapper.queryById(releaseId)).thenReturn(release);
+        when(releaseMapper.selectByIdForUpdate(releaseId)).thenReturn(release);
         when(releaseStateMachine.transit(eq(releaseId),
             eq(Set.of(ProdReleaseStatus.APPROVING, ProdReleaseStatus.APPROVED)),
             eq(ProdReleaseStatus.REJECTED))).thenReturn(false);
@@ -961,7 +1045,7 @@ public class ProdReleaseServiceImplTest {
     public void handleCancelled_deletesStmtRows() {
         long releaseId = 702L;
         DmProdReleaseDO release = buildRelease(releaseId, ProdReleaseStatus.APPROVING);
-        when(releaseMapper.queryById(releaseId)).thenReturn(release);
+        when(releaseMapper.selectByIdForUpdate(releaseId)).thenReturn(release);
         when(releaseStateMachine.transit(eq(releaseId),
             eq(Set.of(ProdReleaseStatus.APPROVING, ProdReleaseStatus.APPROVED)),
             eq(ProdReleaseStatus.CANCELLED))).thenReturn(true);
@@ -1414,6 +1498,51 @@ public class ProdReleaseServiceImplTest {
 
     // ==================== helpers ====================
 
+    @Test
+    public void aggregateRisk_keepsHighLevelWhenImpactScopeCannotBeParsed() {
+        DmApprovalDO ticket = buildTicket(991L, ApprovalStatus.FINISHED, "PRE_DDL");
+        ApprovalMO info = com.clougence.utils.JsonUtils.toObj(ticket.getTicketInfo(), ApprovalMO.class);
+        info.setRiskLevel("HIGH");
+        info.setImpactScope("{not-json}");
+        ticket.setTicketInfo(com.clougence.utils.JsonUtils.toJson(info));
+        when(approvalMapper.queryById(991L)).thenReturn(ticket);
+        ReflectionTestUtils.setField(service, "riskAssessmentService",
+            new com.clougence.clouddm.console.web.component.governance.RiskAssessmentService());
+        com.clougence.clouddm.console.web.component.governance.RiskAssessment result =
+            ReflectionTestUtils.invokeMethod(service, "aggregateSourceRiskLevels", PUID, List.of(991L));
+        assertEquals(com.clougence.clouddm.console.web.component.governance.RiskLevel.HIGH, result.getLevel());
+    }
+
+    @Test
+    public void collectSources_rejectsUnassignedAndCrossGroupWithSortedLocks() {
+        DmApprovalDO first = buildTicket(10L, ApprovalStatus.FINISHED, "PRE_DDL");
+        DmApprovalDO second = buildTicket(20L, ApprovalStatus.FINISHED, "PRE_DDL");
+        when(approvalMapper.queryById(10L)).thenReturn(first);
+        when(approvalMapper.queryById(20L)).thenReturn(second);
+        when(ticketStmtMapper.queryByTicketId(anyLong())).thenReturn(java.util.Collections.emptyList());
+        first.setProjectGroupId(null);
+        try {
+            ReflectionTestUtils.invokeMethod(service, "collectSourceEntries", PUID, List.of(20L, 10L));
+            fail("unassigned source accepted");
+        } catch (ErrorMessageException expected) { }
+        verify(approvalMapper, never()).selectByIdForUpdate(20L);
+        first.setProjectGroupId(11L);
+        second.setProjectGroupId(12L);
+        ProjectOwnershipService ownership = (ProjectOwnershipService) ReflectionTestUtils.getField(service, "ownershipService");
+        DmGovProjectGroupMapper groups = (DmGovProjectGroupMapper) ReflectionTestUtils.getField(ownership, "groupMapper");
+        DmGovProjectGroupDO other = new DmGovProjectGroupDO();
+        other.setId(12L); other.setProjectId(1L); other.setName("产品线A"); other.setEnabled(true);
+        when(groups.selectById(12L)).thenReturn(other);
+        try {
+            ReflectionTestUtils.invokeMethod(service, "collectSourceEntries", PUID, List.of(20L, 10L));
+            fail("same-name groups with distinct IDs accepted");
+        } catch (ErrorMessageException expected) { }
+        org.mockito.InOrder order = inOrder(approvalMapper);
+        order.verify(approvalMapper, times(2)).selectByIdForUpdate(10L);
+        order.verify(approvalMapper).selectByIdForUpdate(20L);
+        verify(releaseMapper, never()).insert(any(DmProdReleaseDO.class));
+    }
+
     private DmApprovalDO buildTicket(long id, ApprovalStatus status, String ticketType) {
         return buildTicket(id, status, ticketType, null);
     }
@@ -1421,6 +1550,7 @@ public class ProdReleaseServiceImplTest {
     private DmApprovalDO buildTicket(long id, ApprovalStatus status, String ticketType, String approvalMode) {
         DmApprovalDO ticket = new DmApprovalDO();
         ticket.setId(id);
+        ticket.setProjectGroupId(11L);
         ticket.setBizId("biz-" + id);
         ticket.setTicketStatus(status);
         ticket.setPrimaryUid(PUID);
@@ -1452,6 +1582,447 @@ public class ProdReleaseServiceImplTest {
         pair.setProdDbName(prodDbName);
         pair.setStatus("ENABLED");
         return pair;
+    }
+
+    @Test
+    public void detailContainsDisplayNameUnitCountAndVerifiedPreTicket() {
+        var release = buildRelease(801L, ProdReleaseStatus.APPROVED);
+        release.setGmtCreate(new Date());
+        when(releaseMapper.queryById(801L)).thenReturn(release);
+        var auth = (com.clougence.clouddm.platform.dal.access.AuthDal) ReflectionTestUtils.getField(service, "authDal");
+        var creator = new com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO();
+        creator.setUsername("张三");
+        when(auth.userMapper().queryByUid(UID)).thenReturn(creator);
+        var stmt = buildReleaseStmt(800L, 801L, "PENDING");
+        stmt.setSourceTicketId(100L); stmt.setSourceStmtId(101L); stmt.setGmtCreate(new Date());
+        when(stmtMapper.queryByReleaseId(801L)).thenReturn(List.of(stmt));
+        var ticket = buildTicket(100L, ApprovalStatus.FINISHED, "PRE_DDL");
+        ticket.setPrimaryUid(PUID);
+        when(approvalMapper.queryById(100L)).thenReturn(ticket);
+        var group = new DmTicketDbStmtDO(); group.setId(101L); group.setSqlContent(stmt.getSqlContent()); group.setExecStatus("SUCCESS");
+        when(ticketStmtMapper.queryByTicketId(100L)).thenReturn(List.of(group));
+        var plan = new com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO();
+        plan.setPlanJson("{\"units\":[{},{}]}");
+        when(sqlUnitJobAdapter.forGroup(group)).thenReturn(plan);
+        var detail = service.getDetail(PUID, 801L);
+        assertEquals("张三", detail.getCreatorDisplayName());
+        assertEquals(Integer.valueOf(2), detail.getIncludedTickets().get(0).getExecutionUnitCount());
+        assertTrue(detail.getIncludedTickets().get(0).isPreEnvironmentVerified());
+        stmt.setHash(GovSqlHashUtils.hash("modified production SQL"));
+        assertFalse(service.getDetail(PUID, 801L).getIncludedTickets().get(0).isPreEnvironmentVerified());
+        when(sqlUnitJobAdapter.forGroup(group)).thenReturn(null);
+        assertNull(service.getDetail(PUID, 801L).getIncludedTickets().get(0).getExecutionUnitCount());
+    }
+
+    @Test
+    public void applicantCannotDiscardReturnedRelease() {
+        var release = buildRelease(801L, ProdReleaseStatus.RETURNED); release.setCreatorUid(UID);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        try { service.cancelRelease(PUID, UID, false, 801L); fail("Applicant cancelled release locally"); }
+        catch (ErrorMessageException expected) { assertEquals("GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY", expected.getErrorCode()); }
+        verifyNoInteractions(releaseStateMachine);
+    }
+
+    @Test
+    public void callbackCannotDeleteSnapshotsWhenApprovedReleaseHasPriorExecutionHistory() {
+        var release = buildRelease(801L, ProdReleaseStatus.APPROVED);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        when(eventMapper.hasReleaseExecutionHistory(801L)).thenReturn(true);
+        assertRevisionRejected(() -> service.handleCancelled(801L));
+        assertRevisionRejected(() -> service.handleRejected(801L));
+        assertRevisionRejected(() -> service.returnRelease(PUID, UID, 801L, "cannot undo execution"));
+        verify(stmtMapper, never()).deleteByReleaseId(anyLong());
+        verifyNoInteractions(releaseStateMachine);
+    }
+
+    @Test
+    public void executionCommandUsesCurrentApprovalAndRoundUnderHeaderLock() {
+        var release = buildRelease(801L, ProdReleaseStatus.APPROVED); release.setApprovalId(802L);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        var approval = new DmApprovalDO(); approval.setId(802L); approval.setPrimaryUid(PUID);
+        approval.setApproBiz(ApprovalBiz.DM_PROD_RELEASE); approval.setApproType(com.clougence.clouddm.platform.dal.model.approval.ApprovalType.External);
+        approval.setTicketStatus(ApprovalStatus.WAIT_EXEC); approval.setApprovalRound(3); approval.setApproIdentity("current-flow");
+        var info = new ApprovalMO(); info.setReleaseId(801L); approval.setTicketInfo(JsonUtils.toJson(info));
+        when(approvalMapper.selectByIdForUpdate(802L)).thenReturn(approval);
+        var meta = new com.clougence.clouddm.console.web.component.approval.model.ExternalCommandMeta(UID, null, null, "current-flow", 3);
+        // The same current binding is accepted for a running duplicate without re-dispatch.
+        release.setStatus("EXECUTING");
+        service.executeApprovalCommand(PUID, UID, 801L, 802L, meta);
+        verify(autoExecService, never()).createReleaseStmtJob(any(), anyString(), anyBoolean(), any(), anyString(), anyString());
+        verify(autoExecService, never()).startJob(anyString(), anyString());
+        assertRevisionRejected(() -> service.executeApprovalCommand(PUID, UID, 801L, 999L, meta));
+        assertRevisionRejected(() -> service.executeApprovalCommand(PUID, UID, 801L, 802L,
+            new com.clougence.clouddm.console.web.component.approval.model.ExternalCommandMeta(UID, null, null, "old-flow", 3)));
+        assertRevisionRejected(() -> service.executeApprovalCommand(PUID, UID, 801L, 802L,
+            new com.clougence.clouddm.console.web.component.approval.model.ExternalCommandMeta(UID, null, null, "current-flow", 2)));
+        // A terminal event that won the header lock makes even a valid execute fail.
+        release.setStatus("CANCELLED"); approval.setTicketStatus(ApprovalStatus.CANCELED);
+        assertRevisionRejected(() -> service.executeApprovalCommand(PUID, UID, 801L, 802L, meta));
+        verify(autoExecService, never()).createReleaseStmtJob(any(), anyString(), anyBoolean(), any(), anyString(), anyString());
+        verify(autoExecService, never()).startJob(anyString(), anyString());
+    }
+
+    @Test
+    public void confirmReleaseChangesApprovalToWaitExecWithoutDispatch() {
+        var release = buildRelease(801L, ProdReleaseStatus.APPROVED); release.setApprovalId(802L);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        var approval = new DmApprovalDO(); approval.setId(802L); approval.setPrimaryUid(PUID); approval.setTicketStatus(ApprovalStatus.WAIT_CONFIRM);
+        when(approvalMapper.selectByIdForUpdate(802L)).thenReturn(approval);
+        service.confirmRelease(PUID, UID, 801L);
+        verify(approvalStateService).updateApprovalStatus(802L, ApprovalStatus.WAIT_EXEC, null);
+        verifyNoInteractions(autoExecService);
+    }
+
+    @Test
+    public void executeReleaseRequiresConfirmationAndRejectsUncorrectedRelease() {
+        var release = buildRelease(801L, ProdReleaseStatus.APPROVED); release.setApprovalId(802L);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        var approval = new DmApprovalDO(); approval.setId(802L); approval.setTicketStatus(ApprovalStatus.WAIT_CONFIRM);
+        when(approvalMapper.selectByIdForUpdate(802L)).thenReturn(approval);
+        assertRevisionRejected(() -> service.executeRelease(PUID, UID, 801L));
+        release.setStatus("REVISING"); approval.setTicketStatus(ApprovalStatus.WAIT_EXEC);
+        assertRevisionRejected(() -> service.executeRelease(PUID, UID, 801L));
+        verifyNoInteractions(autoExecService);
+    }
+
+    @Test
+    public void executeRelease_independentReleasesOnSameDatabase_bothDispatch() {
+        for (long releaseId : List.of(901L, 902L)) {
+            var release = buildRelease(releaseId, ProdReleaseStatus.APPROVED);
+            release.setApprovalId(releaseId + 100L);
+            when(releaseMapper.selectByIdForUpdate(releaseId)).thenReturn(release);
+            var approval = new DmApprovalDO(); approval.setId(releaseId + 100L);
+            approval.setTicketStatus(ApprovalStatus.WAIT_EXEC);
+            when(approvalMapper.selectByIdForUpdate(releaseId + 100L)).thenReturn(approval);
+            when(releaseStateMachine.transit(releaseId, Set.of(ProdReleaseStatus.APPROVED, ProdReleaseStatus.PAUSED), ProdReleaseStatus.EXECUTING)).thenReturn(true);
+            var stmt = buildReleaseStmt(releaseId + 200L, releaseId, "PENDING");
+            when(stmtMapper.queryByReleaseId(releaseId)).thenReturn(List.of(stmt));
+            when(stmtMapper.firstPendingStmt(releaseId, 10L, "prod_db")).thenReturn(stmt);
+            service.executeRelease(PUID, UID, releaseId);
+        }
+        verify(autoExecService, times(2)).createReleaseStmtJob(argThat(stmt -> stmt.getProdDsId() == 10L
+            && "prod_db".equals(stmt.getProdDbName())), anyString(), anyBoolean(), any(), anyString(), eq(UID));
+        verify(autoExecService, times(2)).startJob(anyString(), eq(UID));
+    }
+
+    @Test
+    public void perTicketExecuteDispatchesOnlyOldestIncompleteTicketAcrossDatabases() {
+        var release = buildRelease(801L, ProdReleaseStatus.APPROVED); release.setApprovalId(802L);
+        release.setExecutionMode(com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode.PER_TICKET_CONFIRM);
+        release.setExecutionTicketOrder("[102,101]");
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        var approval = new DmApprovalDO(); approval.setId(802L); approval.setTicketStatus(ApprovalStatus.WAIT_EXEC);
+        when(approvalMapper.selectByIdForUpdate(802L)).thenReturn(approval);
+        when(releaseStateMachine.transit(801L, Set.of(ProdReleaseStatus.APPROVED, ProdReleaseStatus.PAUSED), ProdReleaseStatus.EXECUTING)).thenReturn(true);
+        var firstDb = buildReleaseStmt(800L, 801L, "PENDING"); firstDb.setSourceTicketId(102L); firstDb.setSeq(1);
+        var otherDb = buildReleaseStmt(803L, 801L, "PENDING"); otherDb.setSourceTicketId(102L); otherDb.setProdDbName("other_db"); otherDb.setSeq(1);
+        var later = buildReleaseStmt(804L, 801L, "PENDING"); later.setSourceTicketId(101L); later.setProdDbName("later_db");
+        var all = List.of(firstDb, otherDb, later);
+        when(stmtMapper.queryByReleaseIdForUpdate(801L)).thenReturn(all);
+        when(stmtMapper.queryByReleaseId(801L)).thenReturn(all);
+        when(stmtMapper.firstPendingStmt(801L, 10L, "prod_db")).thenReturn(firstDb);
+        when(stmtMapper.firstPendingStmt(801L, 10L, "other_db")).thenReturn(otherDb);
+        service.executeRelease(PUID, UID, 801L);
+        verify(releaseMapper).updateActiveTicketId(801L, 102L);
+        verify(autoExecService).createReleaseStmtJob(eq(firstDb), anyString(), anyBoolean(), any(), anyString(), eq(UID));
+        verify(autoExecService).createReleaseStmtJob(eq(otherDb), anyString(), anyBoolean(), any(), anyString(), eq(UID));
+        verify(autoExecService, never()).createReleaseStmtJob(eq(later), anyString(), anyBoolean(), any(), anyString(), any());
+    }
+
+    @Test
+    public void perTicketResumeSkipsCompletedTicketAndResumesFromPausedApproval() {
+        var release = buildRelease(801L, ProdReleaseStatus.PAUSED); release.setApprovalId(802L);
+        release.setExecutionMode(com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode.PER_TICKET_CONFIRM);
+        release.setExecutionTicketOrder("[100,101]"); release.setActiveTicketId(100L);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        var approval = new DmApprovalDO(); approval.setId(802L); approval.setTicketStatus(ApprovalStatus.EXEC_PAUSE);
+        when(approvalMapper.selectByIdForUpdate(802L)).thenReturn(approval);
+        when(releaseStateMachine.transit(801L, Set.of(ProdReleaseStatus.APPROVED, ProdReleaseStatus.PAUSED), ProdReleaseStatus.EXECUTING)).thenReturn(true);
+        var done = buildReleaseStmt(800L, 801L, "SUCCESS"); done.setSourceTicketId(100L); done.setSeq(1);
+        var next = buildReleaseStmt(803L, 801L, "PENDING"); next.setSourceTicketId(101L); next.setSeq(2);
+        when(stmtMapper.queryByReleaseIdForUpdate(801L)).thenReturn(List.of(done, next));
+        when(stmtMapper.queryByReleaseId(801L)).thenReturn(List.of(done, next));
+        when(stmtMapper.firstPendingStmt(801L, 10L, "prod_db")).thenReturn(next);
+        service.executeRelease(PUID, UID, 801L);
+        verify(releaseMapper).updateActiveTicketId(801L, 101L);
+        verify(autoExecService).createReleaseStmtJob(eq(next), anyString(), anyBoolean(), any(), anyString(), eq(UID));
+        verify(autoExecService, never()).createReleaseStmtJob(eq(done), anyString(), anyBoolean(), any(), anyString(), any());
+        verify(approvalStateService).updateApprovalStatus(802L, ApprovalStatus.RUNNING, null);
+    }
+
+    @Test
+    public void perTicketRetryKeepsFailedTicketInsteadOfAdvancingToLaterTicket() {
+        var release = buildRelease(801L, ProdReleaseStatus.PARTIAL_FAILED); release.setApprovalId(802L);
+        release.setExecutionMode(com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode.PER_TICKET_CONFIRM);
+        release.setExecutionTicketOrder("[100,101]"); release.setActiveTicketId(100L);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        var approval = new DmApprovalDO(); approval.setId(802L); approval.setTicketStatus(ApprovalStatus.EXEC_FAIL);
+        when(approvalMapper.selectByIdForUpdate(802L)).thenReturn(approval);
+        when(releaseStateMachine.transit(801L, Set.of(ProdReleaseStatus.PARTIAL_FAILED), ProdReleaseStatus.EXECUTING)).thenReturn(true);
+        var failed = buildReleaseStmt(800L, 801L, "FAILED"); failed.setSourceTicketId(100L); failed.setSeq(1);
+        var later = buildReleaseStmt(803L, 801L, "PENDING"); later.setSourceTicketId(101L); later.setSeq(2);
+        when(stmtMapper.queryByReleaseIdForUpdate(801L)).thenReturn(List.of(failed, later));
+        when(stmtMapper.queryByReleaseId(801L)).thenReturn(List.of(failed, later));
+        when(stmtMapper.firstPendingStmt(801L, 10L, "prod_db")).thenReturn(failed);
+        service.executeRelease(PUID, UID, 801L);
+        verify(releaseMapper).updateActiveTicketId(801L, 100L);
+        verify(autoExecService).createReleaseStmtJob(eq(failed), anyString(), anyBoolean(), any(), anyString(), eq(UID));
+        verify(autoExecService, never()).createReleaseStmtJob(eq(later), anyString(), anyBoolean(), any(), anyString(), any());
+    }
+
+    @Test
+    public void executeReleaseStartsPendingCorrectedGroupButNeverSuccessfulGroup() {
+        var release = buildRelease(801L, ProdReleaseStatus.APPROVED); release.setApprovalId(802L);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        var approval = new DmApprovalDO(); approval.setId(802L); approval.setTicketStatus(ApprovalStatus.WAIT_EXEC);
+        when(approvalMapper.selectByIdForUpdate(802L)).thenReturn(approval);
+        when(releaseStateMachine.transit(801L, Set.of(ProdReleaseStatus.APPROVED, ProdReleaseStatus.PAUSED), ProdReleaseStatus.EXECUTING)).thenReturn(true);
+        var done = buildReleaseStmt(800L, 801L, "SUCCESS"); done.setSeq(1);
+        var corrected = buildReleaseStmt(803L, 801L, "PENDING"); corrected.setSeq(2);
+        when(stmtMapper.queryByReleaseId(801L)).thenReturn(List.of(done, corrected));
+        when(stmtMapper.firstPendingStmt(801L, 10L, "prod_db")).thenReturn(corrected);
+        service.executeRelease(PUID, UID, 801L);
+        verify(autoExecService).createReleaseStmtJob(eq(corrected), anyString(), anyBoolean(), any(), anyString(), eq(UID));
+        verify(autoExecService, never()).createReleaseStmtJob(eq(done), anyString(), anyBoolean(), any(), anyString(), anyString());
+    }
+
+    @Test
+    public void executeReleaseWithNoRemainingUnitsCompletesSourceWithoutReplayingSql() {
+        var release = buildRelease(801L, ProdReleaseStatus.APPROVED); release.setApprovalId(802L);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        when(releaseMapper.queryById(801L)).thenReturn(release);
+        var approval = new DmApprovalDO(); approval.setId(802L); approval.setBizId("release-approval"); approval.setTicketStatus(ApprovalStatus.WAIT_EXEC);
+        when(approvalMapper.selectByIdForUpdate(802L)).thenReturn(approval); when(approvalMapper.queryById(802L)).thenReturn(approval);
+        when(releaseStateMachine.transit(801L, Set.of(ProdReleaseStatus.APPROVED, ProdReleaseStatus.PAUSED), ProdReleaseStatus.EXECUTING)).thenReturn(true);
+        when(releaseStateMachine.transit(801L, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.DONE)).thenReturn(true);
+        var done = buildReleaseStmt(800L, 801L, "SUCCESS"); done.setSourceTicketId(100L);
+        when(stmtMapper.queryByReleaseId(801L)).thenReturn(List.of(done));
+        var source = buildTicket(100L, ApprovalStatus.WAIT_RELEASE, "PROD_DML");
+        var info = JsonUtils.toObj(source.getTicketInfo(), ApprovalMO.class); info.setApprovalMode("VIA_RELEASE");
+        source.setTicketInfo(JsonUtils.toJson(info)); when(approvalMapper.queryById(100L)).thenReturn(source);
+        service.executeRelease(PUID, UID, 801L);
+        verify(autoExecService, never()).createReleaseStmtJob(any(), anyString(), anyBoolean(), any(), anyString(), anyString());
+        verify(approvalStateService).updateApprovalStatus(100L, ApprovalStatus.FINISHED, null);
+        verify(approvalStateService).completeExecution("release-approval");
+    }
+
+    @Test
+    public void reviseReleaseWaitsForOtherFailedGroupsBeforeReady() {
+        var fo = prepareRevision();
+        var current = stmtMapper.queryById(800L);
+        var other = buildReleaseStmt(803L, 801L, "FAILED"); other.setProdDbName("other_db");
+        when(stmtMapper.queryByReleaseIdForUpdate(801L)).thenReturn(List.of(current, other));
+        service.reviseReleaseStmt(PUID, UID, fo);
+        verify(releaseStateMachine, never()).transit(801L, Set.of(ProdReleaseStatus.REVISING), ProdReleaseStatus.APPROVED);
+        verify(autoExecService, never()).startJob(anyString(), anyString());
+    }
+
+    @Test
+    public void reviseReleaseRejectsUnexecutedUnitEvenWhenClientSendsIt() {
+        var fo = prepareRevision(); fo.getUnitChanges().get(0).setUnitId("unexecuted-unit");
+        assertRevisionRejected(() -> service.reviseReleaseStmt(PUID, UID, fo));
+        verify(autoExecService, never()).startJob(anyString(), anyString());
+    }
+
+    @Test
+    public void reviseRelease_preservesApprovalAndWaitsForExplicitExecution() {
+        var fo = prepareRevision();
+        service.reviseReleaseStmt(PUID, UID, fo);
+        verifyNoInteractions(approvalControlService);
+        // the applicant correcting their own returned statement needs no 处理工单 data auth on the prod database
+        verifyNoInteractions(dmAuthServiceForBiz);
+        verify(releaseMapper, never()).insert(any(DmProdReleaseDO.class));
+        verify(stmtMapper, never()).deleteByStmtId(anyLong());
+        verify(autoExecService, never()).createReleaseStmtJob(any(), anyString(), anyBoolean(), any(), anyString(), anyString());
+        verify(autoExecService, never()).startJob(anyString(), anyString());
+        verify(approvalStateService).updateApprovalStatus(802L, ApprovalStatus.WAIT_EXEC, null);
+        verify(releaseStateMachine).transit(801L, Set.of(ProdReleaseStatus.REVISING), ProdReleaseStatus.APPROVED);
+    }
+
+    @Test
+    public void reviseRelease_ruleDenialNeverDispatches() {
+        var fo = prepareRevision();
+        var ruleCheck = (com.clougence.clouddm.console.web.component.governance.ReleaseRuleCheckService)
+            ReflectionTestUtils.getField(service, "releaseRuleCheck");
+        when(ruleCheck.check(anyLong(), anyString(), anyString(), anyString())).thenReturn("denied");
+        assertRevisionRejected(() -> service.reviseReleaseStmt(PUID, UID, fo));
+        verify(autoExecService, never()).createReleaseStmtJob(any(), anyString(), anyBoolean(), any(), anyString(), anyString());
+        verify(approvalStateService, never()).resetExecutionProgress(anyLong());
+    }
+
+    @Test
+    public void reviseRelease_rejectsOtherApplicantAndStaleSnapshot() {
+        var fo = prepareRevision();
+        assertRevisionRejected(() -> service.reviseReleaseStmt(PUID, "other-user", fo));
+        var locked = stmtMapper.queryByIdForUpdate(800L);
+        locked.setExecStatus("SUCCESS");
+        assertRevisionRejected(() -> service.reviseReleaseStmt(PUID, UID, fo));
+        verify(autoExecService, never()).startJob(anyString(), anyString());
+    }
+
+    @Test
+    public void reviseRelease_activeAttemptNeverDispatches() {
+        var fo = prepareRevision();
+        var plan = sqlUnitJobAdapter.forRelease(stmtMapper.queryById(800L));
+        plan.setActiveAttemptId("attempt-5");
+        assertRevisionRejected(() -> service.reviseReleaseStmt(PUID, UID, fo));
+        verify(autoExecService, never()).startJob(anyString(), anyString());
+    }
+
+    @Test
+    public void reviseRelease_unknownUnitMustBeChangedOrDeleted() {
+        var fo = prepareRevision();
+        var plan = sqlUnitJobAdapter.forRelease(stmtMapper.queryById(800L));
+        var view = ((com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService)
+            ReflectionTestUtils.getField(service, "sqlExecutionStates")).view(plan);
+        var unknown = new com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionUnitViewVO();
+        var definition = new com.clougence.clouddm.sdk.execute.unit.SqlExecutionUnit(); definition.setUnitId("unknown-unit");
+        unknown.setUnit(definition); unknown.setStatus("UNKNOWN");
+        view.setUnits(List.of(view.getUnits().get(0), unknown));
+        assertRevisionRejected(() -> service.reviseReleaseStmt(PUID, UID, fo));
+        verify(autoExecService, never()).startJob(anyString(), anyString());
+    }
+
+    private void assertRevisionRejected(Runnable action) {
+        try { action.run(); fail("Expected revision rejection"); }
+        catch (ErrorMessageException expected) { }
+    }
+
+    private com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReviseStmtFO prepareRevision() {
+        var stmt = buildReleaseStmt(800L, 801L, "REVISION");
+        stmt.setSourceTicketId(100L); stmt.setSourceStmtId(101L);
+        when(stmtMapper.queryById(800L)).thenReturn(stmt);
+        when(stmtMapper.queryByReleaseIdForUpdate(801L)).thenReturn(List.of(stmt));
+        var release = buildRelease(801L, ProdReleaseStatus.REVISING);
+        release.setApprovalId(802L);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        when(releaseStateMachine.transit(801L, Set.of(ProdReleaseStatus.REVISING), ProdReleaseStatus.APPROVED)).thenReturn(true);
+        var source = buildTicket(100L, ApprovalStatus.FINISHED, "PRE_DDL");
+        source.setPrimaryUid(PUID); source.setOwnerUid(UID);
+        when(approvalMapper.queryById(100L)).thenReturn(source);
+        var plan = new com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO();
+        plan.setId(900L); plan.setRevision(1); plan.setStatus("FAILED"); plan.setFullSql(stmt.getSqlContent());
+        when(sqlUnitJobAdapter.forRelease(stmt)).thenReturn(plan);
+        when(sqlUnitJobAdapter.isUnitRelease(stmt)).thenReturn(true);
+        var states = mock(com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService.class);
+        var view = new com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionViewVO();
+        var failedUnit = new com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionUnitViewVO();
+        var definition = new com.clougence.clouddm.sdk.execute.unit.SqlExecutionUnit(); definition.setUnitId("failed-unit");
+        failedUnit.setUnit(definition); failedUnit.setStatus("FAILED"); view.setUnits(List.of(failedUnit));
+        when(states.view(plan)).thenReturn(view);
+        var revised = new com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO();
+        revised.setId(900L); revised.setRevision(2); revised.setFullSql("CREATE TABLE corrected(id int);");
+        revised.setSqlHash(GovSqlHashUtils.hash(revised.getFullSql()));
+        var replacement = new com.clougence.clouddm.sdk.execute.unit.SqlExecutionUnitPlan(); replacement.setUnits(List.of(definition));
+        when(sqlUnitJobAdapter.parse(anyLong(), anyString())).thenReturn(replacement);
+        when(states.reviseFailedUnits(eq(900L), eq(1), anyMap(), eq("fix"), eq(UID))).thenReturn(revised);
+        var revisedView = new com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionViewVO();
+        var pending = new com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionUnitViewVO();
+        pending.setUnit(definition); pending.setStatus("PENDING"); revisedView.setUnits(List.of(pending));
+        when(states.view(revised)).thenReturn(revisedView);
+        ReflectionTestUtils.setField(service, "sqlExecutionStates", states);
+        var config = mock(com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService.class, RETURNS_DEEP_STUBS);
+        ReflectionTestUtils.setField(service, "revisionConfigService", config);
+        ReflectionTestUtils.setField(service, "releaseRuleCheck",
+            mock(com.clougence.clouddm.console.web.component.governance.ReleaseRuleCheckService.class));
+        var ds = new com.clougence.clouddm.platform.dal.model.datasource.DmDsDO();
+        ds.setId(10L); ds.setDsEnvId(1L); ds.setInstanceId("instance-2");
+        when(dsMapper.queryDsIdentityById(10L)).thenReturn(ds);
+        var fo = new com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReviseStmtFO();
+        fo.setStmtId(800L); fo.setExpectedRevision(1); fo.setReason("fix");
+        var change = new com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReviseStmtFO.UnitChange();
+        change.setUnitId("failed-unit"); change.setSql(revised.getFullSql()); fo.setUnitChanges(List.of(change));
+        return fo;
+    }
+
+    @Test
+    public void executeFailedReleaseResumesWithoutChangingSqlOrReplayingSuccessfulGroup() {
+        var release = buildRelease(801L, ProdReleaseStatus.PARTIAL_FAILED); release.setApprovalId(802L);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        var approval = new DmApprovalDO(); approval.setId(802L); approval.setTicketStatus(ApprovalStatus.EXEC_FAIL);
+        when(approvalMapper.selectByIdForUpdate(802L)).thenReturn(approval);
+        when(releaseStateMachine.transit(801L, Set.of(ProdReleaseStatus.PARTIAL_FAILED), ProdReleaseStatus.EXECUTING)).thenReturn(true);
+        var done = buildReleaseStmt(800L, 801L, "SUCCESS"); done.setSeq(1);
+        var failed = buildReleaseStmt(803L, 801L, "FAILED"); failed.setSeq(2);
+        when(stmtMapper.queryByReleaseIdForUpdate(801L)).thenReturn(List.of(done, failed));
+        when(stmtMapper.queryByReleaseId(801L)).thenReturn(List.of(done, failed));
+        when(stmtMapper.firstPendingStmt(801L, 10L, "prod_db")).thenReturn(failed);
+        service.executeRelease(PUID, UID, 801L);
+        verify(stmtMapper).updateExecStatus(803L, "PENDING", null);
+        verify(stmtMapper, never()).updateExecStatus(eq(800L), anyString(), any());
+        verify(autoExecService).createReleaseStmtJob(eq(failed), anyString(), anyBoolean(), any(), anyString(), eq(UID));
+        verify(approvalStateService).updateApprovalStatus(802L, ApprovalStatus.RUNNING, null);
+        verify(stmtMapper, never()).updateById(any(DmProdReleaseStmtDO.class));
+    }
+
+    @Test
+    public void retryRejectsUnknownOrActiveExecutionBeforeResettingAnyGroup() {
+        var release = buildRelease(801L, ProdReleaseStatus.PARTIAL_FAILED);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        var failed = buildReleaseStmt(803L, 801L, "FAILED");
+        when(stmtMapper.queryByReleaseIdForUpdate(801L)).thenReturn(List.of(failed));
+        var plan = new com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO(); plan.setStatus("UNKNOWN");
+        when(sqlUnitJobAdapter.forRelease(failed)).thenReturn(plan);
+        var states = mock(com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService.class);
+        ReflectionTestUtils.setField(service, "sqlExecutionStates", states);
+        var view = new com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionViewVO(); view.setUnits(List.of());
+        when(states.view(plan)).thenReturn(view);
+        assertRevisionRejected(() -> service.executeRelease(PUID, UID, 801L));
+        plan.setStatus("FAILED"); plan.setActiveAttemptId("active");
+        assertRevisionRejected(() -> service.executeRelease(PUID, UID, 801L));
+        verify(stmtMapper, never()).updateExecStatus(anyLong(), anyString(), any());
+        verifyNoInteractions(autoExecService);
+    }
+
+    @Test
+    public void retryRejectsReturnedOrRunningGroupAndRunningReleaseIsIdempotent() {
+        var release = buildRelease(801L, ProdReleaseStatus.PARTIAL_FAILED);
+        when(releaseMapper.selectByIdForUpdate(801L)).thenReturn(release);
+        var failed = buildReleaseStmt(803L, 801L, "REVISION");
+        when(stmtMapper.queryByReleaseIdForUpdate(801L)).thenReturn(List.of(failed));
+        assertRevisionRejected(() -> service.executeRelease(PUID, UID, 801L));
+        failed.setExecStatus("EXECUTING");
+        assertRevisionRejected(() -> service.executeRelease(PUID, UID, 801L));
+        // A running release only recovers a lost write-back; it must not dispatch again.
+        release.setStatus("EXECUTING"); service.executeRelease(PUID, UID, 801L);
+        verify(autoExecService, never()).createReleaseStmtJob(any(), anyString(), anyBoolean(), any(), anyString(), anyString());
+        verify(autoExecService, never()).startJob(anyString(), anyString());
+    }
+
+    @Test
+    public void adminRepairRequiresAdministratorAndReason() {
+        var release = buildRelease(901L, ProdReleaseStatus.EXECUTING);
+        when(releaseMapper.selectByIdForUpdate(901L)).thenReturn(release);
+        assertRevisionRejected(() -> service.adminRetryRelease(PUID, UID, 901L, "stuck"));
+        assertRevisionRejected(() -> service.adminRetryRelease(PUID, PUID, 901L, "  "));
+        release.setStatus("DONE");
+        assertRevisionRejected(() -> service.adminFinishRelease(PUID, PUID, 901L, "DONE", "stuck"));
+        verifyNoInteractions(releaseStateMachine);
+    }
+
+    @Test
+    public void adminFinishDoneVoidsRunningWorkAndAggregatesThroughNormalCompletion() {
+        var release = buildRelease(901L, ProdReleaseStatus.EXECUTING);
+        when(releaseMapper.selectByIdForUpdate(901L)).thenReturn(release);
+        var done = buildReleaseStmt(910L, 901L, "SUCCESS");
+        var stuck = buildReleaseStmt(911L, 901L, "EXECUTING"); stuck.setSeq(2);
+        when(stmtMapper.queryByReleaseIdForUpdate(901L)).thenReturn(List.of(done, stuck));
+        doAnswer(call -> {
+            if (Long.valueOf(911L).equals(call.getArgument(0))) stuck.setExecStatus(call.getArgument(1));
+            return 1;
+        }).when(stmtMapper).updateExecStatus(anyLong(), anyString(), any());
+        var job = new com.clougence.clouddm.platform.dal.model.execution.DmExecAutoJobDO(); job.setBizId("job-911");
+        var jobs = ((com.clougence.clouddm.platform.dal.access.ExecutionDal) ReflectionTestUtils.getField(service, "execDal")).autoJobMapper();
+        when(jobs.queryByDependOnReleaseStmtId(911L)).thenReturn(job);
+        when(releaseStateMachine.transit(901L, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.DONE)).thenReturn(true);
+
+        service.adminFinishRelease(PUID, PUID, 901L, "DONE", "applied manually");
+
+        verify(autoExecService).deleteJob("job-911");
+        verify(releaseSegmentService).adminSettle(stuck, true, "applied manually");
+        verify(stmtMapper).updateExecStatus(911L, "SUCCESS", null);
+        verify(stmtMapper, never()).updateExecStatus(eq(910L), anyString(), any());
+        verify(releaseStateMachine).transit(901L, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.DONE);
     }
 
     private DmProdReleaseDO buildRelease(long id, ProdReleaseStatus status) {

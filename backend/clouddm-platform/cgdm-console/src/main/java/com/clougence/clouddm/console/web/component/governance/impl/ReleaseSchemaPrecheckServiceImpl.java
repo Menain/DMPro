@@ -186,6 +186,10 @@ public class ReleaseSchemaPrecheckServiceImpl implements ReleaseSchemaPrecheckSe
 
     @Override
     public Set<String> extractTables(String sqlContent) {
+        return extractSqlTables(sqlContent);
+    }
+
+    public static Set<String> extractSqlTables(String sqlContent) {
         if (StringUtils.isBlank(sqlContent)) {
             return Collections.emptySet();
         }
@@ -199,13 +203,14 @@ public class ReleaseSchemaPrecheckServiceImpl implements ReleaseSchemaPrecheckSe
         extractTableNames(sqlContent, P_RENAME_TABLE, 1, tables);
         extractTableNames(sqlContent, P_RENAME_TABLE, 2, tables);
         extractTableNames(sqlContent, P_CREATE_INDEX, 2, tables);
+        extractTableNames(sqlContent, P_DROP_INDEX, 2, tables);
         extractTableNames(sqlContent, P_INSERT, 1, tables);
         extractTableNames(sqlContent, P_UPDATE, 1, tables);
         extractTableNames(sqlContent, P_DELETE, 1, tables);
         return tables;
     }
 
-    private void extractTableNames(String sql, Pattern p, int group, Set<String> out) {
+    private static void extractTableNames(String sql, Pattern p, int group, Set<String> out) {
         Matcher m = p.matcher(sql);
         while (m.find()) {
             String name = lastComponent(m.group(group));
@@ -216,6 +221,7 @@ public class ReleaseSchemaPrecheckServiceImpl implements ReleaseSchemaPrecheckSe
     }
 
     private PrecheckConclusion doPrecheck(DmProdReleaseStmtDO stmt) {
+        String remainingSql = stmt.getSqlContent();
         // 1. Resolve DS identity and config (P2/P3/P4 — fail-closed: cannot prove safe → deny)
         DmDsDO dsDO = dsDal.dsMapper().queryDsIdentityById(stmt.getProdDsId());
         if (dsDO == null) {
@@ -247,7 +253,7 @@ public class ReleaseSchemaPrecheckServiceImpl implements ReleaseSchemaPrecheckSe
 
         // 3. Split SQL (same splitter as execution path) — P6/P7
         List<SplitScript> scripts;
-        try (StringReader reader = new StringReader(stmt.getSqlContent());
+        try (StringReader reader = new StringReader(remainingSql);
              Stream<SplitScript> stream = analysisService.analysisSplitStream(
                  dsConfig, reader, Collections.emptyList(), 1, 0)) {
             scripts = stream.toList();

@@ -1,57 +1,49 @@
 <template>
   <div class="page-shell db-change-release">
-    <div class="page-shell__body">
-      <section class="page-section">
-        <div class="release-toolbar">
-          <div class="release-toolbar__filters">
-            <Select
-              v-model="statusFilter"
-              clearable
-              :placeholder="$t('gov-release-filter-status')"
-              style="width: 200px"
-              @on-change="handleStatusChange"
-            >
-              <Option v-for="status in statusOptions" :key="status" :value="status" :label="releaseStatusText(status)">
-                {{ releaseStatusText(status) }}
-              </Option>
-            </Select>
-            <Select v-model="timeFilter" :placeholder="$t('gov-release-filter-time')" style="width: 160px" @on-change="handleTimeChange">
-              <Option :value="1" :label="$t('yi-tian')">{{ $t('yi-tian') }}</Option>
-              <Option :value="3" :label="$t('gov-release-time-3d')">{{ $t('gov-release-time-3d') }}</Option>
-              <Option :value="7" :label="$t('yi-zhou')">{{ $t('yi-zhou') }}</Option>
-              <Option :value="30" :label="$t('yi-ge-yue')">{{ $t('yi-ge-yue') }}</Option>
-              <Option :value="null" :label="$t('quan-bu')">{{ $t('quan-bu') }}</Option>
-            </Select>
-          </div>
-          <div class="release-toolbar__actions">
-            <Button type="primary" ghost :loading="listLoading" @click="loadReleases">
-              {{ $t('shua-xin') }}
-            </Button>
-          </div>
-        </div>
+    <TableListLayout :show-footer="false">
+      <template #left>
+        <Select v-model="statusFilter" clearable :placeholder="$t('gov-release-filter-status')" style="width: 200px" @on-change="handleStatusChange">
+          <Option v-for="status in statusOptions" :key="status" :value="status" :label="releaseStatusText(status)">
+            {{ releaseStatusText(status) }}
+          </Option>
+        </Select>
+        <Select v-model="timeFilter" :placeholder="$t('gov-release-filter-time')" style="width: 160px" @on-change="handleTimeChange">
+          <Option :value="1" :label="$t('yi-tian')">{{ $t('yi-tian') }}</Option>
+          <Option :value="3" :label="$t('gov-release-time-3d')">{{ $t('gov-release-time-3d') }}</Option>
+          <Option :value="7" :label="$t('yi-zhou')">{{ $t('yi-zhou') }}</Option>
+          <Option :value="30" :label="$t('yi-ge-yue')">{{ $t('yi-ge-yue') }}</Option>
+          <Option :value="null" :label="$t('quan-bu')">{{ $t('quan-bu') }}</Option>
+        </Select>
+      </template>
+      <template #right>
+        <Button type="primary" ghost :loading="listLoading" @click="loadReleases">
+          {{ $t('shua-xin') }}
+        </Button>
+      </template>
 
-        <div class="table-container">
-          <Table size="small" border stripe :loading="listLoading" :columns="releaseColumns" :data="releaseList">
-            <template #status="{ row }">
-              <Tag :color="statusColor(row.status)">{{ releaseStatusText(row.status) }}</Tag>
-            </template>
-            <template #action="{ row }">
-              <Button type="text" size="small" @click="handleViewRelease(row)">
-                {{ $t('cha-kan') }}
-              </Button>
-            </template>
-          </Table>
-        </div>
-      </section>
-    </div>
+      <template #table>
+        <Table size="small" border :loading="listLoading" :columns="releaseColumns" :data="releaseList">
+          <template #status="{ row }">
+            <Tag :color="statusColor(row.status)">{{ releaseStatusText(row.status) }}</Tag>
+          </template>
+          <template #action="{ row }">
+            <Button type="text" size="small" @click="handleViewRelease(row)">
+              {{ $t('cha-kan') }}
+            </Button>
+          </template>
+        </Table>
+      </template>
+    </TableListLayout>
   </div>
 </template>
 
 <script>
+import TableListLayout from '@/layout/TableListLayout';
 import { RELEASE_STATUS_I18N_KEYS } from './govEventConstants';
 
 export default {
   name: 'DbChangeRelease',
+  components: { TableListLayout },
   data() {
     return {
       releaseList: [],
@@ -122,29 +114,3 @@ export default {
   }
 };
 </script>
-
-<style lang="less">
-.db-change-release {
-  .page-section {
-    margin-bottom: 32px;
-  }
-
-  .release-toolbar {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 16px;
-    gap: 16px;
-
-    &__actions {
-      display: flex;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-  }
-
-  .table-container {
-    overflow-x: auto;
-  }
-}
-</style>

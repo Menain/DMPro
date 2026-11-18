@@ -81,6 +81,9 @@ public class AutoExecReleaseJobCompletionTest {
         prodReleaseDal = mock(ProdReleaseDal.class);
         releaseMapper = mock(DmProdReleaseMapper.class);
         stmtMapper = mock(DmProdReleaseStmtMapper.class);
+        when(stmtMapper.queryByIdForUpdate(anyLong())).thenAnswer(call -> stmtMapper.queryById(call.getArgument(0)));
+        ReflectionTestUtils.setField(autoExecService, "sqlUnitJobAdapter",
+            mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class));
         when(prodReleaseDal.releaseMapper()).thenReturn(releaseMapper);
         when(prodReleaseDal.stmtMapper()).thenReturn(stmtMapper);
         // ADR-013 M2: handleReleaseJobCompletion + createReleaseStmtJob read the frozen manifest —
@@ -130,6 +133,49 @@ public class AutoExecReleaseJobCompletionTest {
         ReflectionTestUtils.setField(autoExecService, "schemaGateOverrideService", schemaGateOverrideService);
         ReflectionTestUtils.setField(autoExecService, "execDal", execDal);
         ReflectionTestUtils.setField(autoExecService, "ticketDbStmtDal", ticketDbStmtDal);
+    }
+
+    @Test
+    public void retiredUnitJobCallbackCannotOverwriteResumedSnapshot() {
+        var job = mock(DmExecAutoJobDO.class);
+        when(job.getDependOnReleaseStmtId()).thenReturn(2000L);
+        when(autoJobMapper.queryById(3000L)).thenReturn(job);
+        var stmt = buildStmt(2000L, 1000L, 10L, "prod_db", 1, "EXECUTING");
+        when(stmtMapper.queryById(2000L)).thenReturn(stmt);
+        when(releaseMapper.selectByIdForUpdate(1000L)).thenReturn(buildRelease(1000L, ProdReleaseStatus.EXECUTING));
+        var adapter = (com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter)
+            ReflectionTestUtils.getField(autoExecService, "sqlUnitJobAdapter");
+        when(adapter.forRelease(stmt)).thenReturn(new com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO());
+        when(autoJobMapper.queryByIdForUpdate(3000L)).thenReturn(null);
+        autoExecService.handleReleaseJobCompletion(3000L, false, "late result");
+        verify(stmtMapper, never()).updateExecStatus(anyLong(), anyString(), any());
+        verify(stmtMapper, never()).nextPendingStmt(anyLong(), anyLong(), anyString(), anyInt());
+    }
+
+    @Test
+    public void releaseFailureDoesNotSettleWhileAnotherDatabaseIsExecuting() {
+        var release = buildRelease(1000L, ProdReleaseStatus.EXECUTING);
+        when(releaseMapper.selectByIdForUpdate(1000L)).thenReturn(release);
+        when(stmtMapper.queryByReleaseIdForUpdate(1000L)).thenReturn(List.of(
+            buildStmt(2000L, 1000L, 10L, "failed_db", 1, "FAILED"),
+            buildStmt(2001L, 1000L, 10L, "running_db", 1, "EXECUTING")));
+        autoExecService.recoverReleaseCompletionIfDue(1000L);
+        verifyNoInteractions(releaseStateMachine, approvalStateService);
+    }
+
+    @Test
+    public void oldFailedCallbackCannotOverwriteCorrectedPendingSnapshot() {
+        var job = mock(DmExecAutoJobDO.class); when(job.getDependOnReleaseStmtId()).thenReturn(2000L);
+        when(autoJobMapper.queryById(3000L)).thenReturn(job);
+        var stmt = buildStmt(2000L, 1000L, 10L, "prod_db", 1, "PENDING");
+        when(stmtMapper.queryById(2000L)).thenReturn(stmt);
+        when(releaseMapper.selectByIdForUpdate(1000L)).thenReturn(buildRelease(1000L, ProdReleaseStatus.APPROVED));
+        var adapter = (com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter)
+            ReflectionTestUtils.getField(autoExecService, "sqlUnitJobAdapter");
+        when(adapter.forRelease(stmt)).thenReturn(new com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO());
+        autoExecService.handleReleaseJobCompletion(3000L, false, "duplicate old result");
+        verify(stmtMapper, never()).updateExecStatus(anyLong(), anyString(), any());
+        verifyNoInteractions(releaseStateMachine);
     }
 
     // ==================== Chained execution: success chains next ====================
@@ -919,6 +965,146 @@ public class AutoExecReleaseJobCompletionTest {
         verify(eventMapper, never()).insert(argThat((DmDbChangeEventDO e) ->
             e != null && "RELEASE_SCHEMA_GATE_UNVERIFIABLE".equals(e.getEventType())));
         verify(stmtMapper, never()).updateExecStatus(eq(nextId), eq("FAILED"), any());
+    }
+
+    @Test
+    public void releaseWorkerStartUpdatesLinkedApprovalExecutionActivities() {
+        var job = new DmExecAutoJobDO(); job.setId(301L); job.setDependOnReleaseStmtId(201L);
+        when(autoJobMapper.queryById(301L)).thenReturn(job);
+        when(stmtMapper.queryById(201L)).thenReturn(buildStmt(201L, 101L, 10L, "prod_db", 1, "EXECUTING"));
+        var release = buildRelease(101L, ProdReleaseStatus.EXECUTING); release.setApprovalId(401L);
+        when(releaseMapper.queryById(101L)).thenReturn(release);
+        var approval = new DmApprovalDO(); approval.setBizId("release-approval");
+        when(approvalMapper.queryById(401L)).thenReturn(approval);
+        autoExecService.markJobExecutionRunning(301L);
+        verify(approvalStateService).markExecutionRunningActivities("release-approval");
+        verify(approvalStateService, never()).updateApprovalStatus(anyLong(), any(), any());
+    }
+
+    @Test
+    public void retryFailedLegacyJobReusesTasksAndNeverRebuildsSql() {
+        var stmt = buildStmt(201L, 101L, 10L, "prod_db", 1, "PENDING");
+        var job = new DmExecAutoJobDO();
+        job.setId(301L); job.setBizId("old-job");
+        job.setStatus(com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FAILED);
+        when(autoJobMapper.queryByDependOnReleaseStmtId(201L)).thenReturn(job);
+        when(autoJobMapper.queryByIdForUpdate(301L)).thenReturn(job);
+        when(autoJobMapper.retryJob(301L)).thenReturn(1);
+        var tasks = mock(com.clougence.clouddm.platform.dal.mapper.execution.DmExecAutoTaskMapper.class);
+        when(execDal.autoTaskMapper()).thenReturn(tasks);
+
+        assertTrue(autoExecService.resumePausedReleaseStmt(stmt, UID));
+        verify(autoJobMapper).retryJob(301L);
+        verify(tasks).retryTask(301L);
+        verify(stmtMapper).updateExecStatus(201L, "EXECUTING", null);
+    }
+
+    @Test
+    public void retrySegmentJobRequiresTheSameExecutingSegment() {
+        var stmt = buildStmt(201L, 101L, 10L, "prod_db", 1, "PENDING");
+        var job = new DmExecAutoJobDO(); job.setId(301L);
+        job.setStatus(com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FAILED);
+        var config = new com.clougence.clouddm.platform.dal.model.execution.RsExecAutoJobConfigObj();
+        config.setSegmentIdx(2); job.setConfig(config);
+        var segment = new com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtSegmentDO();
+        segment.setSegIdx(3); segment.setStatus("PENDING");
+        when(prodReleaseDal.segmentMapper().queryByReleaseStmtId(201L)).thenReturn(List.of(segment));
+        when(autoJobMapper.queryByDependOnReleaseStmtId(201L)).thenReturn(job);
+        when(autoJobMapper.queryByIdForUpdate(301L)).thenReturn(job);
+        assertFalse(autoExecService.resumePausedReleaseStmt(stmt, UID));
+        segment.setSegIdx(2); segment.setStatus("EXECUTING");
+        when(autoJobMapper.retryJob(301L)).thenReturn(1);
+        when(execDal.autoTaskMapper()).thenReturn(mock(com.clougence.clouddm.platform.dal.mapper.execution.DmExecAutoTaskMapper.class));
+        assertTrue(autoExecService.resumePausedReleaseStmt(stmt, UID));
+    }
+
+    @Test
+    public void perTicketCompletionStopsAtTicketBoundaryAndPausesOnlyAfterAllItsDatabases() {
+        var release = buildRelease(1000L, ProdReleaseStatus.EXECUTING); release.setApprovalId(4000L);
+        release.setExecutionMode(com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode.PER_TICKET_CONFIRM);
+        release.setExecutionTicketOrder("[100,101]"); release.setActiveTicketId(100L);
+        var done = buildStmt(2000L, 1000L, 10L, "prod_db", 1, "SUCCESS"); done.setSourceTicketId(100L);
+        var running = buildStmt(2001L, 1000L, 10L, "other_db", 1, "EXECUTING"); running.setSourceTicketId(100L);
+        var later = buildStmt(2002L, 1000L, 10L, "prod_db", 2, "PENDING"); later.setSourceTicketId(101L);
+        when(stmtMapper.nextPendingStmt(1000L, 10L, "prod_db", 1)).thenReturn(later);
+        when(stmtMapper.queryByReleaseIdForUpdate(1000L)).thenReturn(List.of(done, running, later));
+        autoExecService.advanceReleaseChainUnderLock(release, done, true, UID);
+        verifyNoInteractions(releaseStateMachine);
+        verify(autoJobMapper, never()).insert(any(DmExecAutoJobDO.class));
+        running.setExecStatus("SUCCESS");
+        when(releaseStateMachine.transit(1000L, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.PAUSED)).thenReturn(true);
+        autoExecService.advanceReleaseChainUnderLock(release, running, true, UID);
+        verify(releaseStateMachine).transit(1000L, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.PAUSED);
+        verify(approvalStateService).updateApprovalStatus(4000L,
+            com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus.EXEC_PAUSE, null);
+        verify(autoJobMapper, never()).insert(any(DmExecAutoJobDO.class));
+    }
+
+    @Test
+    public void perTicketSweepCannotStartTheNextTicketWithoutAnotherExecuteRequest() {
+        var release = buildRelease(1000L, ProdReleaseStatus.EXECUTING);
+        release.setExecutionMode(com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode.PER_TICKET_CONFIRM);
+        release.setExecutionTicketOrder("[100,101]"); release.setActiveTicketId(100L);
+        var done = buildStmt(2000L, 1000L, 10L, "prod_db", 1, "SUCCESS"); done.setSourceTicketId(100L);
+        var later = buildStmt(2001L, 1000L, 10L, "other_db", 1, "PENDING"); later.setSourceTicketId(101L);
+        when(releaseMapper.selectByIdForUpdate(1000L)).thenReturn(release);
+        when(stmtMapper.queryByReleaseIdForUpdate(1000L)).thenReturn(List.of(done, later));
+        when(releaseStateMachine.transit(1000L, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.PAUSED)).thenReturn(true);
+        autoExecService.recoverReleaseCompletionIfDue(1000L);
+        verify(releaseStateMachine).transit(1000L, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.PAUSED);
+        verifyNoInteractions(releaseSchemaPrecheckService);
+        verify(autoJobMapper, never()).insert(any(DmExecAutoJobDO.class));
+        release.setStatus("PAUSED");
+        autoExecService.recoverReleaseCompletionIfDue(1000L);
+        verify(releaseMapper, times(2)).selectByIdForUpdate(1000L);
+        verify(stmtMapper, times(2)).queryByReleaseIdForUpdate(1000L);
+    }
+
+    @Test
+    public void perTicketFinalSuccessCompletesInsteadOfPausingAndFailureStaysRetryable() {
+        var release = buildRelease(1000L, ProdReleaseStatus.EXECUTING);
+        release.setExecutionMode(com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode.PER_TICKET_CONFIRM);
+        release.setExecutionTicketOrder("[100,101]"); release.setActiveTicketId(101L);
+        var done = buildStmt(2000L, 1000L, 10L, "prod_db", 1, "SUCCESS"); done.setSourceTicketId(100L);
+        var last = buildStmt(2001L, 1000L, 10L, "prod_db", 2, "SUCCESS"); last.setSourceTicketId(101L);
+        when(stmtMapper.queryByReleaseIdForUpdate(1000L)).thenReturn(List.of(done, last));
+        autoExecService.advanceReleaseChainUnderLock(release, last, true, UID);
+        verify(releaseStateMachine).transit(1000L, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.DONE);
+        last.setExecStatus("FAILED");
+        autoExecService.advanceReleaseChainUnderLock(release, last, false, UID);
+        verify(releaseStateMachine).transit(1000L, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.PARTIAL_FAILED);
+        verify(releaseStateMachine, never()).transit(anyLong(), anySet(), eq(ProdReleaseStatus.PAUSED));
+    }
+
+    @Test
+    public void perTicketStillAdvancesSuccessorsInsideCurrentTicket() {
+        var release = buildRelease(1000L, ProdReleaseStatus.EXECUTING);
+        release.setExecutionMode(com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode.PER_TICKET_CONFIRM);
+        release.setActiveTicketId(100L);
+        var done = buildStmt(2000L, 1000L, 10L, "prod_db", 1, "SUCCESS"); done.setSourceTicketId(100L);
+        var next = buildStmt(2001L, 1000L, 10L, "prod_db", 2, "PENDING"); next.setSourceTicketId(100L);
+        next.setHash("drifted");
+        when(stmtMapper.nextPendingStmt(1000L, 10L, "prod_db", 1)).thenReturn(next);
+        var failed = buildStmt(2001L, 1000L, 10L, "prod_db", 2, "FAILED"); failed.setSourceTicketId(100L);
+        when(stmtMapper.queryByReleaseIdForUpdate(1000L)).thenReturn(List.of(done, failed));
+        autoExecService.advanceReleaseChainUnderLock(release, done, true, UID);
+        verify(stmtMapper).updateExecStatus(eq(2001L), eq("FAILED"), contains("Hash drift"));
+        verify(releaseStateMachine).transit(1000L, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.PARTIAL_FAILED);
+    }
+
+    @Test
+    public void perTicketDuplicateCallbackAfterPauseCannotAdvanceOrOverwriteStatements() {
+        var release = buildRelease(1000L, ProdReleaseStatus.PAUSED);
+        release.setExecutionMode(com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode.PER_TICKET_CONFIRM);
+        release.setActiveTicketId(100L);
+        var done = buildStmt(2000L, 1000L, 10L, "prod_db", 1, "SUCCESS"); done.setSourceTicketId(100L);
+        var job = mock(DmExecAutoJobDO.class); when(job.getDependOnReleaseStmtId()).thenReturn(2000L);
+        when(autoJobMapper.queryById(3000L)).thenReturn(job);
+        when(stmtMapper.queryById(2000L)).thenReturn(done);
+        when(releaseMapper.selectByIdForUpdate(1000L)).thenReturn(release);
+        autoExecService.handleReleaseJobCompletion(3000L, true, null);
+        verify(stmtMapper, never()).updateExecStatus(anyLong(), anyString(), any());
+        verifyNoInteractions(releaseStateMachine);
     }
 
     // ==================== helpers ====================

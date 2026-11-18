@@ -172,6 +172,7 @@ public class OidcLoginProviderSpi implements LoginProviderSpi {
         // id_token already carried them, when no access_token exists (replay) or on any decode
         // failure; never blocks login.
         OidcApi.fillDeptClaimsFromAccessToken(oidcUser, accessToken);
+        OidcApi.fillDingtalkUserIdFromAccessToken(oidcUser, accessToken);
         oidcUser.setAccount(StringUtils.defaultIfBlank(oidcUser.getBindAccount(), oidcUser.getExternalUID()));
         oidcUser.setAccessToken(idToken);
 

@@ -28,6 +28,11 @@ import lombok.Setter;
 @Getter
 @Setter
 public class OpenDbChangeTicketVO {
+    private Long projectId;
+    private String projectName;
+    private Long projectGroupId;
+    private String projectGroupName;
+
 
     private long       ticketId;
     private String     ticketType;     // PRE_DDL | PROD_DML

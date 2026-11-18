@@ -31,4 +31,8 @@ public class ProdReleaseCreateFO {
     private List<Long> ticketIds;
 
     private String title;
+    private String changeDesc;
+    private String publicLinkToken;
+    /** Omitted = AUTO; PER_TICKET_CONFIRM runs one source ticket per execute request. */
+    private com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode executionMode;
 }

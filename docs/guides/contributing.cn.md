@@ -109,6 +109,32 @@ cd package && ./package.sh --docker x86_64
 2. 进入 `backend/clouddm-boot/boot-alone`，运行 `com.clougence.clouddm.boot.DmAloneLauncher` ，启动应用并访问 `http://localhost:8222`
 3. **[初次运行]** 进入 web 页面初次初始化，填写数据库等信息，当看到 **等待应用重启** 提示 ，重新执行第 2 步
 
+### 本地插件更新与重启
+
+后端开发启动任务 `:boot-alone:run` 不会发布插件。插件默认从运行用户的 `~/clouddm/plugins` 加载；先停止后端，再发布插件，最后启动后端。
+
+```bash
+cd backend
+# 更新全部插件；会先生成包含运行依赖的插件包，再复制到加载目录。
+./gradlew local -x test --max-workers=4
+# 或仅更新一个插件，例如 MySQL：
+# ./gradlew :ds-mysql:local -x test --max-workers=4
+./gradlew :boot-alone:run --no-daemon --max-workers=4
+```
+
+`-x test` 仅用于部署构建；修改后的代码仍须单独运行相关测试。SQL 解析或数据源公共实现变更时，需更新包含它们的数据源插件，例如 MySQL 对应 `ds-mysql`；仅构建 `sql-mysql` 不会更新运行目录。OIDC 更新对应 `plus-provider-oidc`。
+
+可部署插件为 `*-lib.jar`，其中包含插件私有依赖；`*-lib-plain.jar` 只供编译依赖使用，不可复制到插件目录。两种产物使用不同文件名，`local` 直接发布 `customFatJar` 的输出。不要把备份 JAR 留在插件加载目录内。
+
+前端开发服务单独在另一终端启动：
+
+```bash
+cd frontend
+npm run serve:dm -- --port 8080
+```
+
+访问 `http://localhost:8080/#/dologin`。后端默认端口为 `8222`；本地开发应用日志为 `backend/logs/alone/alone.log`。插件替换后必须重新启动后端进程，浏览器刷新不能重新加载服务端插件。
+
 ## 代码规范
 
 ### Java 代码格式

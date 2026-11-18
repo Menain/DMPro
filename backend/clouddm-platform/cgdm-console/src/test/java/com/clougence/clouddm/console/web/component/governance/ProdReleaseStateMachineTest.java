@@ -122,10 +122,9 @@ public class ProdReleaseStateMachineTest {
     }
 
     @Test
-    public void legalFromFor_approved_hasOnlyApproving() {
-        Set<ProdReleaseStatus> legal = stateMachine.legalFromFor(ProdReleaseStatus.APPROVED);
-        assertEquals(1, legal.size());
-        assertTrue(legal.contains(ProdReleaseStatus.APPROVING));
+    public void legalFromFor_approved_requiresApprovalOrCompletedRevision() {
+        assertEquals(Set.of(ProdReleaseStatus.APPROVING, ProdReleaseStatus.REVISING),
+            stateMachine.legalFromFor(ProdReleaseStatus.APPROVED));
     }
 
     // ===== RETURNED state machine edges (design §3.1) =====

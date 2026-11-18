@@ -1,68 +1,64 @@
 <template>
   <div class="page-shell db-change-ledger">
-    <div class="page-shell__body">
-      <section class="page-section">
-        <div class="ledger-toolbar">
-          <div class="ledger-toolbar__filters">
-            <Select v-model="serviceFilter" clearable :placeholder="$t('gov-ledger-filter-service')" style="width: 200px">
-              <Option value="" :label="$t('gov-ledger-filter-all')">{{ $t('gov-ledger-filter-all') }}</Option>
-              <Option v-for="svc in serviceOptions" :key="svc.serviceId" :value="svc.serviceId" :label="svc.serviceName">
-                {{ svc.serviceName }}
-              </Option>
-            </Select>
-            <Select v-model="dbFilter" clearable :placeholder="$t('gov-ledger-filter-db')" style="width: 240px">
-              <Option value="" :label="$t('gov-ledger-filter-all')">{{ $t('gov-ledger-filter-all') }}</Option>
-              <Option v-for="db in dbOptions" :key="db.value" :value="db.value" :label="db.label">
-                {{ db.label }}
-              </Option>
-            </Select>
-            <Select v-model="promotedFilter" clearable :placeholder="$t('gov-ledger-filter-promoted')" style="width: 160px">
-              <Option value="" :label="$t('gov-ledger-filter-all')">{{ $t('gov-ledger-filter-all') }}</Option>
-              <Option value="NOT_PROMOTED" :label="$t('gov-ledger-not-promoted')">{{ $t('gov-ledger-not-promoted') }}</Option>
-              <Option value="PROMOTED" :label="$t('gov-ledger-promoted')">{{ $t('gov-ledger-promoted') }}</Option>
-            </Select>
-            <Select v-model="ticketTypeFilter" clearable :placeholder="$t('gov-ledger-filter-type')" style="width: 160px">
-              <Option value="" :label="$t('gov-ledger-filter-all')">{{ $t('gov-ledger-filter-all') }}</Option>
-              <Option value="PRE_DDL" :label="$t('gov-v2-type-pre-ddl')">{{ $t('gov-v2-type-pre-ddl') }}</Option>
-              <Option value="PROD_DML" :label="$t('gov-v2-type-prod-dml')">{{ $t('gov-v2-type-prod-dml') }}</Option>
-            </Select>
-          </div>
-          <div class="ledger-toolbar__actions">
-            <Button type="primary" :disabled="!canCreateRelease" :loading="creating" @click="handleShowCreateModal">
-              {{ $t('gov-ledger-create-release') }}
-            </Button>
-          </div>
-        </div>
+    <TableListLayout :show-footer="false">
+      <template #left>
+        <ProjectOwnershipSelect
+          :project-id="ownershipFilter.projectId"
+          :model-value="ownershipFilter.projectGroupId"
+          :active-only="false"
+          @change="changeOwnershipFilter"
+        />
+        <Checkbox v-model="unassignedOnly" @on-change="changeUnassigned">{{ $t('ownership-unassigned') }}</Checkbox>
+        <Select v-model="dbFilter" clearable :placeholder="$t('gov-ledger-filter-db')" style="width: 240px">
+          <Option value="" :label="$t('gov-ledger-filter-all')">{{ $t('gov-ledger-filter-all') }}</Option>
+          <Option v-for="db in dbOptions" :key="db.value" :value="db.value" :label="db.label">
+            {{ db.label }}
+          </Option>
+        </Select>
+        <Select v-model="ticketTypeFilter" clearable :placeholder="$t('gov-ledger-filter-type')" style="width: 160px">
+          <Option value="" :label="$t('gov-ledger-filter-all')">{{ $t('gov-ledger-filter-all') }}</Option>
+          <Option value="PRE_DDL" :label="$t('gov-v2-type-pre-ddl')">{{ $t('gov-v2-type-pre-ddl') }}</Option>
+          <Option value="PROD_DML" :label="$t('gov-v2-type-prod-dml')">{{ $t('gov-v2-type-prod-dml') }}</Option>
+        </Select>
+      </template>
+      <template #right>
+        <Button type="primary" :disabled="!canCreateRelease" :loading="creating" @click="handleShowCreateModal">
+          {{ $t('gov-ledger-create-release') }}
+        </Button>
+      </template>
 
-        <div class="table-container">
-          <Table
-            size="small"
-            border
-            stripe
-            :loading="listLoading"
-            :columns="ledgerColumns"
-            :data="filteredTickets"
-            :row-selection="rowSelection"
-            row-key="ticketId"
-          >
-            <template #promoted="{ row }">
-              <Tag v-if="row.promoted" color="warning">{{ $t('gov-ledger-promoted') }}</Tag>
-              <Tag v-else color="success">{{ $t('gov-ledger-not-promoted') }}</Tag>
-            </template>
-            <template #ticketType="{ row }">
-              <Tag v-if="row.ticketType === 'PROD_DML'" color="warning">{{ $t('gov-v2-type-prod-dml') }}</Tag>
-              <Tag v-else-if="row.ticketType === 'PRE_DDL'" color="primary">{{ $t('gov-v2-type-pre-ddl') }}</Tag>
-              <span v-else>-</span>
-            </template>
-            <template #releaseInfo="{ row }">
-              <span v-if="row.promoted && row.releaseNo" class="gov-mono">{{ row.releaseNo }}</span>
-              <span v-else>-</span>
-            </template>
-          </Table>
-        </div>
-      </section>
-    </div>
+      <template #table>
+        <Table
+          size="small"
+          border
+          :loading="listLoading"
+          :columns="ledgerColumns"
+          :data="filteredTickets"
+          :row-selection="rowSelection"
+          row-key="ticketId"
+        >
+          <template #ownership="{ row }">
+            <div>{{ row.projectName || $t('ownership-unassigned') }}</div>
+            <div>{{ row.projectGroupName || '-' }}</div>
+            <Button v-if="canCorrect(row)" type="text" size="small" @click="openCorrection(row)">{{ $t('ownership-correct') }}</Button>
+          </template>
+          <template #ticketType="{ row }">
+            <Tag v-if="row.ticketType === 'PROD_DML'" color="warning">{{ $t('gov-v2-type-prod-dml') }}</Tag>
+            <Tag v-else-if="row.ticketType === 'PRE_DDL'" color="primary">{{ $t('gov-v2-type-pre-ddl') }}</Tag>
+            <span v-else>-</span>
+          </template>
+        </Table>
+      </template>
+    </TableListLayout>
 
+    <Modal :model-value="!!correction" :title="$t('ownership-correct')" :mask-closable="!correcting" @on-cancel="correction = null">
+      <p class="ownership-correction-hint">{{ $t('ownership-correct-hint') }}</p>
+      <ProjectOwnershipSelect v-if="correction" :key="correction.ticketId" v-model="correctionGroupId" v-model:project-id="correctionProjectId" />
+      <template #footer>
+        <Button :disabled="correcting" @click="correction = null">{{ $t('qu-xiao') }}</Button>
+        <Button type="primary" :loading="correcting" :disabled="!correctionGroupId" @click="saveCorrection">{{ $t('bao-cun') }}</Button>
+      </template>
+    </Modal>
     <Modal
       v-model="createModalVisible"
       :title="$t('gov-ledger-create-release-title')"
@@ -85,7 +81,25 @@
           </div>
         </div>
         <div class="ledger-create-title-input">
+          <label>{{ $t('release-execution-mode') }}</label>
+          <Select v-model="createExecutionMode">
+            <Option value="AUTO">{{ $t('release-execution-auto') }}</Option>
+            <Option value="PER_TICKET_CONFIRM">{{ $t('release-execution-per-ticket') }}</Option>
+          </Select>
+          <p>{{ $t('release-execution-mode-hint') }}</p>
+        </div>
+        <div class="ledger-create-title-input">
           <Input v-model="createTitle" :placeholder="$t('gov-ledger-title-placeholder')" maxlength="255" />
+        </div>
+        <div class="ledger-create-title-input">
+          <Input
+            v-model="createChangeDesc"
+            type="textarea"
+            :rows="3"
+            :maxlength="2048"
+            show-word-limit
+            :placeholder="$t('gov-release-change-desc-placeholder')"
+          />
         </div>
         <Alert v-if="selectedHasGhostRouted" type="warning" show-icon>
           {{ $t('gov-ledger-ghost-replay-hint') }}
@@ -100,26 +114,38 @@
 </template>
 
 <script>
+import TableListLayout from '@/layout/TableListLayout';
+import { mapState } from 'vuex';
+import ProjectOwnershipSelect from '@/components/function/ProjectOwnershipSelect';
 import formatError from '@/services/formatError';
 
 export default {
   name: 'DbChangeLedger',
+  components: { ProjectOwnershipSelect, TableListLayout },
   data() {
     return {
       ledgerTickets: [],
+      ownershipFilter: { projectId: null, projectGroupId: null },
+      unassignedOnly: false,
+      correction: null,
+      correctionProjectId: null,
+      correctionGroupId: null,
+      correcting: false,
+      listGeneration: 0,
       listLoading: false,
       selectedTickets: [],
       selectedRowKeys: [],
-      serviceFilter: null,
       dbFilter: null,
-      promotedFilter: 'NOT_PROMOTED',
       ticketTypeFilter: null,
       createModalVisible: false,
       createTitle: '',
+      createChangeDesc: '',
+      createExecutionMode: 'AUTO',
       creating: false
     };
   },
   computed: {
+    ...mapState(['userInfo']),
     canCreateRelease() {
       return this.selectedTickets.length > 0 && !this.creating;
     },
@@ -134,19 +160,6 @@ export default {
         },
         getCheckboxProps: (record) => ({ disabled: record.promoted })
       };
-    },
-    serviceOptions() {
-      const seen = new Map();
-      for (const t of this.ledgerTickets) {
-        if (t.serviceId != null && !seen.has(t.serviceId)) {
-          seen.set(t.serviceId, t.serviceName);
-        }
-      }
-      const result = [];
-      for (const [serviceId, serviceName] of seen) {
-        result.push({ serviceId, serviceName });
-      }
-      return result;
     },
     dbOptions() {
       const seen = new Map();
@@ -166,13 +179,10 @@ export default {
     },
     filteredTickets() {
       return this.ledgerTickets.filter((t) => {
-        if (this.serviceFilter && t.serviceId !== this.serviceFilter) return false;
         if (this.dbFilter) {
           const matched = (t.preDbs || []).some((db) => `${db.dsId}|${db.dbName}` === this.dbFilter);
           if (!matched) return false;
         }
-        if (this.promotedFilter === 'NOT_PROMOTED' && t.promoted) return false;
-        if (this.promotedFilter === 'PROMOTED' && !t.promoted) return false;
         if (this.ticketTypeFilter && t.ticketType !== this.ticketTypeFilter) return false;
         return true;
       });
@@ -187,14 +197,14 @@ export default {
             h(
               'a',
               {
-                onClick: () => this.goLedgerDetail(params.row),
+                onClick: () => this.goTicketDetail(params.row),
                 style: { cursor: 'pointer' }
               },
               params.row.ticketId
             )
         },
         { title: this.$t('gov-ledger-ticket-title'), key: 'ticketTitle', minWidth: 160, ellipsis: true, tooltip: true },
-        { title: this.$t('gov-ledger-service'), key: 'serviceName', width: 120 },
+        { title: this.$t('ownership-title'), slot: 'ownership', minWidth: 200 },
         { title: this.$t('gov-ledger-ticket-type'), slot: 'ticketType', width: 110, align: 'center' },
         {
           title: this.$t('gov-ledger-pre-db'),
@@ -223,9 +233,7 @@ export default {
         },
         { title: this.$t('gov-ledger-executor'), key: 'ownerUid', width: 130 },
         { title: this.$t('gov-ledger-exec-time'), key: 'gmtCreate', width: 170, render: (h, params) => this.formatDateTime(params.row.gmtCreate) },
-        { title: this.$t('gov-ledger-sql-summary'), key: 'sqlSummary', minWidth: 200, ellipsis: true, tooltip: true },
-        { title: this.$t('gov-ledger-promoted-label'), slot: 'promoted', width: 110, align: 'center' },
-        { title: this.$t('gov-ledger-release-no'), slot: 'releaseInfo', width: 170 }
+        { title: this.$t('gov-ledger-sql-summary'), key: 'sqlSummary', minWidth: 200, ellipsis: true, tooltip: true }
       ];
     },
     targetProdDbs() {
@@ -254,35 +262,82 @@ export default {
     this.loadList();
   },
   methods: {
+    changeOwnershipFilter(value) {
+      this.ownershipFilter = value;
+      this.unassignedOnly = false;
+      this.loadList();
+    },
+    changeUnassigned() {
+      if (this.unassignedOnly) this.ownershipFilter = { projectId: null, projectGroupId: null };
+      this.loadList();
+    },
+    canCorrect(row) {
+      return (
+        !row.promoted &&
+        (row.ownerUid === this.userInfo?.uid || this.userInfo?.accountType === 'PRIMARY_ACCOUNT' || this.userInfo?.isMaintainer === true)
+      );
+    },
+    openCorrection(row) {
+      this.correction = row;
+      this.correctionProjectId = row.projectId;
+      this.correctionGroupId = null;
+    },
+    async saveCorrection() {
+      if (this.correcting || !this.correctionGroupId) return;
+      this.correcting = true;
+      try {
+        const res = await this.$services.govLedgerOwnership({
+          data: {
+            ticketId: this.correction.ticketId,
+            currentProjectGroupId: this.correction.projectGroupId,
+            projectGroupId: this.correctionGroupId
+          }
+        });
+        if (res.success) {
+          this.correction = null;
+          await this.loadList();
+        }
+      } finally {
+        this.correcting = false;
+      }
+    },
     async loadList() {
+      const generation = ++this.listGeneration;
+      this.selectedTickets = [];
+      this.selectedRowKeys = [];
       this.listLoading = true;
       try {
-        const res = await this.$services.govLedgerList({ data: {} });
-        if (res.success) {
+        const res = await this.$services.govLedgerList({ data: { ...this.ownershipFilter, unassignedOnly: this.unassignedOnly } });
+        if (res.success && generation === this.listGeneration) {
           this.ledgerTickets = res.data || [];
           this.selectedRowKeys = [];
           this.selectedTickets = [];
         }
       } finally {
-        this.listLoading = false;
+        if (generation === this.listGeneration) this.listLoading = false;
       }
     },
-    goLedgerDetail(row) {
+    goTicketDetail(row) {
       if (!row || !row.ticketId) {
         return;
       }
       this.$router.push({
-        path: '/dbChange/ledger/detail',
-        query: {
-          ticketId: row.ticketId
-        }
+        path: `/ticket/${row.ticketId}`,
+        query: { from: 'ledger' }
       });
     },
     handleShowCreateModal() {
       if (this.selectedTickets.length === 0) {
         return;
       }
+      const groupIds = new Set(this.selectedTickets.map((t) => t.projectGroupId));
+      if (groupIds.has(null) || groupIds.has(undefined) || groupIds.size !== 1) {
+        this.$Message.error(this.$t('ownership-merge-hint'));
+        return;
+      }
       this.createTitle = '';
+      this.createChangeDesc = '';
+      this.createExecutionMode = 'AUTO';
       this.createModalVisible = true;
     },
     async handleCreateRelease() {
@@ -293,7 +348,7 @@ export default {
       try {
         const ticketIds = this.selectedTickets.map((t) => t.ticketId);
         const res = await this.$services.govReleaseCreate({
-          data: { ticketIds, title: this.createTitle || undefined }
+          data: { ticketIds, title: this.createTitle || undefined, changeDesc: this.createChangeDesc.trim(), executionMode: this.createExecutionMode }
         });
         if (res.success) {
           const releaseId = res.data;
@@ -324,34 +379,6 @@ export default {
 
 <style lang="less">
 .db-change-ledger {
-  .page-section {
-    margin-bottom: 32px;
-  }
-
-  .ledger-toolbar {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 16px;
-    gap: 16px;
-
-    &__filters {
-      display: flex;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-
-    &__actions {
-      display: flex;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-  }
-
-  .table-container {
-    overflow-x: auto;
-  }
-
   .gov-mono {
     font-family: Menlo, Monaco, 'Courier New', monospace;
     font-size: 13px;

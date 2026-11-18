@@ -101,6 +101,10 @@ public class ApprovalFlowServiceImpl implements ApprovalFlowService {
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public void closeTicket(long ticketId, String statusMessage, String puid, String uid) {
         DmApprovalDO ticketDO = checkTicket(ticketId);
+        if (ticketDO.getApproBiz() == ApprovalBiz.DM_PROD_RELEASE) {
+            throw new ErrorMessageException("GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY",
+                DmI18nUtils.getMessage(I18nRdpMsgKeys.GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY));
+        }
         ApprovalStatus ticketStatus = ticketDO.getTicketStatus();
         if (ticketStatus == ApprovalStatus.WAIT_EXEC || ticketStatus == ApprovalStatus.EXEC_FAIL || ticketStatus == ApprovalStatus.EXEC_PAUSE) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nRdpMsgKeys.TICKET_OPERATOR_TYPE_NOT_MATCH_STATUS.name()));
@@ -148,6 +152,10 @@ public class ApprovalFlowServiceImpl implements ApprovalFlowService {
     public void cancelTicket(String puid, long ticketId, String statusMessage) {
         DmApprovalDO ticketDO = checkTicket(ticketId);
 
+        if (ticketDO.getApproBiz() == ApprovalBiz.DM_PROD_RELEASE) {
+            throw new ErrorMessageException("GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY",
+                DmI18nUtils.getMessage(I18nRdpMsgKeys.GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY));
+        }
         checkInProgress(ticketDO);
         this.cancelAllProcess(ticketId);
         this.transitionTicketToTerminal(ticketDO.getId(), ApprovalStatus.CANCELED, statusMessage);

@@ -71,6 +71,7 @@ public class DingBridgeSweepRetryTest {
         ApprovalDal approvalDal = mock(ApprovalDal.class);
         approvalMapper = mock(DmApprovalMapper.class);
         when(approvalDal.approvalMapper()).thenReturn(approvalMapper);
+        when(approvalMapper.selectByIdForUpdate(anyLong())).thenAnswer(i -> approvalMapper.queryById(i.getArgument(0)));
         AuthDal authDal = mock(AuthDal.class);
         when(authDal.userMapper()).thenReturn(mock(DmAuthUserMapper.class));
         client = mock(DingBridgeClient.class);
@@ -82,6 +83,13 @@ public class DingBridgeSweepRetryTest {
         ReflectionTestUtils.setField(service, "dingBridgeClient", client);
         ReflectionTestUtils.setField(service, "alertPushService", alertPushService);
         ReflectionTestUtils.setField(service, "txManager", mock(PlatformTransactionManager.class));
+        var submissions = mock(com.clougence.clouddm.console.web.service.govticket.GovSubmissionService.class);
+        ReflectionTestUtils.setField(service, "submissions", submissions);
+        doAnswer(i -> {
+            service.runQueued(i.getArgument(1), i.getArgument(0), i.getArgument(4), false, () -> true);
+            return null;
+        }).when(submissions).enqueue(anyString(), anyLong(), any(), any(), anyString(), anyString());
+
 
         when(systemDal.fetchSystemConf(RootUserConfig.Fields.dingBridgeOutboundEnable, Boolean.class))
             .thenReturn(Boolean.TRUE);
@@ -234,6 +242,7 @@ public class DingBridgeSweepRetryTest {
         row2.setId(902L);
         row2.setOutboundStatus(DingBridgeOutboundService.STATUS_FAILED);
         row2.setOutboundRetryCount(0);
+        row2.setOutboundNextRetryAt(new Date(System.currentTimeMillis() - 1000));
         when(approvalMapper.queryById(902L)).thenReturn(row2);
         when(approvalMapper.claimOutboundForRetry(902L, 0)).thenReturn(1);
         when(client.createFlow(any(), any())).thenReturn(BridgeFlowResult.ok("f", false));
@@ -277,7 +286,7 @@ public class DingBridgeSweepRetryTest {
         row.setTicketStatus(ApprovalStatus.REJECTED); // outbound_status NULL
         when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(row);
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID); // no tx → immediate defensive branch
+        service.runQueued(APPROVAL_ID, "BRIDGE_CREATE", "1", false, () -> true);
 
         verify(approvalMapper, never()).claimOutboundFirstSend(anyLong());
         verify(approvalMapper, never()).markOutboundFailed(anyLong(), any(), anyInt(), any());

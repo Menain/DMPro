@@ -25,11 +25,14 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.api.common.rpc.ResWebData;
 import com.clougence.clouddm.api.common.rpc.ResWebDataUtils;
 import com.clougence.clouddm.console.web.component.governance.GovRouteOverrideService;
 import com.clougence.clouddm.console.web.component.governance.SchemaGateOverrideService;
 import com.clougence.clouddm.console.web.constants.DmControllerUrlPrefix;
+import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
+import com.clougence.clouddm.console.web.global.i18n.I18nRdpMsgKeys;
 import com.clougence.clouddm.console.web.global.jwtsession.RequestAuth;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseCreateFO;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseDetailFO;
@@ -82,6 +85,9 @@ public class GovReleaseController {
     @Resource
     private RdpOpAuditService rdpOpAuditService;
 
+    @Resource
+    private com.clougence.clouddm.console.web.service.approval.ApprovalControlService approvalControlService;
+
     @RequestAuth(strategy = RequestAuth.AuthStrategy.RefAnyOnes)
     @RequestMapping(value = "/govrelease/create", method = RequestMethod.POST)
     public ResWebData<?> create(@Valid @RequestBody ProdReleaseCreateFO fo, HttpServletRequest request) {
@@ -107,7 +113,74 @@ public class GovReleaseController {
     public ResWebData<?> detail(@Valid @RequestBody ProdReleaseDetailFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         ProdReleaseDetailVO data = prodReleaseService.getDetail(puid, fo.getReleaseId());
+        if (data.getApprovalId() != null && data.getApprovalId() > 0) {
+            var query = new com.clougence.clouddm.console.web.model.fo.ticket.RdpQueryTicketDetailFO();
+            query.setTicketId(data.getApprovalId());
+            query.setRefreshCache(false);
+            data.setApprovalProgress(approvalControlService.queryTicketBaseInfo(puid,
+                (String) request.getAttribute(RdpUserService.UID), query));
+        }
         return ResWebDataUtils.buildSuccess(data);
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefAnyOnes)
+    @RequestMapping(value = "/govrelease/execute", method = RequestMethod.POST)
+    public ResWebData<?> execute(@Valid @RequestBody ProdReleaseDetailFO fo, HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+        boolean administrator = puid != null && uid != null
+            && (puid.equals(uid) || Boolean.TRUE.equals(request.getAttribute(RdpUserService.IS_MAINTAINER)));
+        ProdReleaseDetailVO detail = prodReleaseService.getDetail(puid, fo.getReleaseId());
+        boolean applicant = detail != null && uid != null && uid.equals(detail.getCreatorUid());
+        if (!administrator && !applicant) {
+            throw new ErrorMessageException("Only the release applicant or an administrator may execute the release");
+        }
+        if (applicant && !administrator) {
+            boolean modifiedWaitExec = "APPROVED".equals(detail.getStatus())
+                && detail.getEvents() != null && !detail.getEvents().isEmpty()
+                && "RELEASE_REVISION_SUBMITTED".equals(
+                    detail.getEvents().get(detail.getEvents().size() - 1).getEventType())
+                && "APPROVED".equals(detail.getEvents().get(detail.getEvents().size() - 1).getToStatus())
+                && detail.getStmtGroups() != null
+                && detail.getStmtGroups().stream().flatMap(group -> group.getStmts().stream())
+                    .noneMatch(stmt -> "FAILED".equals(stmt.getExecStatus()) || "REVISION".equals(stmt.getExecStatus()));
+            if (!modifiedWaitExec) {
+                throw new ErrorMessageException("Release is not waiting for execution after revision");
+            }
+        }
+        prodReleaseService.executeRelease(puid, uid, fo.getReleaseId());
+        return ResWebDataUtils.buildSuccess();
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefAnyOnes)
+    @RequestMapping(value = "/govrelease/forceRecover", method = RequestMethod.POST)
+    public ResWebData<?> forceRecover(@Valid @RequestBody ProdReleaseDetailFO fo, HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+        boolean administrator = puid != null && uid != null
+            && (puid.equals(uid) || Boolean.TRUE.equals(request.getAttribute(RdpUserService.IS_MAINTAINER)));
+        if (!administrator) throw new ErrorMessageException("Only the primary account or a maintainer may recover a release");
+        prodReleaseService.forceRecoverRelease(puid, uid, fo.getReleaseId(), "Administrator forced recovery");
+        return ResWebDataUtils.buildSuccess();
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefPrimaryOrMaintainer)
+    @RequestMapping(value = "/govrelease/adminRepair", method = RequestMethod.POST)
+    public ResWebData<?> adminRepair(@Valid @RequestBody com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseAdminRepairFO fo,
+                                     HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+        String reason = fo.getReason().trim();
+        if (fo.getStmtId() != null) {
+            prodReleaseService.adminRepairStmt(puid, uid, fo.getStmtId(), fo.getAction(), reason);
+        } else if (fo.getReleaseId() == null) {
+            throw new ErrorMessageException("releaseId or stmtId is required");
+        } else if ("RETRY".equals(fo.getAction())) {
+            prodReleaseService.adminRetryRelease(puid, uid, fo.getReleaseId(), reason);
+        } else {
+            prodReleaseService.adminFinishRelease(puid, uid, fo.getReleaseId(), fo.getAction(), reason);
+        }
+        return ResWebDataUtils.buildSuccess();
     }
 
     @RequestAuth(strategy = RequestAuth.AuthStrategy.RefPrimaryOrMaintainer)
@@ -119,7 +192,7 @@ public class GovReleaseController {
         return ResWebDataUtils.buildSuccess();
     }
 
-    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefPrimaryOrMaintainer)
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefAnyOnes)
     @RequestMapping(value = "/govrelease/returnStmt", method = RequestMethod.POST)
     public ResWebData<?> returnStmt(@Valid @RequestBody ProdReleaseReturnStmtFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -128,11 +201,28 @@ public class GovReleaseController {
         return ResWebDataUtils.buildSuccess();
     }
 
-    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefPrimaryOrMaintainer)
+    @RequestAuth(com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.RDP_WORKER_ORDER_REQUEST)
+    @RequestMapping(value = "/govrelease/reviseStmt", method = RequestMethod.POST)
+    public ResWebData<?> reviseStmt(
+            @Valid @RequestBody com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReviseStmtFO fo,
+            HttpServletRequest request) {
+        prodReleaseService.reviseReleaseStmt((String) request.getAttribute(RdpUserService.PUID),
+            (String) request.getAttribute(RdpUserService.UID), fo);
+        return ResWebDataUtils.buildSuccess();
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefAnyOnes)
     @RequestMapping(value = "/govrelease/return", method = RequestMethod.POST)
     public ResWebData<?> returnRelease(@Valid @RequestBody ProdReleaseReturnFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         String uid = (String) request.getAttribute(RdpUserService.UID);
+        // Manual fallback for administrators; applicant withdrawals arrive through the open API.
+        boolean administrator = puid != null && uid != null
+            && (puid.equals(uid) || Boolean.TRUE.equals(request.getAttribute(RdpUserService.IS_MAINTAINER)));
+        if (!administrator) {
+            throw new ErrorMessageException(I18nRdpMsgKeys.GOV_RELEASE_RETURN_ADMIN_ONLY.name(),
+                DmI18nUtils.getMessage(I18nRdpMsgKeys.GOV_RELEASE_RETURN_ADMIN_ONLY));
+        }
         prodReleaseService.returnRelease(puid, uid, fo.getReleaseId(), fo.getReason());
         return ResWebDataUtils.buildSuccess();
     }

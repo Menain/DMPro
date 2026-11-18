@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.clougence.clouddm.platform.dal.mapper.prodrelease.DmReleaseSelectionCreateMapper">
+    <resultMap id="receipt" type="com.clougence.clouddm.platform.dal.model.prodrelease.DmReleaseSelectionCreateDO">
+        <id column="request_key" property="requestKey"/>
+        <result column="primary_uid" property="primaryUid"/>
+        <result column="external_flow_id" property="externalFlowId"/>
+        <result column="token_hash" property="tokenHash"/>
+        <result column="request_hash" property="requestHash"/>
+        <result column="release_id" property="releaseId"/>
+        <result column="approval_id" property="approvalId"/>
+        <result column="release_no" property="releaseNo"/>
+        <result column="source_ticket_ids_json" property="sourceTicketIdsJson"/>
+    </resultMap>
+    <insert id="reserve">
+        INSERT INTO dm_release_selection_create (request_key,primary_uid,external_flow_id,token_hash,request_hash)
+        VALUES (#{requestKey},#{primaryUid},#{externalFlowId},#{tokenHash},#{requestHash})
+        ON DUPLICATE KEY UPDATE request_key = request_key
+    </insert>
+    <!-- A locking read sees a concurrent winner's committed receipt even at REPEATABLE READ. -->
+    <select id="lockByRequestKey" resultMap="receipt">
+        SELECT * FROM dm_release_selection_create WHERE request_key = #{requestKey} FOR UPDATE
+    </select>
+    <update id="complete">
+        UPDATE dm_release_selection_create
+        SET release_id=#{releaseId},approval_id=#{approvalId},release_no=#{releaseNo},source_ticket_ids_json=#{sourceTicketIdsJson}
+        WHERE request_key=#{requestKey} AND release_id IS NULL
+    </update>
+</mapper>

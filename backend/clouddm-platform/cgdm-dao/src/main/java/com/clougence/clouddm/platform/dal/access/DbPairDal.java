@@ -16,7 +16,6 @@
 package com.clougence.clouddm.platform.dal.access;
 
 import com.clougence.clouddm.platform.dal.mapper.dbpair.DmDbPairMapper;
-import com.clougence.clouddm.platform.dal.mapper.dbpair.DmDbPairServiceMapper;
 import com.clougence.clouddm.platform.dal.mapper.dbpair.DmDbServiceMapper;
 
 public interface DbPairDal {
@@ -25,5 +24,4 @@ public interface DbPairDal {
 
     DmDbServiceMapper serviceMapper();
 
-    DmDbPairServiceMapper pairServiceMapper();
 }

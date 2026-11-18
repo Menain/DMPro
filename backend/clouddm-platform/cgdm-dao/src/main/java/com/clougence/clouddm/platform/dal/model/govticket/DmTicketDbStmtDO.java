@@ -70,4 +70,7 @@ public class DmTicketDbStmtDO {
      * PLAN lives in the precheck_result JSON "segments" key (recomputed per authoritative precheck).
      */
     private String execSegments;
+
+    /** Null for historical execution; 2 for durable execution-unit plans. */
+    private Integer executionModelVersion;
 }

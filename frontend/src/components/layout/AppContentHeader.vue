@@ -132,6 +132,7 @@ export default {
       if (path.indexOf('/manager/permGroup') === 0) {
         return this.$t('quan-xian-zu');
       }
+      if (path.indexOf('/manager/projectOwnership') === 0) return this.$t('ownership-title');
       if (path === '/manager/dbPair' || path === '/manager/dbPair/') {
         return this.$t('ku-ying-she-lie-biao');
       }
@@ -178,6 +179,9 @@ export default {
       }
       if (path.indexOf('/system/ghost') === 0) {
         return this.$t('wu-suo-jie-gou-bian-geng');
+      }
+      if (path.indexOf('/system/sqlExecution') === 0) {
+        return this.$t('sql-exec-title');
       }
 
       const parts = path.split('/').filter(Boolean);
@@ -332,6 +336,12 @@ export default {
         return [cicdRoot, { label: this.$t('chuang-jian-xiang-mu'), to: path }];
       }
       if (/^\/ticket\/[^/]+$/.test(path)) {
+        if (this.$route.query.from === 'ledger') {
+          return [
+            { label: this.$t('bian-geng-tai-zhang-lie-biao'), to: '/dbChange/ledger' },
+            { label: this.$t('gong-dan-xiang-qing'), to: this.$route.fullPath }
+          ];
+        }
         return [ticketRoot, { label: this.$t('gong-dan-xiang-qing'), to: this.$route.fullPath }];
       }
       if (path === '/ticket_create') {
@@ -441,18 +451,6 @@ export default {
       if (/^\/integrations\/sso\/[^/]+\/edit$/.test(path)) {
         return [
           { label: this.$t('nav-sso'), to: '/integrations/sso' },
-          { label: this.$t('pei-zhi'), to: path }
-        ];
-      }
-      if (path === '/integrations/approval/create') {
-        return [
-          { label: this.$t('nav-shen-pi-yin-qing'), to: '/integrations/approval' },
-          { label: this.$t('xin-zeng'), to: path }
-        ];
-      }
-      if (/^\/integrations\/approval\/[^/]+\/edit$/.test(path)) {
-        return [
-          { label: this.$t('nav-shen-pi-yin-qing'), to: '/integrations/approval' },
           { label: this.$t('pei-zhi'), to: path }
         ];
       }

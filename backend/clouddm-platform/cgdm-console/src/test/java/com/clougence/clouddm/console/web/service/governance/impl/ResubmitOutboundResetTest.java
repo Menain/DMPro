@@ -24,6 +24,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectMapper;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectGroupMapper;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectDO;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectGroupDO;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
@@ -126,6 +132,21 @@ public class ResubmitOutboundResetTest {
 
     private void setUpReleaseFixture() {
         releaseService = new ProdReleaseServiceImpl();
+        ReflectionTestUtils.setField(releaseService, "sqlUnitJobAdapter",
+            mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class));
+        ProjectOwnershipService ownershipService = new ProjectOwnershipService();
+        DmGovProjectMapper ownershipProjectMapper = mock(DmGovProjectMapper.class);
+        DmGovProjectGroupMapper ownershipGroupMapper = mock(DmGovProjectGroupMapper.class);
+        DmGovProjectDO ownershipProject = new DmGovProjectDO();
+        ownershipProject.setId(1L); ownershipProject.setName("灵启项目"); ownershipProject.setEnabled(true);
+        DmGovProjectGroupDO ownershipGroup = new DmGovProjectGroupDO();
+        ownershipGroup.setId(11L); ownershipGroup.setProjectId(1L); ownershipGroup.setName("产品线A"); ownershipGroup.setEnabled(true);
+        when(ownershipProjectMapper.selectById(1L)).thenReturn(ownershipProject);
+        when(ownershipGroupMapper.selectById(11L)).thenReturn(ownershipGroup);
+        ReflectionTestUtils.setField(ownershipService, "projectMapper", ownershipProjectMapper);
+        ReflectionTestUtils.setField(ownershipService, "groupMapper", ownershipGroupMapper);
+        ReflectionTestUtils.setField(releaseService, "ownershipService", ownershipService);
+
 
         ExecutionDal staticExecDal = mock(ExecutionDal.class);
         DmExecAutoJobMapper staticJobMapper = mock(DmExecAutoJobMapper.class);
@@ -151,7 +172,9 @@ public class ResubmitOutboundResetTest {
 
         ApprovalDal approvalDal = mock(ApprovalDal.class);
         approvalMapper = mock(DmApprovalMapper.class);
+        when(approvalMapper.selectByIdForUpdate(anyLong())).thenAnswer(invocation -> approvalMapper.queryById(invocation.getArgument(0)));
         when(approvalDal.approvalMapper()).thenReturn(approvalMapper);
+        when(approvalMapper.selectByIdForUpdate(anyLong())).thenAnswer(invocation -> approvalMapper.queryById(invocation.getArgument(0)));
 
         DbPairDal dbPairDal = mock(DbPairDal.class);
         pairMapper = mock(DmDbPairMapper.class);
@@ -227,6 +250,7 @@ public class ResubmitOutboundResetTest {
         source.setId(100L);
         source.setTicketStatus(ApprovalStatus.FINISHED);
         source.setPrimaryUid(PUID);
+        source.setProjectGroupId(11L);
         source.setOwnerUid(UID);
         source.setGmtCreate(new java.util.Date(100_000L));
         ApprovalMO sourceMO = new ApprovalMO();
@@ -249,7 +273,6 @@ public class ResubmitOutboundResetTest {
         pair.setProdDbName("prod_db");
         pair.setStatus("ENABLED");
         when(pairMapper.selectById(300L)).thenReturn(pair);
-        when(releaseMapper.countActiveByProdDb(10L, "prod_db")).thenReturn(0);
         when(ticketSchemaMapper.queryByStmtId(200L)).thenReturn(Collections.emptyList());
         when(releaseStmtMapper.insert(any(DmProdReleaseStmtDO.class))).thenAnswer(inv -> {
             inv.getArgument(0, DmProdReleaseStmtDO.class).setId(800L);
@@ -425,15 +448,18 @@ public class ResubmitOutboundResetTest {
     }
 
     @Test
-    public void releaseResubmit_bridgeCrash_neverBreaksResubmit() {
+    public void releaseResubmit_intentPersistenceFailurePreventsTransition() {
         setUpReleaseFixture();
         stubResubmittableRelease(502L);
         when(bridge.triggerCreateFlow(anyString(), anyLong())).thenThrow(new RuntimeException("boom"));
 
-        releaseService.resubmitRelease(PUID, UID, true, resubmitFO(502L)); // must not throw
-
-        // the resubmit itself completed: RETURNED → APPROVING
-        verify(releaseStateMachine).transit(eq(502L),
+        try {
+            releaseService.resubmitRelease(PUID, UID, true, resubmitFO(502L));
+            fail("missing durable intent must roll back resubmission");
+        } catch (RuntimeException expected) {
+            assertEquals("boom", expected.getMessage());
+        }
+        verify(releaseStateMachine, never()).transit(eq(502L),
             eq(Set.of(ProdReleaseStatus.RETURNED)), eq(ProdReleaseStatus.APPROVING));
     }
 
@@ -449,6 +475,8 @@ public class ResubmitOutboundResetTest {
     @Test
     public void ticketExternalResubmit_directToWaitExec_neverResetsNeverRetriggers() {
         GovTicketV2ServiceImpl ticketService = new GovTicketV2ServiceImpl();
+        ReflectionTestUtils.setField(ticketService, "sqlUnitJobAdapter",
+            mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class));
         DmApprovalMapper tApprovalMapper = setUpTicketFixture(ticketService);
 
         long ticketId = 100L;
@@ -566,6 +594,7 @@ public class ResubmitOutboundResetTest {
 
         ApprovalDal approvalDal = mock(ApprovalDal.class);
         DmApprovalMapper tApprovalMapper = mock(DmApprovalMapper.class);
+        when(tApprovalMapper.selectByIdForUpdate(anyLong())).thenAnswer(invocation -> tApprovalMapper.queryById(invocation.getArgument(0)));
         when(approvalDal.approvalMapper()).thenReturn(tApprovalMapper);
         when(tApprovalMapper.updateById(any(DmApprovalDO.class))).thenReturn(1);
 
@@ -609,7 +638,6 @@ public class ResubmitOutboundResetTest {
             mock(com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels.class));
         ReflectionTestUtils.setField(service, "dmDsConfigService", dmDsConfigService);
         ReflectionTestUtils.setField(service, "systemDal", mock(SystemDal.class));
-        ReflectionTestUtils.setField(service, "dingBridgeOutboundService", bridge);
         return tApprovalMapper;
     }
 }

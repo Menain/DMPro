@@ -39,6 +39,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectMapper;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectGroupMapper;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectDO;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectGroupDO;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
@@ -156,6 +162,21 @@ public class DmlBatchRoutePrecheckTest {
     @Before
     public void setUp() {
         service = new GovTicketV2ServiceImpl();
+        ReflectionTestUtils.setField(service, "sqlUnitJobAdapter",
+            mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class));
+        ProjectOwnershipService ownershipService = new ProjectOwnershipService();
+        DmGovProjectMapper ownershipProjectMapper = mock(DmGovProjectMapper.class);
+        DmGovProjectGroupMapper ownershipGroupMapper = mock(DmGovProjectGroupMapper.class);
+        DmGovProjectDO ownershipProject = new DmGovProjectDO();
+        ownershipProject.setId(1L); ownershipProject.setName("灵启项目"); ownershipProject.setEnabled(true);
+        DmGovProjectGroupDO ownershipGroup = new DmGovProjectGroupDO();
+        ownershipGroup.setId(11L); ownershipGroup.setProjectId(1L); ownershipGroup.setName("产品线A"); ownershipGroup.setEnabled(true);
+        when(ownershipProjectMapper.selectById(1L)).thenReturn(ownershipProject);
+        when(ownershipGroupMapper.selectById(11L)).thenReturn(ownershipGroup);
+        ReflectionTestUtils.setField(ownershipService, "projectMapper", ownershipProjectMapper);
+        ReflectionTestUtils.setField(ownershipService, "groupMapper", ownershipGroupMapper);
+        ReflectionTestUtils.setField(service, "ownershipService", ownershipService);
+
 
         // DmTeamUtils static executionDal (required by nextExecJobBizId on the submit path)
         ExecutionDal staticExecDal = mock(ExecutionDal.class);
@@ -175,6 +196,7 @@ public class DmlBatchRoutePrecheckTest {
 
         approvalDal = mock(ApprovalDal.class);
         approvalMapper = mock(DmApprovalMapper.class);
+        when(approvalMapper.selectByIdForUpdate(anyLong())).thenAnswer(invocation -> approvalMapper.queryById(invocation.getArgument(0)));
         when(approvalDal.approvalMapper()).thenReturn(approvalMapper);
         when(approvalMapper.insert(any(DmApprovalDO.class))).thenAnswer(inv -> {
             inv.getArgument(0, DmApprovalDO.class).setId(999L);
@@ -190,6 +212,8 @@ public class DmlBatchRoutePrecheckTest {
         when(dbPairDal.pairMapper()).thenReturn(pairMapper);
         DmDbPairDO pair = new DmDbPairDO();
         pair.setId(PAIR_ID);
+        pair.setProjectId(1L);
+        pair.setProjectGroupId(11L);
         pair.setPreDsId(DS_ID);
         pair.setPreDbName(DB);
         pair.setProdDsId(DS_ID);
@@ -1002,8 +1026,11 @@ public class DmlBatchRoutePrecheckTest {
 
     private GovTicketV2SubmitFO submitFO(String ticketType, String sqlContent) {
         GovTicketV2SubmitFO fo = new GovTicketV2SubmitFO();
+        fo.setProjectGroupId(11L);
         fo.setTicketType(ticketType);
         fo.setTicketTitle("t");
+        fo.setDescription("test change description");
+        fo.setApprovalMode("VIA_RELEASE");
         GovTicketV2SubmitFO.GroupInput gi = new GovTicketV2SubmitFO.GroupInput();
         gi.setPairId(PAIR_ID);
         gi.setSqlContent(sqlContent);

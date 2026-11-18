@@ -41,6 +41,7 @@ import jakarta.annotation.Resource;
  * directly as APPROVING (after createProcess). No CREATED in the DB.
  */
 @Service
+@lombok.extern.slf4j.Slf4j
 public class ProdReleaseStateMachine {
 
     @Resource
@@ -53,6 +54,13 @@ public class ProdReleaseStateMachine {
     public boolean transit(long releaseId, Set<ProdReleaseStatus> expectedFrom, ProdReleaseStatus to) {
         List<String> fromNames = expectedFrom.stream().map(ProdReleaseStatus::name).toList();
         int affected = prodReleaseDal.releaseMapper().transitStatus(releaseId, to.name(), fromNames);
+        if (affected > 0) {
+            log.info("[ProdRelease] requestId={}, stage=status_write, releaseId={}, expectedFrom={}, to={}, affected={}",
+                org.slf4j.MDC.get("requestId"), releaseId, fromNames, to, affected);
+        } else {
+            log.warn("[ProdRelease] requestId={}, stage=status_rejected, releaseId={}, expectedFrom={}, to={}",
+                org.slf4j.MDC.get("requestId"), releaseId, fromNames, to);
+        }
         return affected > 0;
     }
 
@@ -80,14 +88,17 @@ public class ProdReleaseStateMachine {
         LEGAL_TRANSITIONS.put(ProdReleaseStatus.APPROVING, Set.of(
             ProdReleaseStatus.RETURNED));       // resubmit back-edge (RETURNED -> APPROVING)
         LEGAL_TRANSITIONS.put(ProdReleaseStatus.APPROVED, Set.of(
-            ProdReleaseStatus.APPROVING));
+            ProdReleaseStatus.APPROVING, ProdReleaseStatus.REVISING));
+        LEGAL_TRANSITIONS.put(ProdReleaseStatus.PAUSING, Set.of(ProdReleaseStatus.EXECUTING));
+        LEGAL_TRANSITIONS.put(ProdReleaseStatus.PAUSED, Set.of(ProdReleaseStatus.PAUSING, ProdReleaseStatus.EXECUTING));
+        LEGAL_TRANSITIONS.put(ProdReleaseStatus.REVISING, Set.of(ProdReleaseStatus.PARTIAL_FAILED));
         LEGAL_TRANSITIONS.put(ProdReleaseStatus.EXECUTING, Set.of(
-            ProdReleaseStatus.APPROVED,
+            ProdReleaseStatus.APPROVED, ProdReleaseStatus.PAUSED,
             ProdReleaseStatus.PARTIAL_FAILED));  // revival edge
         LEGAL_TRANSITIONS.put(ProdReleaseStatus.DONE, Set.of(
             ProdReleaseStatus.EXECUTING));
         LEGAL_TRANSITIONS.put(ProdReleaseStatus.PARTIAL_FAILED, Set.of(
-            ProdReleaseStatus.EXECUTING));
+            ProdReleaseStatus.EXECUTING, ProdReleaseStatus.PAUSING, ProdReleaseStatus.REVISING));
         LEGAL_TRANSITIONS.put(ProdReleaseStatus.REJECTED, Set.of(
             ProdReleaseStatus.APPROVING,
             ProdReleaseStatus.APPROVED));

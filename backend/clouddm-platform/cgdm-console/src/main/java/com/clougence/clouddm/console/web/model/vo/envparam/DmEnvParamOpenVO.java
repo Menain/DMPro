@@ -35,4 +35,5 @@ public class DmEnvParamOpenVO {
     private DmEnvParamTicketDesVO changeTicketInfo;
     private DmEnvParamTicketDesVO authTicketInfo;
     private boolean               allowAllStatements;
+    private boolean               allowCreateSchema;
 }

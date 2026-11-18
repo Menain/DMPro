@@ -20,7 +20,9 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,6 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.clougence.clouddm.api.common.exception.ErrorMessageException;
+import com.clougence.dslpaser.antlr.AntlerSyntaxException;
 import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
 import com.clougence.clouddm.console.web.component.analysis.AnalysisQueryOptions;
 import com.clougence.clouddm.console.web.component.analysis.AnalysisRuleOptions;
@@ -56,14 +59,24 @@ import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2CheckFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2ResubmitFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2ReturnTicketFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2SubmitFO;
+import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseCreateFO;
 import com.clougence.clouddm.console.web.model.vo.dbpair.DbPairVO;
-import com.clougence.clouddm.console.web.model.vo.dbpair.DbServiceVO;
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2CheckVO;
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2GroupVO;
+import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketSqlFailureVO;
+import com.clougence.clouddm.console.web.util.DbErrorSanitizer;
+import com.clougence.clouddm.platform.dal.access.MonitorDal;
+import com.clougence.clouddm.platform.dal.model.execution.AutoExecTaskStatus;
+import com.clougence.clouddm.platform.dal.model.execution.DmExecAutoJobDO;
+import com.clougence.clouddm.platform.dal.model.execution.DmExecAutoTaskDO;
+import com.clougence.clouddm.platform.dal.model.monitor.DmMonBizLogDO;
+import com.clougence.clouddm.platform.dal.model.monitor.LogDependBizType;
+import com.clougence.clouddm.platform.dal.model.monitor.Loglevel;
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2SubmitVO;
 import com.clougence.clouddm.console.web.service.dbpair.DbPairService;
 import com.clougence.clouddm.console.web.service.envparam.DmEnvParamService;
 import com.clougence.clouddm.console.web.service.govticket.GovTicketV2Service;
+import com.clougence.clouddm.console.web.service.governance.ProdReleaseService;
 import com.clougence.clouddm.platform.dal.access.ApprovalDal;
 import com.clougence.clouddm.platform.dal.access.DataSourceDal;
 import com.clougence.clouddm.platform.dal.access.DbChangeEventDal;
@@ -78,7 +91,6 @@ import com.clougence.clouddm.platform.dal.model.approval.ApprovalStage;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalType;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
-import com.clougence.clouddm.platform.dal.model.approval.DmApprovalTemplateDO;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
 import com.clougence.clouddm.platform.dal.model.dbchange.ChangeType;
 import com.clougence.clouddm.platform.dal.model.dbchange.DmDbChangeEventDO;
@@ -104,6 +116,8 @@ import com.clougence.utils.CollectionUtils;
 import com.clougence.utils.JsonUtils;
 import com.clougence.utils.StringUtils;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 
@@ -145,6 +159,21 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
     private static final RuleLevel[] BLOCK_LEVELS = { RuleLevel.FAILURE, RuleLevel.TICKET };
 
     @Resource
+    private com.clougence.clouddm.console.web.service.govticket.GovSqlExpandService sqlExpander;
+
+    @Resource
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter sqlUnitJobAdapter;
+    @Resource
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService sqlExecutionStates;
+    @Resource
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionRecoveryService sqlExecutionRecovery;
+    @Resource
+    private ProjectOwnershipService ownershipService;
+
+    @Resource
+    private MonitorDal monitorDal;
+
+    @Resource
     private DbPairService       dbPairService;
     @Resource
     private TicketDbStmtDal     ticketDbStmtDal;
@@ -166,8 +195,13 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
     private DbChangeEventDal   dbChangeEventDal;
     @Resource
     private ApprovalFlowService approvalFlowService;
+    @org.springframework.context.annotation.Lazy
+    @Resource
+    private ProdReleaseService prodReleaseService;
     @Resource
     private NamingDao           namingDao;
+    @Resource
+    private com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper submissionTasks;
     @Resource
     private com.clougence.clouddm.console.web.component.execute.AutoExecService autoExecService;
     @Resource
@@ -214,9 +248,6 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
     private com.clougence.clouddm.console.web.service.dmlbatch.DmlBatchService dmlBatchService;
     // @Lazy: DingTalk bridge outbound (task 10-09) — the bridge service lazy-reaches the alert/
     //   approval layers back; safe-side proxy injection (governance component iron rule).
-    @org.springframework.context.annotation.Lazy
-    @Resource
-    private com.clougence.clouddm.console.web.component.bridge.DingBridgeOutboundService dingBridgeOutboundService;
     @Resource
     private com.clougence.rdp.service.RdpOpAuditService rdpOpAuditService;
 
@@ -232,7 +263,18 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         List<GovTicketV2CheckVO.GroupResult> groupResults = new ArrayList<>();
 
         for (GovTicketV2CheckFO.GroupInput gi : fo.getGroups()) {
-            groupResults.add(runPrecheck(puid, uid, ticketType, gi.getPairId(), gi.getSqlContent()));
+            // Check what submit would store: leading SET @x declarations are expanded first. A rejected
+            // declaration keeps the original text so runPrecheck reports it as this group's failure.
+            String sql = gi.getSqlContent();
+            if (sql != null && sql.indexOf('@') >= 0) {
+                try {
+                    var expanded = sqlExpander.expandGroup(ticketType, gi.getPairId(), sql);
+                    if (expanded.isChanged()) sql = expanded.getExpandedSql();
+                } catch (ErrorMessageException ignored) {
+                    // surfaced by the runPrecheck guard below
+                }
+            }
+            groupResults.add(runPrecheck(puid, uid, ticketType, gi.getPairId(), sql));
         }
 
         vo.setGroups(groupResults);
@@ -244,17 +286,42 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
     @Override
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public GovTicketV2SubmitVO submit(String puid, String uid, GovTicketV2SubmitFO fo) {
+        return submitPrepared(puid, uid, fo, null, null);
+    }
+
+    /** Background finalization only: all remote prechecks ran before this transaction. */
+    @Transactional(rollbackFor = Throwable.class)
+    public GovTicketV2SubmitVO completeAcceptedSubmit(String puid, String uid, GovTicketV2SubmitFO fo,
+            Long acceptedTicketId, List<GovTicketV2CheckVO.GroupResult> prepared) {
+        return submitPrepared(puid, uid, fo, acceptedTicketId, prepared);
+    }
+
+    private GovTicketV2SubmitVO submitPrepared(String puid, String uid, GovTicketV2SubmitFO fo,
+            Long acceptedTicketId, List<GovTicketV2CheckVO.GroupResult> prepared) {
+        ProjectOwnershipVO ownership = ownershipService.resolve(fo.getProjectGroupId(), true);
+        if (acceptedTicketId == null) {
+            for (var group : fo.getGroups()) ownershipService.requireMapping(resolvePair(group.getPairId()), ownership);
+        }
         String ticketType = fo.getTicketType();
         validateTicketType(ticketType);
 
-        // Resolve approval mode: DIRECT (default) or VIA_RELEASE. Only PROD_DML may use VIA_RELEASE;
-        // null/blank/unknown values default to DIRECT (legacy behavior). PRE_DDL + VIA_RELEASE = 400.
+        // PROD_DML has two post-ledger routes: DIRECT creates a single-ticket RELEASE after
+        // the source ticket is persisted; VIA_RELEASE leaves the ticket in the ledger for an
+        // external orchestrator to select and create a release later.
         String approvalMode = resolveApprovalMode(ticketType, fo.getApprovalMode());
+        if (TICKET_TYPE_PROD_DML.equals(ticketType)
+            && (StringUtils.isBlank(fo.getDescription()) || fo.getDescription().length() > 2048)) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(
+                I18nDmMsgKeys.GOV_RELEASE_CHANGE_DESC_REQUIRED.name()));
+        }
 
         // Authoritative re-run precheck (blocking — any group failure rejects the whole ticket)
         List<GroupPrecheck> prechecks = new ArrayList<>();
+        int preparedIndex = 0;
         for (GovTicketV2SubmitFO.GroupInput gi : fo.getGroups()) {
-            GovTicketV2CheckVO.GroupResult gr = runPrecheck(puid, uid, ticketType, gi.getPairId(), gi.getSqlContent());
+            GovTicketV2CheckVO.GroupResult gr;
+            if (prepared == null) gr = runPrecheck(puid, uid, ticketType, gi.getPairId(), gi.getSqlContent());
+            else gr = prepared.get(preparedIndex++);
             if ("FAIL".equals(gr.getCheckStatus())) {
                 throwPrecheckFailure(gr);
             }
@@ -271,7 +338,6 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         // Build ticketInfo JSON
         ApprovalMO mo = new ApprovalMO();
         mo.setTicketType(ticketType);
-        mo.setServiceId(fo.getServiceId());
         mo.setPairIds(prechecks.stream().map(g -> g.pairId).collect(Collectors.toList()));
         mo.setApprovalMode(approvalMode);
         // B6 M1: ghost auto-route flags — the execution-time authority, positional with pairIds
@@ -294,33 +360,19 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         ApprovalType approvalType = ApprovalType.Internal;
         String approTemplateId = null;
         String approTemplateName = null;
-        if (TICKET_TYPE_PROD_DML.equals(ticketType)) {
-            var ticketConfig = dmEnvParamService.querySqlTicketInfoParam(puid, firstDs.getDsEnvId());
-            if (ticketConfig != null && StringUtils.isNotBlank(ticketConfig.getType())) {
-                approvalType = ApprovalType.valueOf(ticketConfig.getType());
-            }
-            if (approvalType != ApprovalType.Internal && approvalType != ApprovalType.External) {
-                // checkApprovalAndReturnTemplate throws ErrorMessageException on missing template /
-                // disabled channel (TICKET_TEMPLATE_NOT_EXISTS / TICKET_APPROVAL_TYPE_NOT_ENABLE);
-                // production impl never returns null, so no defensive null-check (AUTH path precedent).
-                DmApprovalTemplateDO templateDO = approvalFlowService.checkApprovalAndReturnTemplate(
-                    puid, approvalType, ticketConfig.getTemplateId(), null);
-                approTemplateId = ticketConfig.getTemplateId();
-                approTemplateName = templateDO.getTemplateName();
-            }
-        }
-
         // Create dm_approval
         String bizId = namingDao.genApprovalBizId();
         DmApprovalDO ticket = new DmApprovalDO();
         ticket.setBizId(bizId);
+        ownershipService.assign(ticket, mo, ownership);
         ticket.setOwnerUid(uid);
         ticket.setPrimaryUid(puid);
         ticket.setBindDsId(firstDsId);
         ticket.setTargetInfo("/" + firstDs.getInstanceId() + "/" + resolveDbName(ticketType, firstPair));
         ticket.setDescription(fo.getDescription());
         ticket.setTicketTitle(fo.getTicketTitle());
-        ticket.setTicketStatus(viaRelease ? ApprovalStatus.WAIT_RELEASE : ApprovalStatus.WAIT_APPROVAL);
+        boolean ledgerRoute = TICKET_TYPE_PROD_DML.equals(ticketType) || viaRelease;
+        ticket.setTicketStatus(ledgerRoute ? ApprovalStatus.WAIT_RELEASE : ApprovalStatus.WAIT_APPROVAL);
         ticket.setApproBiz(ApprovalBiz.DM_CHANGE);
         ticket.setApproType(approvalType);
         // External channels only: template identity/name persisted so the approval handler can
@@ -382,7 +434,20 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         ticket.setLevels(List.of(firstDs.getDsEnvId().toString(), String.valueOf(firstDsId), resolveDbName(ticketType, firstPair)));
         ticket.setStatusMessage(viaRelease ? "Waiting for release merge" : "Waiting for approval");
 
-        approvalDal.approvalMapper().insert(ticket);
+        if (acceptedTicketId == null) {
+            approvalDal.approvalMapper().insert(ticket);
+        } else {
+            DmApprovalDO accepted = approvalDal.approvalMapper().selectByIdForUpdate(acceptedTicketId);
+            if (accepted == null || accepted.getTicketStatus() != ApprovalStatus.PRECHECK_PENDING
+                || !puid.equals(accepted.getPrimaryUid())) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+            }
+            ticket.setId(acceptedTicketId);
+            ticket.setBizId(accepted.getBizId());
+            approvalDal.approvalMapper().updateById(ticket);
+            ticketDbStmtDal.stmtMapper().delete(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<DmTicketDbStmtDO>()
+                .eq(DmTicketDbStmtDO::getTicketId, acceptedTicketId));
+        }
 
         // C10 (design D7): the rollback-material trail — written iff material exists (a blank
         // material has nothing to fingerprint; the grade itself rides the ticket row). In the
@@ -398,7 +463,7 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
 
         // Create approval process — skipped for VIA_RELEASE (no approval persons / process rows;
         // canApproval=false by empty person list, approvalTicket rejects by status guard + NO_PERMISSION).
-        if (!viaRelease) {
+        if (!ledgerRoute) {
             approvalFlowService.createProcess(ticket.getId(), ApprovalBiz.DM_CHANGE, true);
         }
 
@@ -413,7 +478,11 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             stmt.setSqlContent(pc.sqlContent);
             stmt.setPrecheckResult(pc.precheckResultJson);
             stmt.setExecStatus(EXEC_STATUS_PENDING);
+            boolean unitModel = !com.clougence.clouddm.console.web.component.governance.TicketSegment.isSegmentedPlan(pc.precheckResultJson)
+                && sqlUnitJobAdapter.supports(stmt.getDsId());
+            if (unitModel) stmt.setExecutionModelVersion(2);
             ticketDbStmtDal.stmtMapper().insert(stmt);
+            if (unitModel) sqlUnitJobAdapter.initialize(stmt, uid);
         }
 
         // Append submit event
@@ -427,21 +496,31 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         // the IM push is registered for afterCommit (never blocks or rolls back the submission).
         registerGhostAlerts(puid, uid, ticket.getId(), ticket.getOwnerUid(), prechecks);
 
-        // DingTalk bridge outbound hook 1 (task 10-09, design §3.3): an External-channel DIRECT
-        // submission registers the afterCommit flows/create trigger — the bridge initiates the
-        // DingTalk approval instance while the ticket waits at WAIT_APPROVAL for inbound commands.
-        // VIA_RELEASE never triggers (no approval instance exists, design boundary #14); Internal/
-        // plugin channels never trigger (boundary #13). Never blocks or rolls back the submission.
-        if (!viaRelease && approvalType == ApprovalType.External) {
-            try {
-                dingBridgeOutboundService.triggerCreateFlow(puid, ticket.getId());
-            } catch (Throwable t) {
-                log.warn("[DingBridge] submit outbound trigger failed for ticket {}, degraded", ticket.getId(), t);
+        Long releaseId = null;
+        if (TICKET_TYPE_PROD_DML.equals(ticketType) && !viaRelease) {
+            for (GroupPrecheck group : prechecks) {
+                DmDbPairDO pair = resolvePair(group.pairId);
+                DmDsDO targetDs = dsDal.dsMapper().queryDsIdentityById(pair.getProdDsId());
+                var releaseConfig = dmEnvParamService.querySqlTicketInfoParam(puid, targetDs.getDsEnvId());
+                if (releaseConfig == null || !ApprovalType.External.name().equals(releaseConfig.getType())) {
+                    throw new ErrorMessageException(DmI18nUtils.getMessage(
+                        I18nDmMsgKeys.GOV_TICKET_V2_DIRECT_REQUIRES_EXTERNAL.name()));
+                }
             }
+            ProdReleaseCreateFO releaseFO = new ProdReleaseCreateFO();
+            releaseFO.setTicketIds(List.of(ticket.getId()));
+            releaseFO.setTitle(fo.getTicketTitle());
+            releaseFO.setChangeDesc(fo.getDescription());
+            releaseId = prodReleaseService.createRelease(puid, uid, releaseFO);
+            // The accepted response precedes auto-release creation; detail polling must expose its ID.
+            mo.setReleaseId(releaseId);
+            ticket.setTicketInfo(JsonUtils.toJson(mo));
+            approvalDal.approvalMapper().updateById(ticket);
         }
 
         GovTicketV2SubmitVO result = new GovTicketV2SubmitVO();
         result.setTicketId(ticket.getId());
+        result.setReleaseId(releaseId);
         result.setTicketType(ticketType);
         return result;
     }
@@ -488,7 +567,9 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
 
         // REVISION guard: a ticket in REVISION must be resubmitted (with modified SQL),
         // not retried as-is — retryGroup would replay the frozen (possibly broken) text.
-        if (ticket.getTicketStatus() == ApprovalStatus.REVISION) {
+        if (ticket.getTicketStatus() == ApprovalStatus.REVISION
+            || ticket.getTicketStatus() == ApprovalStatus.PRECHECK_PENDING
+            || ticket.getTicketStatus() == ApprovalStatus.PRECHECK_FAILED) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_NOT_RETURNABLE.name()));
         }
 
@@ -1227,7 +1308,7 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
      * TICKET_RETURNED event, and IM afterCommit notify are fully reused.
      */
     private void returnTicketInternal(String puid, String uid, long ticketId, String reason, boolean openCommand) {
-        DmApprovalDO ticket = approvalDal.approvalMapper().queryById(ticketId);
+        DmApprovalDO ticket = approvalDal.approvalMapper().selectByIdForUpdate(ticketId);
         if (ticket == null || !puid.equals(ticket.getPrimaryUid())) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_TICKET_NOT_FOUND.name(), ticketId));
         }
@@ -1280,6 +1361,14 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_ALREADY_MERGED.name()));
         }
 
+        for (DmTicketDbStmtDO group : groups) {
+            if (!Integer.valueOf(2).equals(group.getExecutionModelVersion())) continue;
+            var plan = sqlExecutionStates.findRevisionPlanForGroup(group.getId());
+            if (plan != null && plan.getActiveAttemptId() != null) {
+                sqlExecutionRecovery.prepareRevision(plan, uid, reason);
+            }
+        }
+
         // Action: ticket_status -> REVISION (updateStatusByEnum, NOT transitionTicketToTerminal)
         approvalStateService.updateApprovalStatus(ticketId, ApprovalStatus.REVISION, "Returned for revision");
 
@@ -1297,13 +1386,13 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
     @Override
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public void resubmit(String puid, String uid, GovTicketV2ResubmitFO fo) {
-        resubmitInternal(puid, uid, fo, false);
+        resubmitInternal(puid, uid, fo, false, null);
     }
 
     @Override
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public void resubmitOpenCommand(String puid, String uid, GovTicketV2ResubmitFO fo) {
-        resubmitInternal(puid, uid, fo, true);
+        resubmitInternal(puid, uid, fo, true, null);
     }
 
     /**
@@ -1322,9 +1411,188 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
      * approval still stands (execution failure ≠ approval rejected).
      * Internal/DingTalk channels use the legacy resubmit→WAIT_APPROVAL path (regression pin).
      */
-    private void resubmitInternal(String puid, String uid, GovTicketV2ResubmitFO fo, boolean openCommand) {
+    @Transactional(rollbackFor = Throwable.class)
+    public void completeAcceptedRevision(String puid, String uid, GovTicketV2ResubmitFO fo,
+            boolean openCommand, List<GovTicketV2CheckVO.GroupResult> prepared) {
+        resubmitInternal(puid, uid, fo, openCommand, prepared);
+    }
+
+    /** Remote-only preparation; revision identity is rechecked during finalization. */
+    public List<GovTicketV2CheckVO.GroupResult> prepareRevision(String puid, String uid, GovTicketV2ResubmitFO fo) {
+        DmApprovalDO ticket = approvalDal.approvalMapper().queryById(fo.getTicketId());
+        ApprovalMO mo = JsonUtils.toObj(ticket.getTicketInfo(), ApprovalMO.class);
+        List<GovTicketV2CheckVO.GroupResult> results = new ArrayList<>();
+        for (GovTicketV2ResubmitFO.GroupInput input : fo.getGroups()) {
+            DmTicketDbStmtDO group = ticketDbStmtDal.stmtMapper().queryById(input.getGroupId());
+            boolean unitModel = Integer.valueOf(2).equals(group.getExecutionModelVersion());
+            // One result per input group is a hard contract of the finalize loop (positional
+            // preparedIndex). A cleared replacement still needs its slot, but there is no text left
+            // to check — synthesize the placeholder the finalize loop would otherwise compute.
+            if (unitModel && StringUtils.isBlank(input.getReplacementSql())) {
+                results.add(clearedGroupResult(group));
+                continue;
+            }
+            String sql = input.getSqlContent();
+            if (unitModel) sql = input.getReplacementSql();
+            results.add(runPrecheck(puid, uid, mo.getTicketType(), group.getPairId(), sql, unitModel));
+        }
+        return results;
+    }
+
+    /**
+     * The applicant removed every remaining unit of this database group: nothing is left to check
+     * or execute, so the group carries a PASS placeholder whose statements are the ones that really
+     * ran (the locked prefix), keeping the ticket material equal to the executed content.
+     */
+    private GovTicketV2CheckVO.GroupResult clearedGroupResult(DmTicketDbStmtDO group) {
+        return clearedGroupResult(group, null);
+    }
+
+    /**
+     * @param revised the revision that finished the plan, if already known at build time. Its units
+     *                are the locked prefix — the only statements this group still represents. When
+     *                null (the remote prepare pass runs before the revision), the stored precheck
+     *                preview is the closest available shape and the finalize pass rebuilds it.
+     */
+    private GovTicketV2CheckVO.GroupResult clearedGroupResult(DmTicketDbStmtDO group,
+            com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO revised) {
+        GovTicketV2CheckVO.GroupResult result = new GovTicketV2CheckVO.GroupResult();
+        result.setPairId(group.getPairId());
+        result.setDbName(group.getDbName());
+        result.setCheckStatus("PASS");
+        result.setExecutionModelVersion(2);
+        GovTicketV2CheckVO.GroupResult stored = JsonUtils.toObj(group.getPrecheckResult(), GovTicketV2CheckVO.GroupResult.class);
+        List<GovTicketV2CheckVO.StmtPreview> statements = new ArrayList<>();
+        if (revised != null) {
+            // The group now stands for exactly what ran: rebuild the preview from the locked prefix
+            // instead of the stored (pre-revision) statement list.
+            com.clougence.clouddm.sdk.execute.unit.SqlExecutionUnitPlan plan
+                = JsonUtils.toObj(revised.getPlanJson(), com.clougence.clouddm.sdk.execute.unit.SqlExecutionUnitPlan.class);
+            if (plan != null && plan.getUnits() != null) {
+                for (var unit : plan.getUnits()) {
+                    if (unit.getStatements() == null) continue;
+                    for (var statement : unit.getStatements()) {
+                        GovTicketV2CheckVO.StmtPreview sp = new GovTicketV2CheckVO.StmtPreview();
+                        sp.setIndex(statement.getStatementOrder());
+                        sp.setSql(statement.getSql());
+                        statements.add(sp);
+                    }
+                }
+            }
+        } else if (stored != null && stored.getStatements() != null) {
+            statements.addAll(stored.getStatements());
+        }
+        result.setStatements(statements);
+        if (stored != null) {
+            result.setTables(stored.getTables());
+            result.setRulesCheck(stored.getRulesCheck());
+        }
+        result.setChangeType(stored == null || StringUtils.isBlank(stored.getChangeType())
+            ? ChangeType.DML.name() : stored.getChangeType());
+        return result;
+    }
+
+    /**
+     * Closes a database group whose remaining units the applicant deleted. The plan is already
+     * terminal (the revision finished it), so the group carries exactly what ran:
+     * <ul>
+     *   <li>locked prefix non-empty — the executed text becomes the group's content and the group
+     *       is SUCCESS: the ticket material equals the content that actually reached the database,
+     *       and nothing is dispatched a second time;</li>
+     *   <li>no prefix at all — there is no content left to keep, so the statement row leaves the
+     *       ticket. The removal is recorded (Step 2 revision row + the STEP3 event) and the
+     *       positional pair set is rebuilt from the surviving rows.</li>
+     * </ul>
+     */
+    private void writeClearedGroup(GroupPrecheck pc,
+                                   com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO revised,
+                                   List<DmTicketDbStmtDO> allGroups, ApprovalMO mo,
+                                   Map<Long, DmTicketDbStmtDO> groupMap, String uid, String reason) {
+        DmTicketDbStmtDO group = groupMap.get(pc.groupId);
+        String executed = revised == null ? null : revised.getFullSql();
+        if (StringUtils.isNotBlank(executed)) {
+            ticketDbStmtDal.stmtMapper().updateSqlForRevision(pc.groupId, executed, pc.precheckResultJson);
+            ticketDbStmtDal.stmtMapper().updateExecSegments(pc.groupId, null);
+            ticketDbStmtDal.stmtMapper().updateExecStatus(pc.groupId, EXEC_STATUS_SUCCESS, null);
+            if (group != null) {
+                group.setSqlContent(executed);
+                group.setPrecheckResult(pc.precheckResultJson);
+                group.setExecStatus(EXEC_STATUS_SUCCESS);
+                group.setExecDetail(null);
+                group.setExecSegments(null);
+            }
+            return;
+        }
+        // Nothing executed and nothing left to execute: the database group itself is what the
+        // applicant removed. Its units already ran (or never needed to run), so the removal is a
+        // bookkeeping fact, not an execution decision — record it and drop the row.
+        ticketDbStmtDal.stmtMapper().deleteById(pc.groupId);
+        groupMap.remove(pc.groupId);
+        int removedIndex = indexOfGroup(allGroups, pc.groupId);
+        if (removedIndex >= 0) {
+            allGroups.remove(removedIndex);
+            // pairIds/ghostRouteFlags are index-aligned with the id-ASC group list (GhostRouteFlags
+            // contract); a group leaving the ticket must leave both positionally, or every later
+            // isGhostRoutedGroup lookup would read the neighbour's flag.
+            if (mo != null && mo.getPairIds() != null && removedIndex < mo.getPairIds().size()) {
+                mo.getPairIds().remove(removedIndex);
+            }
+            if (mo != null && mo.getGhostRouteFlags() != null && removedIndex < mo.getGhostRouteFlags().size()) {
+                mo.getGhostRouteFlags().remove(removedIndex);
+            }
+        }
+        if (group != null) {
+            appendWholeGroupRemovedEvent(group, uid, reason);
+        }
+    }
+
+    private static int indexOfGroup(List<DmTicketDbStmtDO> groups, long groupId) {
+        for (int i = 0; i < groups.size(); i++) {
+            if (java.util.Objects.equals(groups.get(i).getId(), groupId)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Ticket-level change type of the surviving groups, read from their stored precheck result. */
+    private static ChangeType revisionChangeType(List<DmTicketDbStmtDO> groups) {
+        List<ChangeType> types = new ArrayList<>();
+        for (DmTicketDbStmtDO g : groups) {
+            Map<String, Object> stored = JsonUtils.toObj(g.getPrecheckResult(), HashMap.class);
+            Object ct = stored == null ? null : stored.get("changeType");
+            if (ct != null) {
+                try {
+                    types.add(ChangeType.valueOf(String.valueOf(ct)));
+                } catch (IllegalArgumentException ignored) {
+                    // an unknown stored value contributes nothing rather than rejecting the revision
+                }
+            }
+        }
+        return types.isEmpty() ? ChangeType.DML : ChangeType.merge(types);
+    }
+
+    /** Records a database group leaving the ticket through a unit revision ("只需记录一下"). */
+    private void appendWholeGroupRemovedEvent(DmTicketDbStmtDO group, String uid, String reason) {
+        DmDbChangeEventDO event = new DmDbChangeEventDO();
+        event.setTicketId(group.getTicketId());
+        event.setEventType(GovEventType.WHOLE_GROUP_REMOVED.name());
+        event.setFromStatus(null);
+        event.setToStatus(null);
+        event.setOperatorUid(uid);
+        Map<String, Object> data = new HashMap<>();
+        data.put("pairId", group.getPairId());
+        data.put("dbName", group.getDbName());
+        data.put("dsId", group.getDsId());
+        data.put("reason", reason);
+        event.setEventData(JsonUtils.toJson(data));
+        dbChangeEventDal.eventMapper().insert(event);
+    }
+
+    private void resubmitInternal(String puid, String uid, GovTicketV2ResubmitFO fo, boolean openCommand,
+            List<GovTicketV2CheckVO.GroupResult> prepared) {
         long ticketId = fo.getTicketId();
-        DmApprovalDO ticket = approvalDal.approvalMapper().queryById(ticketId);
+        DmApprovalDO ticket = approvalDal.approvalMapper().selectByIdForUpdate(ticketId);
         if (ticket == null || !puid.equals(ticket.getPrimaryUid())) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_TICKET_NOT_FOUND.name(), ticketId));
         }
@@ -1361,12 +1629,62 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             }
         }
 
+        Map<Long, com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO> unitRevisions = new HashMap<>();
+        // Groups whose remaining units the applicant deleted: the revision already ran them to a
+        // terminal state, so they carry no work and no content into the rest of this method.
+        Set<Long> clearedGroupIds = new LinkedHashSet<>();
+        for (GovTicketV2ResubmitFO.GroupInput gi : fo.getGroups()) {
+            DmTicketDbStmtDO group = groupMap.get(gi.getGroupId());
+            if (!Integer.valueOf(2).equals(group.getExecutionModelVersion())) continue;
+            var plan = sqlExecutionStates.findRevisionPlanForGroup(group.getId());
+            if (plan == null) plan = sqlUnitJobAdapter.forGroup(group);
+            if (plan == null || gi.getExpectedRevision() == null || gi.getResumeFromUnitId() == null
+                || gi.getReplacementSql() == null) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+            }
+            // A blank replacement with no rows means the applicant confirmed the remaining statements
+            // no longer need to run at all; an empty plan is then the legitimate revision payload.
+            var replacement = sqlUnitJobAdapter.parseReplacement(plan.getDsId(), gi.getReplacementSql(),
+                gi.getReplacementUnits() == null ? List.of() : gi.getReplacementUnits());
+            var revised = sqlExecutionStates.revise(plan.getId(), gi.getExpectedRevision(), gi.getResumeFromUnitId(),
+                replacement, fo.getReason(), uid);
+            unitRevisions.put(group.getId(), revised);
+            // The revision itself finished this plan (every remaining unit was deleted and the
+            // executed prefix is the whole content): there is no suffix to validate, so neither the
+            // PRE fork nor the pending production copy has anything left to carry.
+            if ("SUCCESS".equals(revised.getStatus())) {
+                clearedGroupIds.add(group.getId());
+                continue;
+            }
+            if ("PROD".equals(revised.getExecutionScope()) && TICKET_TYPE_PRE_DDL.equals(ticketType)) {
+                sqlExecutionStates.forkPreValidation(revised, sqlUnitJobAdapter.forGroup(group), uid, fo.getReason());
+            } else if ("PRE".equals(revised.getExecutionScope())) {
+                sqlExecutionStates.syncPendingProduction(revised, uid, fo.getReason());
+            }
+        }
+
         // Step 1: run authoritative precheck for each modified group (blocking — any FAIL rejects whole ticket)
         List<GroupPrecheck> prechecks = new ArrayList<>();
+        int preparedIndex = 0;
         for (GovTicketV2ResubmitFO.GroupInput gi : fo.getGroups()) {
             DmTicketDbStmtDO group = groupMap.get(gi.getGroupId());
             // Resolve pairId from the group row (pair set is frozen during REVISION)
-            GovTicketV2CheckVO.GroupResult gr = runPrecheck(puid, uid, ticketType, group.getPairId(), gi.getSqlContent());
+            var unitRevision = unitRevisions.get(group.getId());
+            String checkSql = gi.getSqlContent();
+            if (unitRevision != null) checkSql = gi.getReplacementSql();
+            // Nothing left to execute in this group: there is no text to check, so the slot keeps a
+            // PASS placeholder carrying the already executed prefix — the pair set is frozen, so the
+            // group stays in the positional arrays and simply has no further work.
+            boolean cleared = clearedGroupIds.contains(group.getId());
+            GovTicketV2CheckVO.GroupResult gr;
+            if (cleared) {
+                gr = clearedGroupResult(group, unitRevision);
+            } else if (prepared == null) {
+                gr = runPrecheck(puid, uid, ticketType, group.getPairId(), checkSql,
+                    Integer.valueOf(2).equals(group.getExecutionModelVersion()));
+            } else {
+                gr = prepared.get(preparedIndex++);
+            }
             if ("FAIL".equals(gr.getCheckStatus())) {
                 // N2: same typed shape as the submit loop (a resubmitted no-key group throws the
                 // typed DmlNoKeyRejectException too — the resubmit boundary trail is a documented
@@ -1374,7 +1692,23 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
                 // at the handler, so the rejection itself is identical either way)
                 throwPrecheckFailure(gr);
             }
-            prechecks.add(new GroupPrecheck(group.getId(), group.getPairId(), gi.getSqlContent(), gr, buildPrecheckResultJson(gr)));
+            if (unitRevision != null && !cleared) mergeLockedPrefixSignals(group, unitRevision, gr);
+            if (unitRevision != null && !cleared && gr.getSegments() != null && !gr.getSegments().isEmpty()) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+            }
+            String finalSql = gi.getSqlContent();
+            if (unitRevision != null) finalSql = unitRevision.getFullSql();
+            String precheckJson = buildPrecheckResultJson(gr);
+            if (unitRevision != null) {
+                Map<String, Object> previous = JsonUtils.toObj(group.getPrecheckResult(), HashMap.class);
+                if ("PROD".equals(unitRevision.getExecutionScope())
+                    || (previous != null && Boolean.TRUE.equals(previous.get("productionRevision")))) {
+                    Map<String, Object> staged = JsonUtils.toObj(precheckJson, HashMap.class);
+                    staged.put("productionRevision", true);
+                    precheckJson = JsonUtils.toJson(staged);
+                }
+            }
+            prechecks.add(new GroupPrecheck(group.getId(), group.getPairId(), finalSql, gr, precheckJson));
         }
 
         // Step 2: write version audit rows (old sql_content full text, version = max+1)
@@ -1393,6 +1727,15 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
 
         // Step 3: in-place update sql_content + precheck_result + reset exec_status to PENDING (stmt id unchanged)
         for (GroupPrecheck pc : prechecks) {
+            if (clearedGroupIds.contains(pc.groupId)) {
+                // The applicant deleted every remaining unit. What the database group is left with
+                // is exactly what ran: the locked prefix becomes the group's text and the group is
+                // terminal (no dispatch, no second attempt). With no prefix at all there is no
+                // content left to keep — the group leaves the ticket (recorded in Step 2's revision
+                // row and the WHOLE_GROUP_REMOVED event).
+                writeClearedGroup(pc, unitRevisions.get(pc.groupId), allGroups, mo, groupMap, uid, fo.getReason());
+                continue;
+            }
             ticketDbStmtDal.stmtMapper().updateSqlForRevision(pc.groupId, pc.sqlContent, pc.precheckResultJson);
             // B6 M2 (design §6.5, contract :417 step3): the segment RUNTIME must reset together
             // with the rewritten plan — a FAILED group may carry exec_segments of the previous
@@ -1423,16 +1766,60 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         // (WAIT_RELEASE); External PROD_DML DIRECT goes directly to WAIT_EXEC (Q2 方案 A —
         // the original external approval still stands, execution failure ≠ approval rejected);
         // all others return to WAIT_APPROVAL where the auto-advance / human-approval chain picks up.
-        GroupPrecheck first = prechecks.get(0);
+        //
+        // Nothing is left to revise: every requested group was cleared down to what had already run
+        // and every other group was already terminal. There is then no text to approve, dispatch or
+        // release, so the ticket is completed on the spot — exactly what a group job's terminal
+        // callback would have done.
+        boolean nothingPending = prechecks.stream().allMatch(pc -> clearedGroupIds.contains(pc.groupId))
+            && allGroups.stream().allMatch(g -> EXEC_STATUS_SUCCESS.equals(g.getExecStatus())
+                || EXEC_STATUS_FAILED.equals(g.getExecStatus()));
+        if (nothingPending) {
+            boolean anyFailed = allGroups.stream().anyMatch(g -> EXEC_STATUS_FAILED.equals(g.getExecStatus()));
+            if (anyFailed) {
+                approvalStateService.failExecution(ticket.getBizId(),
+                    "One or more database groups failed execution");
+            } else {
+                approvalStateService.completeExecution(ticket.getBizId());
+            }
+            appendSubmitEvent(ticketId, uid, ticketType, allGroups.size(), revisionChangeType(allGroups),
+                approvalMode != null ? approvalMode : APPROVAL_MODE_DIRECT, "ALL_GROUPS_CLEARED",
+                anyFailed ? ApprovalStatus.EXEC_FAIL : ApprovalStatus.FINISHED);
+            return;
+        }
+        // A group cleared down to its executed prefix carries no revised text; typing the ticket off
+        // it would surface the wrong SQL. Prefer a group that really received a revision.
+        GroupPrecheck first = prechecks.stream().filter(pc -> !clearedGroupIds.contains(pc.groupId)).findFirst()
+            .orElseGet(() -> prechecks.get(0));
         ApprovalStatus resubmitTarget;
-        if (viaRelease) {
+        boolean unitRevisionTicket = allGroups.stream().anyMatch(g -> Integer.valueOf(2).equals(g.getExecutionModelVersion()));
+        boolean pendingGroupRevision = unitRevisionTicket && allGroups.stream().anyMatch(g -> EXEC_STATUS_FAILED.equals(g.getExecStatus()));
+        // Each database can be resubmitted separately. Persist its production-round intent
+        // because the final request need not contain the database revised first.
+        boolean productionRevision = unitRevisions.values().stream().anyMatch(p -> "PROD".equals(p.getExecutionScope()));
+        if (unitRevisionTicket && !productionRevision) {
+            productionRevision = allGroups.stream().anyMatch(g -> {
+                Map<String, Object> stored = JsonUtils.toObj(g.getPrecheckResult(), HashMap.class);
+                return stored != null && Boolean.TRUE.equals(stored.get("productionRevision"));
+            });
+        }
+        if (pendingGroupRevision) {
+            resubmitTarget = ApprovalStatus.REVISION;
+        } else if (productionRevision) {
+            resubmitTarget = ApprovalStatus.WAIT_RELEASE;
+            if (TICKET_TYPE_PRE_DDL.equals(ticketType)) resubmitTarget = ApprovalStatus.WAIT_APPROVAL;
+            // PRE-origin production changes validate the revised suffix on a separate PRE generation.
+            // Only after that execution succeeds may a new release approval consume the PROD plan.
+        } else if (viaRelease) {
             resubmitTarget = ApprovalStatus.WAIT_RELEASE;
         } else if (ticket.getApproType() == ApprovalType.External) {
             resubmitTarget = ApprovalStatus.WAIT_EXEC;
         } else {
             resubmitTarget = ApprovalStatus.WAIT_APPROVAL;
         }
-        approvalStateService.updateApprovalStatus(ticketId, resubmitTarget, "Resubmitted after revision");
+        if (!pendingGroupRevision) {
+            approvalStateService.updateApprovalStatus(ticketId, resubmitTarget, "Resubmitted after revision");
+        }
         // Update rawSql to the first modified group's SQL (display-compat; levels/ticketInfo frozen — pair set unchanged).
         // Rollback SQL resubmit handling (design D7):
         //   - Applicant provided new rollback SQL → use it (rollBackSqlGenerated=false)
@@ -1478,13 +1865,30 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         String resubmitDsType = resubmitDs != null && resubmitDs.getDataSourceType() != null ? resubmitDs.getDataSourceType().name() : null;
         String resubmitEnvName = ticket.getEnvName();
         long resubmitEnvId = resubmitDs != null ? resubmitDs.getDsEnvId() : 0;
+        List<GroupPrecheck> riskPrechecks = prechecks;
+        if (unitRevisionTicket) {
+            riskPrechecks = new ArrayList<>();
+            for (DmTicketDbStmtDO current : allGroups) {
+                GroupPrecheck fresh = precheckByGroupId.get(current.getId());
+                if (fresh != null) {
+                    riskPrechecks.add(fresh);
+                } else {
+                    GovTicketV2CheckVO.GroupResult stored = JsonUtils.toObj(current.getPrecheckResult(), GovTicketV2CheckVO.GroupResult.class);
+                    if (stored != null) {
+                        stored.setDbName(current.getDbName());
+                        riskPrechecks.add(new GroupPrecheck(current.getId(), current.getPairId(), current.getSqlContent(),
+                            stored, current.getPrecheckResult()));
+                    }
+                }
+            }
+        }
         com.clougence.clouddm.console.web.component.governance.RiskAssessment resubmitRisk
-            = assessRiskFromPrechecks(puid, resubmitEnvId, resubmitEnvName, resubmitDsType, prechecks);
+            = assessRiskFromPrechecks(puid, resubmitEnvId, resubmitEnvName, resubmitDsType, riskPrechecks);
         mo.setRiskLevel(resubmitRisk.getLevel().name());
         mo.setImpactScope(com.clougence.utils.JsonUtils.toJson(resubmitRisk.getScope()));
         mo.setImpactScopeText(resubmitRisk.getReadableText());
         Long resubmitTotalRows = null;
-        for (GroupPrecheck pc : prechecks) {
+        for (GroupPrecheck pc : riskPrechecks) {
             if (pc.result.getEstimatedRows() != null) {
                 if (resubmitTotalRows == null) {
                     resubmitTotalRows = 0L;
@@ -1528,7 +1932,14 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
                 }
             }
         }
-        ChangeType ticketChangeType = ChangeType.merge(allChangeTypes);
+        ChangeType ticketChangeType = allChangeTypes.isEmpty() ? ChangeType.DML : ChangeType.merge(allChangeTypes);
+
+        if (pendingGroupRevision) {
+            appendSubmitEvent(ticketId, uid, ticketType, allGroups.size(), ticketChangeType,
+                approvalMode, "GROUP_REVISION_STAGED", ApprovalStatus.REVISION);
+            registerGhostAlerts(puid, uid, ticketId, ticket.getOwnerUid(), prechecks);
+            return;
+        }
 
         // Step 5 (External direct-to-WAIT_EXEC): for External-channel PROD_DML DIRECT tickets, the
         // resubmit bypasses the approval surface entirely (Q2 方案 A). The original external approval
@@ -1536,7 +1947,7 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         // WAIT_CONFIRM, no handler.approvalApproved (no IM/release side effects). State transitions
         // mirror GovAutoAdvanceServiceImpl.systemAutoConfirmForV2 (APPROVAL→FINISH, CONFIRM→FINISH,
         // EXECUTION→INIT, initializeExecutionProgress) + per-group createGroupJob/startJob.
-        if (ticket.getApproType() == ApprovalType.External && !viaRelease) {
+        if (ticket.getApproType() == ApprovalType.External && !viaRelease && !productionRevision) {
             // APPROVAL process → FINISH (context notes the bypass; original approval record preserved)
             ApprovalStageMO approvalFinMO = new ApprovalStageMO();
             approvalFinMO.setExecMsg("External approval bypassed on resubmit (execution failure return)");
@@ -1609,7 +2020,7 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         // VIA_RELEASE needs none of this either — it has no approval surface to repair (no process rows,
         // no person list); it goes straight back to WAIT_RELEASE (release ledger pool).
         // External is also excluded — its direct-to-WAIT_EXEC path (above) handles all process transitions.
-        if (TICKET_TYPE_PROD_DML.equals(ticketType) && !viaRelease && ticket.getApproType() != ApprovalType.External) {
+        if (TICKET_TYPE_PROD_DML.equals(ticketType) && !viaRelease && !productionRevision && ticket.getApproType() != ApprovalType.External) {
             List<com.clougence.clouddm.console.web.model.vo.PrimaryUserVO> persons = approvalFlowService.queryPersons(ticketId);
             approvalPersonService.replacePersons(ticket, persons);
 
@@ -1626,7 +2037,7 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         // External direct-to-exec path — both paths share the same allChangeTypes/ticketChangeType).
         // For External resubmit, the SUBMIT event's toStatus is WAIT_EXEC (direct-to-exec) and
         // eventData carries via=EXTERNAL_RESUBMIT for audit distinction.
-        if (ticket.getApproType() == ApprovalType.External && !viaRelease) {
+        if (ticket.getApproType() == ApprovalType.External && !viaRelease && !productionRevision) {
             appendSubmitEvent(ticketId, uid, ticketType, allGroups.size(), ticketChangeType,
                 approvalMode != null ? approvalMode : APPROVAL_MODE_DIRECT,
                 "EXTERNAL_RESUBMIT", ApprovalStatus.WAIT_EXEC);
@@ -1634,8 +2045,13 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             // confirm bypass. fromStatus=WAIT_CONFIRM (bypassed, never actually reached), toStatus=WAIT_EXEC.
             appendSystemConfirmEvent(ticketId, uid, ticketChangeType);
         } else {
-            appendSubmitEvent(ticketId, uid, ticketType, allGroups.size(), ticketChangeType,
-                approvalMode != null ? approvalMode : APPROVAL_MODE_DIRECT);
+            if (unitRevisionTicket) {
+                appendSubmitEvent(ticketId, uid, ticketType, allGroups.size(), ticketChangeType,
+                    approvalMode != null ? approvalMode : APPROVAL_MODE_DIRECT, null, resubmitTarget);
+            } else {
+                appendSubmitEvent(ticketId, uid, ticketType, allGroups.size(), ticketChangeType,
+                    approvalMode != null ? approvalMode : APPROVAL_MODE_DIRECT);
+            }
         }
 
         // B6 M1 (R15): resubmit is an authoritative precheck path too — a modified group that
@@ -1682,18 +2098,44 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         // the group silently loses both its projection here and its sweep safety net.
         ApprovalMO mo = JsonUtils.toObj(ticket.getTicketInfo(), ApprovalMO.class);
         boolean anyGhostRouted = com.clougence.clouddm.console.web.component.governance.GhostRouteFlags.anyRouted(mo);
+        boolean canReturn = canReturnForRevision(puid, uid, ticket, mo, groups);
+        com.clougence.clouddm.platform.dal.model.govticket.DmGovSubmissionTaskDO acceptedTask = null;
+        if (ticket.getTicketStatus() == ApprovalStatus.PRECHECK_FAILED) acceptedTask = submissionTasks.latestForTicket(ticketId);
+        boolean initialFailure = acceptedTask != null && "SUBMIT".equals(acceptedTask.getKind());
         List<GovTicketV2GroupVO> result = new ArrayList<>();
         for (int i = 0; i < groups.size(); i++) {
             DmTicketDbStmtDO g = groups.get(i);
             GovTicketV2GroupVO vo = new GovTicketV2GroupVO();
             vo.setGroupId(g.getId());
+            vo.setExecutionModelVersion(g.getExecutionModelVersion());
+            vo.setCanVerifyExecution(uid.equals(ticket.getOwnerUid()));
+            vo.setCanEditInitialSql(initialFailure && uid.equals(ticket.getOwnerUid()) && g.getExecutionModelVersion() == null);
             vo.setPairId(g.getPairId());
             vo.setDsId(g.getDsId());
             vo.setDbName(g.getDbName());
             vo.setSqlContent(g.getSqlContent());
+            if (Integer.valueOf(2).equals(g.getExecutionModelVersion())) {
+                var editPlan = sqlExecutionStates.findRevisionPlanForGroup(g.getId());
+                if (editPlan == null) editPlan = sqlUnitJobAdapter.forGroup(g);
+                if (editPlan != null) vo.setExecution(sqlExecutionStates.view(editPlan));
+            }
             vo.setPrecheckResult(g.getPrecheckResult());
             vo.setExecStatus(g.getExecStatus());
             vo.setExecDetail(g.getExecDetail());
+            if (acceptedTask != null && !initialFailure) {
+                var acceptedRevision = JsonUtils.toObj(acceptedTask.getPayload(), GovTicketV2ResubmitFO.class);
+                for (var input : acceptedRevision.getGroups()) {
+                    if (g.getId().equals(input.getGroupId())) {
+                        vo.setAcceptedSql(input.getReplacementSql());
+                        vo.setAcceptedUnits(input.getReplacementUnits());
+                    }
+                }
+            }
+            vo.setCanReturnForRevision(canReturn && EXEC_STATUS_FAILED.equals(g.getExecStatus()));
+            vo.setSqlFailures(Collections.emptyList());
+            if (EXEC_STATUS_FAILED.equals(g.getExecStatus())) {
+                vo.setSqlFailures(loadGroupSqlFailures(g.getId()));
+            }
             // B6 M4: segment runtime passthrough (verbatim column, ungated — the frontend falls
             // back to the precheck_result plan and renders nothing for unsegmented groups)
             vo.setExecSegments(g.getExecSegments());
@@ -1712,6 +2154,51 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             result.add(vo);
         }
         return result;
+    }
+
+    private boolean canReturnForRevision(String puid, String uid, DmApprovalDO ticket, ApprovalMO mo,
+                                         List<DmTicketDbStmtDO> groups) {
+        if (ticket.getApproBiz() != ApprovalBiz.DM_CHANGE || mo == null
+            || (!TICKET_TYPE_PRE_DDL.equals(mo.getTicketType()) && !TICKET_TYPE_PROD_DML.equals(mo.getTicketType()))
+            || (ticket.getTicketStatus() != ApprovalStatus.EXEC_FAIL && ticket.getTicketStatus() != ApprovalStatus.WAIT_EXEC)
+            || groups.stream().noneMatch(g -> EXEC_STATUS_FAILED.equals(g.getExecStatus()))) {
+            return false;
+        }
+        boolean authorized = uid.equals(ticket.getOwnerUid()) || uid.equals(ticket.getPrimaryUid());
+        if (!authorized && ticket.getBindDsId() != null) {
+            authorized = dmAuthServiceForBiz.checkResAuthWithoutError(puid, uid, ticket.getBindDsId(),
+                new com.clougence.clouddm.console.web.util.DsResPathObj(ticket.getLevelPath()),
+                SecDataAuthLabel.DM_DAUTH_TICKET, AuthKind.DataSource);
+        }
+        if (!authorized) {
+            return false;
+        }
+        return prodReleaseDal.stmtMapper().countBySourceStmtIds(
+            groups.stream().map(DmTicketDbStmtDO::getId).collect(Collectors.toList())) == 0;
+    }
+
+    private List<GovTicketSqlFailureVO> loadGroupSqlFailures(long groupId) {
+        DmExecAutoJobDO job = execDal.autoJobMapper().queryByDependOnGroupId(groupId);
+        if (job == null) {
+            return Collections.emptyList();
+        }
+        List<DmExecAutoTaskDO> tasks = new ArrayList<>(
+            execDal.autoTaskMapper().queryListByJobId(job.getId(), AutoExecTaskStatus.FAILED));
+        tasks.sort(Comparator.comparing(DmExecAutoTaskDO::getExecOrder));
+        List<GovTicketSqlFailureVO> failures = new ArrayList<>();
+        for (DmExecAutoTaskDO task : tasks) {
+            GovTicketSqlFailureVO failure = new GovTicketSqlFailureVO();
+            failure.setTaskId(task.getId());
+            failure.setExecuteOrder(task.getExecOrder());
+            failure.setExecSql(task.getExecSql());
+            // Logs survive retries. Select the latest ERROR for this task, never a sibling SQL.
+            monitorDal.bizLogMapper().queryListByBizIdAndType(task.getBizId(), LogDependBizType.AUTO_EXEC_TASK).stream()
+                .filter(entry -> entry.getLogLevel() == Loglevel.ERROR)
+                .max(Comparator.comparing(DmMonBizLogDO::getId))
+                .ifPresent(entry -> failure.setErrorMessage(DbErrorSanitizer.sanitize(entry.getContent())));
+            failures.add(failure);
+        }
+        return failures;
     }
 
     /**
@@ -1877,21 +2364,19 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         }
     }
 
-    // ==================== availablePairs / availableServices ====================
+    // ==================== availablePairs ====================
 
     @Override
-    public List<DbPairVO> availablePairs(String puid, String side) {
-        return dbPairService.availablePairs(puid, side);
+    public List<DbPairVO> availablePairs(String puid, String side, Long projectId, Long projectGroupId) {
+        return dbPairService.availablePairs(puid, side, projectId, projectGroupId);
     }
-
-    @Override
-    public List<DbServiceVO> availableServices(String puid) {
-        return dbPairService.availableServices(puid);
-    }
-
-    // ==================== precheck engine ====================
 
     private GovTicketV2CheckVO.GroupResult runPrecheck(String puid, String uid, String ticketType, long pairId, String sqlContent) {
+        return runPrecheck(puid, uid, ticketType, pairId, sqlContent, true);
+    }
+
+    private GovTicketV2CheckVO.GroupResult runPrecheck(String puid, String uid, String ticketType, long pairId,
+                                                      String sqlContent, boolean unitStructure) {
         GovTicketV2CheckVO.GroupResult result = new GovTicketV2CheckVO.GroupResult();
         result.setPairId(pairId);
 
@@ -1899,6 +2384,22 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             result.setCheckStatus("FAIL");
             result.setErrorMessage("SQL content is empty");
             return result;
+        }
+
+        // Session state is never kept: a leading SET @x that reaches here was not expanded at submit time
+        // (revision paths, stale payloads). Fail hard instead of silently rewriting the applicant's SQL.
+        if (sqlContent.indexOf('@') >= 0) {
+            try {
+                if (sqlExpander.expandGroup(ticketType, pairId, sqlContent).isChanged()) {
+                    result.setCheckStatus("FAIL");
+                    result.setErrorMessage(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_SESSION_EXPANSION_RESIDUAL.name()));
+                    return result;
+                }
+            } catch (ErrorMessageException e) {
+                result.setCheckStatus("FAIL");
+                result.setErrorMessage(e.getMessage());
+                return result;
+            }
         }
 
         // Full-width character lint (fail-open; switch-controlled)
@@ -1959,8 +2460,18 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         } catch (Exception e) {
             log.error("[GovTicketV2] SQL split failed for pair {}", pairId, e);
             result.setCheckStatus("FAIL");
-            result.setErrorMessage("SQL split failed: " + e.getMessage());
+            // Locate the failure: the group (database) plus the line the parser stopped at, and that
+            // line's text, so a multi-group ticket says which SQL to fix.
+            result.setErrorMessage(splitFailureMessage(dbName, sqlContent, e));
             return result;
+        }
+
+        if (unitStructure && sqlUnitJobAdapter.supports(dsId)) {
+            try {
+                sqlUnitJobAdapter.parse(dsId, sqlContent);
+            } catch (ErrorMessageException e) {
+                result.setCheckStatus("FAIL"); result.setErrorMessage(e.getMessage()); return result;
+            }
         }
 
         if (scripts.isEmpty()) {
@@ -2147,8 +2658,18 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             = buildSegmentPlan(scripts.size(), ghostOutcome, dmlOutcome);
         if (plan != null) {
             result.setSegments(plan);
+            if (unitStructure && sqlUnitJobAdapter.supports(dsId)
+                && sqlUnitJobAdapter.parse(dsId, sqlContent).getUnits().stream().anyMatch(u -> "TRANSACTION".equals(u.getKind()))) {
+                result.setCheckStatus("FAIL");
+                result.setErrorMessage(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_PLAN_INVALID.name(),
+                    "TRANSACTION_ROUTED_EXECUTION_UNSUPPORTED", 0, 0, 0));
+                return result;
+            }
         }
 
+        if (unitStructure && plan == null && sqlUnitJobAdapter.supports(dsId)) {
+            result.setExecutionModelVersion(2);
+        }
         result.setCheckStatus("PASS");
         return result;
     }
@@ -2590,7 +3111,7 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
      * NO_KEY rejection and every other hint are unaffected. GHOST routing is NOT gated (gh-ost
      * applies the ALTER from its own toolchain, no group-session dependency).
      */
-    private static boolean groupCarriesSessionState(List<SplitScript> scripts) {
+    public static boolean groupCarriesSessionState(List<SplitScript> scripts) {
         for (SplitScript script : scripts) {
             Set<SplitQueryType> types = script.getType();
             if (types == null || types.isEmpty()) {
@@ -2823,10 +3344,61 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         throw new ErrorMessageException(message);
     }
 
+    /** Preserve approval/risk material for committed prefix without running its precheck again. */
+    private void mergeLockedPrefixSignals(DmTicketDbStmtDO previous,
+            com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO revised,
+            GovTicketV2CheckVO.GroupResult suffix) {
+        var view = sqlExecutionStates.view(revised);
+        int prefixStatements = view.getUnits().stream()
+            .filter(u -> "SUCCESS".equals(u.getStatus()) || "SKIPPED_VERIFIED".equals(u.getStatus()))
+            .mapToInt(u -> u.getUnit().getStatements().size()).sum();
+        if (prefixStatements == 0) return;
+        GovTicketV2CheckVO.GroupResult stored = JsonUtils.toObj(previous.getPrecheckResult(), GovTicketV2CheckVO.GroupResult.class);
+        List<GovTicketV2CheckVO.StmtPreview> complete = new ArrayList<>();
+        if (stored != null && stored.getStatements() != null) {
+            complete.addAll(stored.getStatements().subList(0, Math.min(prefixStatements, stored.getStatements().size())));
+        }
+        if (suffix.getStatements() != null) complete.addAll(suffix.getStatements());
+        for (int i = 0; i < complete.size(); i++) complete.get(i).setIndex(i);
+        suffix.setStatements(complete);
+        if (stored != null) {
+            if (stored.getTables() != null) {
+                java.util.LinkedHashSet<String> tables = new java.util.LinkedHashSet<>(stored.getTables());
+                if (suffix.getTables() != null) tables.addAll(suffix.getTables());
+                suffix.setTables(new ArrayList<>(tables));
+            }
+            // Estimates cannot be attributed to a successful prefix in historical precheck JSON.
+            // Preserve unknown rather than treating a suffix estimate as the full script estimate.
+            suffix.setEstimatedRows(null);
+            suffix.setRowsEstimated(false);
+            if (stored.getRulesCheck() != null && stored.getRulesCheck().getMessages() != null
+                && suffix.getRulesCheck() != null) {
+                List<GovTicketV2CheckVO.RuleMessage> messages = new ArrayList<>(stored.getRulesCheck().getMessages());
+                if (suffix.getRulesCheck().getMessages() != null) messages.addAll(suffix.getRulesCheck().getMessages());
+                suffix.getRulesCheck().setMessages(messages);
+            }
+        }
+        boolean ddl = complete.stream().flatMap(p -> com.clougence.clouddm.console.web.component.governance.RecoveryTypeInferrer
+            .stmtTypeNames(p.getTypes(), p.getType()).stream()).anyMatch(t -> {
+                try { return GovStmtSplitServiceImpl.isDdlType(SplitQueryType.valueOf(t)); }
+                catch (IllegalArgumentException e) { return false; }
+            });
+        boolean dml = complete.stream().flatMap(p -> com.clougence.clouddm.console.web.component.governance.RecoveryTypeInferrer
+            .stmtTypeNames(p.getTypes(), p.getType()).stream()).anyMatch(t -> {
+                try { return GovStmtSplitServiceImpl.isDmlType(SplitQueryType.valueOf(t)); }
+                catch (IllegalArgumentException e) { return false; }
+            });
+        if (ddl && dml) suffix.setChangeType(ChangeType.MIXED.name());
+        else if (ddl) suffix.setChangeType(ChangeType.DDL.name());
+    }
+
     private String buildPrecheckResultJson(GovTicketV2CheckVO.GroupResult gr) {
         Map<String, Object> json = new HashMap<>();
         json.put("checkStatus", gr.getCheckStatus());
         json.put("changeType", gr.getChangeType());
+        if (gr.getExecutionModelVersion() != null) {
+            json.put("executionModelVersion", gr.getExecutionModelVersion());
+        }
 
         List<Map<String, Object>> stmts = new ArrayList<>();
         if (gr.getStatements() != null) {
@@ -2846,6 +3418,9 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             }
         }
         json.put("statements", stmts);
+        if (gr.getTables() != null) {
+            json.put("tables", gr.getTables());
+        }
 
         Map<String, Object> rules = new HashMap<>();
         GovTicketV2CheckVO.RulesCheckSummary rc = gr.getRulesCheck();
@@ -3064,6 +3639,32 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         return pair.getProdDsId();
     }
 
+    /** Parser failures carry a line/column; append the offending source line instead of a bare reason. */
+    private static String splitFailureMessage(String dbName, String sqlContent, Exception e) {
+        String detail = e.getMessage() == null ? "-" : e.getMessage();
+        int line = 0;
+        int column = 0;
+        if (e instanceof AntlerSyntaxException syntax) {
+            line = syntax.getLine();
+            column = syntax.getColumn() + 1;
+        }
+        String lineText = sourceLine(sqlContent, line);
+        return DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_SQL_SPLIT_FAILED.name(), dbName == null ? "-" : dbName, detail,
+            line <= 0 ? "-" : line, column <= 0 ? "-" : column, lineText == null ? "-" : lineText);
+    }
+
+    private static String sourceLine(String sql, int line) {
+        if (sql == null || line <= 0) {
+            return null;
+        }
+        String[] lines = sql.split("\\r\\n|\\r|\\n", -1);
+        if (line > lines.length) {
+            return null;
+        }
+        String text = lines[line - 1].strip();
+        return text.isEmpty() ? null : text;
+    }
+
     private String resolveDbName(String ticketType, DmDbPairDO pair) {
         if (TICKET_TYPE_PRE_DDL.equals(ticketType)) {
             return pair.getPreDbName();
@@ -3087,7 +3688,7 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
         event.setEventType(GovEventType.SUBMIT.name());
         event.setFromStatus(null);
         event.setToStatus(toStatus != null ? toStatus.name()
-            : (APPROVAL_MODE_VIA_RELEASE.equals(approvalMode)
+            : (TICKET_TYPE_PROD_DML.equals(ticketType) || APPROVAL_MODE_VIA_RELEASE.equals(approvalMode)
                 ? ApprovalStatus.WAIT_RELEASE.name() : ApprovalStatus.WAIT_APPROVAL.name()));
         event.setOperatorUid(uid);
 
@@ -3299,6 +3900,9 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             return g;
         }
         g.setChangeType(gr.getChangeType());
+        if (Integer.valueOf(2).equals(gr.getExecutionModelVersion())) {
+            g.setPlatformTransactional(false);
+        }
         if (gr.getStatements() != null) {
             List<String> types = new ArrayList<>();
             for (GovTicketV2CheckVO.StmtPreview sp : gr.getStatements()) {

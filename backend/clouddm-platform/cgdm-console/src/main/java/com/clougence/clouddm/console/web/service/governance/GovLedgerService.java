@@ -22,7 +22,7 @@ import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2GroupVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.GovLedgerTicketVO;
 
 /**
- * Ledger service — read-only, no tenant filtering (D6: all logged-in users can see).
+ * Ledger reads have no tenant filtering (D6); ownership writes enforce tenant and actor permissions.
  */
 public interface GovLedgerService {
 
@@ -31,6 +31,11 @@ public interface GovLedgerService {
      * with preDbs / prodDbs aggregated for cross-db merge into a release.
      */
     List<GovLedgerTicketVO> list(String puid);
+
+    List<GovLedgerTicketVO> list(String puid, com.clougence.clouddm.console.web.model.fo.ownership.OwnershipFilterFO filter);
+
+    void correctOwnership(String puid, String uid, boolean administrator,
+        com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO fo);
 
     /**
      * Get all statement group details for a ticket across every pre-release db (read-only, no auth).

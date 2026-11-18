@@ -43,4 +43,5 @@ public class UserData {
     // normalization happen console-side (DingDeptClaimParser), never in the plugin.
     private String deptIds;
     private String deptNames;
+    private String dingtalkUserId;
 }

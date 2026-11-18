@@ -21,6 +21,11 @@ package com.clougence.clouddm.platform.dal.model.approval;
 */
 public enum ApprovalStatus {
 
+    /** Accepted SQL has not yet passed authoritative background checks. Never executable. */
+    PRECHECK_PENDING,
+    /** Background checks failed; applicant may correct or request another check. */
+    PRECHECK_FAILED,
+
     /** Wait for the PRE_INIT parent task to be scheduled. */
     PRE_INIT_WAIT,
 

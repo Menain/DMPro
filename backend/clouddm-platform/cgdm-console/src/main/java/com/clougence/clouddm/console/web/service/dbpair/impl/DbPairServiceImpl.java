@@ -15,13 +15,10 @@
  */
 package com.clougence.clouddm.console.web.service.dbpair.impl;
 
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import org.springframework.dao.DuplicateKeyException;
@@ -34,25 +31,17 @@ import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.console.web.model.fo.dbpair.DbPairCreateFO;
 import com.clougence.clouddm.console.web.model.fo.dbpair.DbPairListFO;
 import com.clougence.clouddm.console.web.model.fo.dbpair.DbPairUpdateFO;
-import com.clougence.clouddm.console.web.model.fo.dbpair.DbServiceCreateFO;
-import com.clougence.clouddm.console.web.model.fo.dbpair.DbServiceListFO;
-import com.clougence.clouddm.console.web.model.fo.dbpair.DbServiceUpdateFO;
-import com.clougence.clouddm.console.web.model.vo.dbpair.DbPairServiceItemVO;
 import com.clougence.clouddm.console.web.model.vo.dbpair.DbPairVO;
-import com.clougence.clouddm.console.web.model.vo.dbpair.DbServiceVO;
 import com.clougence.clouddm.console.web.service.dbpair.DbPairService;
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
 import com.clougence.clouddm.platform.dal.access.DbPairDal;
 import com.clougence.clouddm.platform.dal.access.DataSourceDal;
 import com.clougence.clouddm.platform.dal.access.SystemDal;
 import com.clougence.clouddm.platform.dal.mapper.dbpair.DmDbPairMapper;
-import com.clougence.clouddm.platform.dal.mapper.dbpair.DmDbPairServiceMapper;
-import com.clougence.clouddm.platform.dal.mapper.dbpair.DmDbServiceMapper;
 import com.clougence.clouddm.platform.dal.mapper.datasource.DmDsMapper;
 import com.clougence.clouddm.platform.dal.mapper.system.DmSysEnvMapper;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
 import com.clougence.clouddm.platform.dal.model.dbpair.DmDbPairDO;
-import com.clougence.clouddm.platform.dal.model.dbpair.DmDbPairServiceDO;
-import com.clougence.clouddm.platform.dal.model.dbpair.DmDbServiceDO;
 import com.clougence.clouddm.platform.dal.model.system.DmSysEnvDO;
 import com.clougence.utils.CollectionUtils;
 import com.clougence.utils.StringUtils;
@@ -73,6 +62,8 @@ public class DbPairServiceImpl implements DbPairService {
     private DataSourceDal   dsDal;
     @Resource
     private SystemDal      systemDal;
+    @Resource
+    private ProjectOwnershipService ownershipService;
 
     // ==================== Pair CRUD ====================
 
@@ -82,22 +73,14 @@ public class DbPairServiceImpl implements DbPairService {
         List<DmDbPairDO> pairs = pairMapper.selectList(
             new LambdaQueryWrapper<DmDbPairDO>().orderByDesc(DmDbPairDO::getGmtCreate));
 
+        List<DbPairVO> result = pairs.stream().map(this::toDbPairVO).collect(Collectors.toList());
         String keyword = fo != null ? fo.getKeyword() : null;
-        if (StringUtils.isNotBlank(keyword)) {
-            String kw = keyword.toLowerCase();
-            pairs = pairs.stream().filter(pair -> {
-                String preName = pair.getPreDbName() != null ? pair.getPreDbName().toLowerCase() : "";
-                String prodName = pair.getProdDbName() != null ? pair.getProdDbName().toLowerCase() : "";
-                String remark = pair.getRemark() != null ? pair.getRemark().toLowerCase() : "";
-                return preName.contains(kw) || prodName.contains(kw) || remark.contains(kw);
-            }).collect(Collectors.toList());
-        }
-
-        if (CollectionUtils.isEmpty(pairs)) {
-            return Collections.emptyList();
-        }
-
-        return pairs.stream().map(pair -> toDbPairVO(pair)).collect(Collectors.toList());
+        if (StringUtils.isBlank(keyword)) return result;
+        String kw = keyword.trim().toLowerCase(Locale.ROOT);
+        return result.stream().filter(pair -> java.util.stream.Stream.of(pair.getPreDbName(), pair.getProdDbName(),
+            pair.getRemark(), pair.getProjectName(), pair.getProjectGroupName())
+            .filter(Objects::nonNull).anyMatch(value -> value.toLowerCase(Locale.ROOT).contains(kw)))
+            .collect(Collectors.toList());
     }
 
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
@@ -114,7 +97,10 @@ public class DbPairServiceImpl implements DbPairService {
             throw new ErrorMessageException("Pre-production datasource and database name must both be set or both be empty");
         }
 
+        ownershipService.resolveMapping(fo.getProjectId(), fo.getProjectGroupId(), true);
         DmDbPairDO pairDO = new DmDbPairDO();
+        pairDO.setProjectId(fo.getProjectId());
+        pairDO.setProjectGroupId(fo.getProjectGroupId());
         pairDO.setPreDsId(fo.getPreDsId());
         pairDO.setPreDbName(fo.getPreDbName());
         pairDO.setProdDsId(fo.getProdDsId());
@@ -128,8 +114,6 @@ public class DbPairServiceImpl implements DbPairService {
             throw new ErrorMessageException(msg);
         }
 
-        // replace service associations
-        replaceServices(pairDO.getId(), fo.getServiceIds());
         return toDbPairVO(pairDO);
     }
 
@@ -137,7 +121,10 @@ public class DbPairServiceImpl implements DbPairService {
     @Override
     public void pairUpdate(String puid, String uid, DbPairUpdateFO fo) {
         DmDbPairDO pair = requirePair(fo.getId());
-        // only remark/status/serviceIds are editable; pre/prod sides are immutable
+        ownershipService.resolveMapping(fo.getProjectId(), fo.getProjectGroupId(), true);
+        pair.setProjectId(fo.getProjectId());
+        pair.setProjectGroupId(fo.getProjectGroupId());
+        // Database endpoints remain immutable.
         if (fo.getRemark() != null) {
             pair.setRemark(fo.getRemark());
         }
@@ -148,85 +135,13 @@ public class DbPairServiceImpl implements DbPairService {
             pair.setStatus(fo.getStatus());
         }
         dbPairDal.pairMapper().updateById(pair);
-
-        if (fo.getServiceIds() != null) {
-            replaceServices(fo.getId(), fo.getServiceIds());
-        }
     }
 
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     @Override
     public void pairDelete(String puid, String uid, long pairId) {
         requirePair(pairId);
-        dbPairDal.pairServiceMapper().deleteByPairId(pairId);
         dbPairDal.pairMapper().deleteById(pairId);
-    }
-
-    // ==================== Service CRUD ====================
-
-    @Override
-    public List<DbServiceVO> serviceList(String puid, DbServiceListFO fo) {
-        DmDbServiceMapper serviceMapper = dbPairDal.serviceMapper();
-        List<DmDbServiceDO> services = serviceMapper.selectList(
-            new LambdaQueryWrapper<DmDbServiceDO>().orderByDesc(DmDbServiceDO::getGmtCreate));
-
-        String keyword = fo != null ? fo.getKeyword() : null;
-        if (StringUtils.isNotBlank(keyword)) {
-            String kw = keyword.toLowerCase();
-            services = services.stream().filter(svc -> {
-                String code = svc.getServiceCode() != null ? svc.getServiceCode().toLowerCase() : "";
-                String name = svc.getServiceName() != null ? svc.getServiceName().toLowerCase() : "";
-                return code.contains(kw) || name.contains(kw);
-            }).collect(Collectors.toList());
-        }
-
-        if (CollectionUtils.isEmpty(services)) {
-            return Collections.emptyList();
-        }
-
-        // batch count pair associations for all services
-        List<Long> serviceIds = services.stream().map(DmDbServiceDO::getId).collect(Collectors.toList());
-        Map<Long, Integer> countMap = batchCountByServiceId(serviceIds);
-
-        return services.stream()
-            .map(svc -> toDbServiceVO(svc, countMap.getOrDefault(svc.getId(), 0)))
-            .collect(Collectors.toList());
-    }
-
-    @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
-    @Override
-    public DbServiceVO serviceCreate(String puid, String uid, DbServiceCreateFO fo) {
-        DmDbServiceDO serviceDO = new DmDbServiceDO();
-        serviceDO.setServiceCode(fo.getServiceCode());
-        serviceDO.setServiceName(fo.getServiceName());
-        serviceDO.setRemark(fo.getRemark());
-        try {
-            dbPairDal.serviceMapper().insert(serviceDO);
-        } catch (DuplicateKeyException e) {
-            throw new ErrorMessageException("Service code already exists: " + fo.getServiceCode());
-        }
-        return toDbServiceVO(serviceDO, 0);
-    }
-
-    @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
-    @Override
-    public void serviceUpdate(String puid, String uid, DbServiceUpdateFO fo) {
-        DmDbServiceDO service = requireService(fo.getId());
-        // service_code is immutable after creation
-        service.setServiceName(fo.getServiceName());
-        service.setRemark(fo.getRemark());
-        dbPairDal.serviceMapper().updateById(service);
-    }
-
-    @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
-    @Override
-    public void serviceDelete(String puid, String uid, long serviceId) {
-        requireService(serviceId);
-        int count = dbPairDal.pairServiceMapper().countByServiceId(serviceId);
-        if (count > 0) {
-            throw new ErrorMessageException("Service is referenced by " + count + " DB pair(s), please remove associations first");
-        }
-        dbPairDal.serviceMapper().deleteById(serviceId);
     }
 
     // ==================== Helpers ====================
@@ -237,33 +152,6 @@ public class DbPairServiceImpl implements DbPairService {
             throw new ErrorMessageException("DB pair not found: " + pairId);
         }
         return pair;
-    }
-
-    private DmDbServiceDO requireService(long serviceId) {
-        DmDbServiceDO service = dbPairDal.serviceMapper().selectById(serviceId);
-        if (service == null) {
-            throw new ErrorMessageException("DB service not found: " + serviceId);
-        }
-        return service;
-    }
-
-    private void replaceServices(long pairId, List<Long> serviceIds) {
-        dbPairDal.pairServiceMapper().deleteByPairId(pairId);
-        if (CollectionUtils.isEmpty(serviceIds)) {
-            return;
-        }
-        // deduplicate
-        Set<Long> uniqueIds = new HashSet<>(serviceIds);
-        for (Long serviceId : uniqueIds) {
-            DmDbPairServiceDO ps = new DmDbPairServiceDO();
-            ps.setPairId(pairId);
-            ps.setServiceId(serviceId);
-            try {
-                dbPairDal.pairServiceMapper().insert(ps);
-            } catch (DuplicateKeyException e) {
-                // already exists, safe to skip
-            }
-        }
     }
 
     private String buildConflictMessage(Long preDsId, String preDbName, Long prodDsId, String prodDbName) {
@@ -337,52 +225,15 @@ public class DbPairServiceImpl implements DbPairService {
             }
         }
 
-        // resolve services
-        List<DmDbPairServiceDO> pairServices = dbPairDal.pairServiceMapper().listByPairId(pair.getId());
-        if (!CollectionUtils.isEmpty(pairServices)) {
-            List<Long> serviceIds = pairServices.stream()
-                .map(DmDbPairServiceDO::getServiceId)
-                .collect(Collectors.toList());
-            List<DmDbServiceDO> services = dbPairDal.serviceMapper().selectBatchIds(serviceIds);
-            Map<Long, DmDbServiceDO> svcMap = services.stream()
-                .collect(Collectors.toMap(DmDbServiceDO::getId, s -> s, (a, b) -> a));
-            List<DbPairServiceItemVO> items = new ArrayList<>();
-            for (DmDbPairServiceDO ps : pairServices) {
-                DmDbServiceDO svc = svcMap.get(ps.getServiceId());
-                if (svc != null) {
-                    DbPairServiceItemVO item = new DbPairServiceItemVO();
-                    item.setId(svc.getId());
-                    item.setServiceCode(svc.getServiceCode());
-                    item.setServiceName(svc.getServiceName());
-                    items.add(item);
-                }
-            }
-            vo.setServices(items);
-        } else {
-            vo.setServices(Collections.emptyList());
+        vo.setProjectId(pair.getProjectId());
+        vo.setProjectGroupId(pair.getProjectGroupId());
+        if (pair.getProjectId() != null) {
+            var ownership = ownershipService.resolveMapping(pair.getProjectId(), pair.getProjectGroupId(), false);
+            vo.setProjectName(ownership.getProjectName());
+            vo.setProjectGroupName(ownership.getProjectGroupName());
         }
 
         return vo;
-    }
-
-    private DbServiceVO toDbServiceVO(DmDbServiceDO service, int pairCount) {
-        DbServiceVO vo = new DbServiceVO();
-        vo.setId(service.getId());
-        vo.setServiceCode(service.getServiceCode());
-        vo.setServiceName(service.getServiceName());
-        vo.setRemark(service.getRemark());
-        vo.setPairCount(pairCount);
-        vo.setGmtCreate(service.getGmtCreate());
-        return vo;
-    }
-
-    private Map<Long, Integer> batchCountByServiceId(List<Long> serviceIds) {
-        Map<Long, Integer> result = new HashMap<>();
-        for (Long serviceId : serviceIds) {
-            int count = dbPairDal.pairServiceMapper().countByServiceId(serviceId);
-            result.put(serviceId, count);
-        }
-        return result;
     }
 
     // ==================== V2 ticket read-only queries ====================
@@ -400,12 +251,38 @@ public class DbPairServiceImpl implements DbPairService {
     }
 
     @Override
-    public List<DbPairVO> availablePairs(String puid, String side) {
-        DmDbPairMapper pairMapper = dbPairDal.pairMapper();
-        List<DmDbPairDO> pairs = pairMapper.selectList(
-            new LambdaQueryWrapper<DmDbPairDO>()
-                .eq(DmDbPairDO::getStatus, STATUS_ENABLED)
-                .orderByDesc(DmDbPairDO::getGmtCreate));
+    public List<DbPairVO> availablePairs(String puid, String side, Long projectId, Long projectGroupId) {
+        if (projectId == null && projectGroupId == null) return Collections.emptyList();
+        if (projectGroupId != null) {
+            var ownership = ownershipService.resolve(projectGroupId, true);
+            if (projectId != null && !projectId.equals(ownership.getProjectId())) {
+                throw ProjectOwnershipService.error("OWNERSHIP_FILTER_CONFLICT");
+            }
+            projectId = ownership.getProjectId();
+        }
+        ownershipService.resolveMapping(projectId, projectGroupId, true);
+        var query = new LambdaQueryWrapper<DmDbPairDO>()
+            .eq(DmDbPairDO::getStatus, STATUS_ENABLED)
+            .eq(DmDbPairDO::getProjectId, projectId);
+        if (projectGroupId != null) {
+            final Long selectedGroupId = projectGroupId;
+            query.and(scope -> scope.isNull(DmDbPairDO::getProjectGroupId).or().eq(DmDbPairDO::getProjectGroupId, selectedGroupId));
+        } else {
+            List<Long> enabledGroups = ownershipService.enabledMappingGroupIds(projectId);
+            query.and(scope -> {
+                scope.isNull(DmDbPairDO::getProjectGroupId);
+                if (!enabledGroups.isEmpty()) scope.or().in(DmDbPairDO::getProjectGroupId, enabledGroups);
+            });
+        }
+        List<DmDbPairDO> pairs = dbPairDal.pairMapper().selectList(query.orderByDesc(DmDbPairDO::getGmtCreate));
+
+        // Match the tenant boundary checked again at submission admission.
+        pairs = pairs.stream().filter(pair -> {
+            Long dsId = "PRE".equalsIgnoreCase(side) ? pair.getPreDsId() : pair.getProdDsId();
+            if (dsId == null) return false;
+            DmDsDO ds = dsDal.dsMapper().queryDsIdentityById(dsId);
+            return ds != null && Objects.equals(puid, ds.getUid());
+        }).collect(Collectors.toList());
 
         // PRE side requires both preDsId and preDbName; PROD side is always present
         if ("PRE".equalsIgnoreCase(side)) {
@@ -421,18 +298,4 @@ public class DbPairServiceImpl implements DbPairService {
         return pairs.stream().map(this::toDbPairVO).collect(Collectors.toList());
     }
 
-    @Override
-    public List<DbServiceVO> availableServices(String puid) {
-        DmDbServiceMapper serviceMapper = dbPairDal.serviceMapper();
-        List<DmDbServiceDO> services = serviceMapper.selectList(
-            new LambdaQueryWrapper<DmDbServiceDO>().orderByDesc(DmDbServiceDO::getGmtCreate));
-
-        if (CollectionUtils.isEmpty(services)) {
-            return Collections.emptyList();
-        }
-
-        return services.stream()
-            .map(svc -> toDbServiceVO(svc, 0))
-            .collect(Collectors.toList());
-    }
 }

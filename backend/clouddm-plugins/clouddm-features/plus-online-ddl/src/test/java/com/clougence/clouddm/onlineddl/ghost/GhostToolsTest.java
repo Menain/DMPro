@@ -199,10 +199,12 @@ public class GhostToolsTest {
 
         GhostExecutor executor = tools.getExecutor();
         assertNotNull(executor);
-        // fileDir ≡ session log dir; flag files follow the legacy <sessionId><suffix> naming
+        // fileDir ≡ session log dir; pause/panic follow the legacy <sessionId><suffix> naming,
+        // but the sock moves to the JVM tmpdir (sun_path 107-byte cap — see GhostExecutor ctor)
         assertEquals(new File(logDir, "sess1.pause.flag").getAbsolutePath(), executor.getPauseFile());
         assertEquals(new File(logDir, "sess1.panic.flag").getAbsolutePath(), executor.getPanicFile());
-        assertEquals(new File(logDir, "sess1.sock").getAbsolutePath(), executor.getSockFile());
+        assertEquals(new File(System.getProperty("java.io.tmpdir", "/tmp"), "gh-ost.sess1.sock").getAbsolutePath(),
+                executor.getSockFile());
         // logFileFullPath ≡ ToolUtils.getLogFile() (single-log unification, design §2.3)
         assertEquals(mainLog.getAbsolutePath(), executor.getContext().getLogFileFullPath());
         assertEquals(home.getAbsolutePath(), executor.getContext().getToolHomeDir());
@@ -473,7 +475,8 @@ public class GhostToolsTest {
 
     @Test
     public void startSpawnsRunnerAndCompletes() throws Exception {
-        File home = toolHomeWithBinary("#!/bin/sh\nread pw\necho \"PWD-VIA-STDIN:$pw\"\n"
+        File home = toolHomeWithBinary("#!/bin/sh\n"
+                                       + "echo \"PWD-VIA-ENV:$GH_OST_DB_PASSWORD\"\n"
                                        + "echo '2026-09-24 17:13:23 INFO Row copy complete'\necho '# Done'\nexit 0\n");
         GhostTools tools = tools(mysqlDs(), home);
         tools.init(ctx(launch("ALTER TABLE t_spike ADD COLUMN extra INT")));
@@ -486,7 +489,7 @@ public class GhostToolsTest {
         assertEquals(GhostProgressState.STATUS_COMPLETED, tools.getProgress().getStatus());
         assertEquals(GhostProgressState.PHASE_DONE, tools.getProgress().toStatusDTO().getPhase());
         String log = new String(Files.readAllBytes(mainLog.toPath()), StandardCharsets.UTF_8);
-        assertTrue(log.contains("PWD-VIA-STDIN:S3cret!pwd"));
+        assertTrue(log.contains("PWD-VIA-ENV:S3cret!pwd"));
 
         // second START is refused without touching the process again
         ToolResultDTO second = tools.invoke("START", null);
@@ -508,6 +511,33 @@ public class GhostToolsTest {
         assertTrue(result.getBody().contains("\"status\":\"INIT\""));
         assertTrue(result.getBody().contains("\"phase\":\"READY\""));
         assertTrue(result.getBody().contains("\"useProgress\":false"));
+    }
+
+    @Test
+    public void terminalStatusWaitsForProcessExitInBothPollingEndpoints() throws Exception {
+        File home = toolHomeWithBinary(null);
+        GhostTools tools = tools(mysqlDs(), home);
+        tools.init(ctx(launch("ALTER TABLE t_spike ADD COLUMN extra INT")));
+        java.util.concurrent.atomic.AtomicBoolean alive = new java.util.concurrent.atomic.AtomicBoolean(true);
+        GhostExecutor executor = new GhostExecutor(mysqlDs(), tools.getExecutor().getContext(), null, tools.getProgress()) {
+            @Override
+            public boolean isAlive() { return alive.get(); }
+        };
+        java.lang.reflect.Field executorField = GhostTools.class.getDeclaredField("executor");
+        executorField.setAccessible(true);
+        executorField.set(tools, executor);
+
+        for (String terminal : new String[] {"COMPLETED", "FAILED", "ABORTED"}) {
+            if ("FAILED".equals(terminal)) tools.getProgress().markFailed("read failure");
+            else if ("COMPLETED".equals(terminal)) tools.getProgress().markCompleted();
+            else tools.getProgress().markAborted("stopped");
+            alive.set(true);
+            assertTrue(tools.tailStatus(null).getBody().contains("\"status\":\"RUNNING\""));
+            assertTrue(tools.tailLog(null).getBody().contains("\"status\":\"RUNNING\""));
+            alive.set(false);
+            assertTrue(tools.tailStatus(null).getBody().contains("\"status\":\"" + terminal + "\""));
+            assertTrue(tools.tailLog(null).getBody().contains("\"status\":\"" + terminal + "\""));
+        }
     }
 
     @Test

@@ -172,6 +172,11 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
     @org.springframework.context.annotation.Lazy
     @Resource
     private com.clougence.clouddm.console.web.component.governance.GhostGroupCompletionService ghostGroupCompletionService;
+    @org.springframework.context.annotation.Lazy
+    @Resource
+    private com.clougence.clouddm.console.web.component.governance.ReleaseSegmentService releaseSegmentService;
+    @Resource
+    private com.clougence.clouddm.console.web.component.governance.ReleaseUnitRouteService releaseUnitRouteService;
 
     // ==================================================================================
     // precheck (R3 hard gates + R4 threshold suggestion, design §4.2)
@@ -557,19 +562,25 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
 
     @Override
     public GhostExecuteVO execute(String puid, String uid, GhostExecuteFO fo) {
-        return doExecute(puid, uid, fo, null, null, null, null, null);
+        return doExecute(puid, uid, fo, null, null, null, null, null, null);
     }
 
     @Override
     public GhostExecuteVO executeForTicket(String puid, String uid, GhostExecuteFO fo, long ticketId, long groupId,
                                            Integer segmentIndex) {
-        return doExecute(puid, uid, fo, ticketId, groupId, null, null, segmentIndex);
+        return doExecute(puid, uid, fo, ticketId, groupId, null, null, segmentIndex, null);
     }
 
     @Override
     public GhostExecuteVO executeForRelease(String puid, String uid, GhostExecuteFO fo, long releaseStmtId,
                                             long releaseId, Integer segmentIndex) {
-        return doExecute(puid, uid, fo, null, null, releaseStmtId, releaseId, segmentIndex);
+        return doExecute(puid, uid, fo, null, null, releaseStmtId, releaseId, segmentIndex, null);
+    }
+
+    @Override
+    public GhostExecuteVO executeForReleaseUnit(String puid, String uid, GhostExecuteFO fo, long releaseStmtId,
+                                                long releaseId, String unitId) {
+        return doExecute(puid, uid, fo, null, null, releaseStmtId, releaseId, null, unitId);
     }
 
     /**
@@ -582,7 +593,7 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
      * submission, audit payload) is identical across forms.
      */
     private GhostExecuteVO doExecute(String puid, String uid, GhostExecuteFO fo, Long ticketId, Long groupId,
-                                     Long releaseStmtId, Long releaseId, Integer segmentIndex) {
+                                     Long releaseStmtId, Long releaseId, Integer segmentIndex, String unitId) {
         DmDsDO dsDO = requireOwnedSupportedDs(puid, fo == null ? null : fo.getDsId());
         DataSourceConfig dsConfig = dmDsConfigService.fetchDsConfigFromExists(dsDO.getId());
         checkDirectConnection(dsConfig);
@@ -602,35 +613,13 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
         // AND is persisted into the task configData (auditability/reproduction).
         GhostOptionsDTO effectiveOptions = resolveEffectiveOptions(fo.getOptions());
 
-        GhostLaunchDTO launch = new GhostLaunchDTO();
-        launch.setDsId(dsDO.getId());
-        launch.setSchema(dbName);
-        launch.setDdlSql(fo.getDdlSql());
-        launch.setOptions(effectiveOptions);
-        launch.setTicketId(ticketId);
-
+        // Resolve physical identity before enqueueing: two datasource aliases for the same
+        // MySQL server/table must share the same serial lane. Fail closed if it cannot be read.
+        String identity = diagnosticExecutor.runInSession(uid, dsDO, dsConfig,
+            DiagOpts.builder().timeoutSeconds((int) queryTimeoutSeconds).build(),
+            session -> session.executeSingleValue("SELECT CONCAT(@@server_uuid, '|', @@lower_case_table_names)"));
+        String targetKey = GhostExecutionAdmission.targetKey(identity, dbName, target.getTableName());
         String sessionId = UUID.randomUUID().toString().replace("-", "");
-        ToolSessionContextDTO contextDTO = new ToolSessionContextDTO();
-        contextDTO.setSessionId(sessionId);
-        contextDTO.setConfiguration(JsonUtils.toJson(launch));
-        contextDTO.setBindClusterId(dsDO.getBindClusterId() == null ? 0L : dsDO.getBindClusterId());
-
-        try {
-            sessionId = toolsService.createSession(uid, GhostPluginConfig.TOOL_NAME, contextDTO);
-        } catch (ErrorMessageException e) {
-            throw e;
-        } catch (RuntimeException e) {
-            throw translateGhostFailure(e);
-        }
-        try {
-            toolsService.invoke(uid, sessionId, START, null);
-        } catch (ErrorMessageException e) {
-            closeQuietly(uid, sessionId);
-            throw e;
-        } catch (RuntimeException e) {
-            closeQuietly(uid, sessionId);
-            throw translateGhostFailure(e);
-        }
 
         GhostAsyncTaskConfig taskConfig = new GhostAsyncTaskConfig();
         taskConfig.setUserId(uid);
@@ -646,7 +635,11 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
         taskConfig.setReleaseStmtId(releaseStmtId);
         taskConfig.setReleaseId(releaseId);
         taskConfig.setSegmentIndex(segmentIndex);
+        taskConfig.setUnitId(unitId);
         taskConfig.setEffectiveOptions(effectiveOptions);
+        taskConfig.setDispatchState("QUEUED");
+        taskConfig.setLastStatus(STATUS_QUEUED);
+        taskConfig.setTargetKey(targetKey);
 
         AsyncTaskConfig config = new AsyncTaskConfig();
         config.setTitle(DmI18nUtils.getMessage(I18nDmMsgKeys.GHOST_ASYNC_TITLE_MESSAGE.name(), target.getTableName()));
@@ -657,18 +650,9 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
         config.setHandlerType(GhostAsyncTask.class);
         config.setBizType(GhostPluginConfig.TOOL_NAME);
         config.setBizId(sessionId);
-        try {
-            asyncTaskServiceService.submitTask(uid, config);
-        } catch (RuntimeException e) {
-            // B6 M2 Step-0 ⑥ (S4 debt closure, M1 check ruling 3): createSession + START already
-            // succeeded — without the tracking task NOTHING would ever write back, release the
-            // sidecar slot or panic the process, and a user retry could double-launch a second
-            // gh-ost over the live one (initiallyDropGhostTable makes them delete each other's
-            // shadow table). Release the session, then surface the original failure.
-            log.error("[Ghost] AsyncTask submission failed for session {} — releasing the started session", sessionId, e);
-            closeQuietly(uid, sessionId);
-            throw e;
-        }
+        // The scheduler only sees the row after the surrounding ticket/release transaction
+        // commits, so no external process can start ahead of its persisted chain binding.
+        asyncTaskServiceService.submitTask(uid, config);
 
         GhostExecuteVO vo = new GhostExecuteVO();
         vo.setSessionId(sessionId);
@@ -676,6 +660,89 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
         vo.setTaskId(task == null ? null : task.getId());
         vo.setAudit(buildAuditObj(sessionId, dsDO.getId(), dbName, target.getTableName(), fo.getDdlSql(), null));
         return vo;
+    }
+
+    @Override
+    public synchronized GhostStatusDTO dispatchQueuedTask(String ownerUid, String sessionId) {
+        DmExecAsyncTaskDO task = executionDal.asyncTaskMapper().queryByBiz(sessionId, GhostPluginConfig.TOOL_NAME);
+        GhostAsyncTaskConfig cfg = parseTaskConfig(task);
+        if (cfg == null) throw new IllegalStateException("gh-ost queue task missing");
+        if (!"QUEUED".equals(cfg.getDispatchState())) return synthesizeStatusFromTask(task, cfg);
+        if (isTerminalTaskStatus(task.getStatus()) || task.getStatus() == AsyncTaskStatus.CANCELING) {
+            return queuedStatus(STATUS_ABORTED, "gh-ost queue task cancelled");
+        }
+        List<DmExecAsyncTaskDO> candidates = executionDal.asyncTaskMapper().selectList(
+            new LambdaQueryWrapper<DmExecAsyncTaskDO>()
+                .eq(DmExecAsyncTaskDO::getBizType, GhostPluginConfig.TOOL_NAME)
+                .and(w -> w.notIn(DmExecAsyncTaskDO::getStatus,
+                    AsyncTaskStatus.COMPLETE, AsyncTaskStatus.FAILURE, AsyncTaskStatus.CANCEL)
+                    .or().like(DmExecAsyncTaskDO::getConfigData, "\"dispatchState\":\"STARTING\"")
+                    .or().like(DmExecAsyncTaskDO::getConfigData, "\"dispatchState\":\"LAUNCHED\""))
+                .orderByAsc(DmExecAsyncTaskDO::getId));
+        int limit = systemDal.fetchSystemConf(RootUserConfig.Fields.ghostExecutionConcurrency, Integer.class, 2);
+        if (!GhostExecutionAdmission.canStart(task, cfg, candidates, limit)) {
+            return queuedStatus(STATUS_QUEUED, DmI18nUtils.getMessage("GHOST_QUEUE_WAITING"));
+        }
+
+        cfg.setDispatchState("STARTING");
+        cfg.setLastStatus(STATUS_RUNNING);
+        persistTaskConfig(task, cfg); // reserve BEFORE the first remote call; never blindly replay START
+        try {
+            // full projection: bindClusterId is the routing key for the tool session (rdpDataSourceIdentity omits it)
+            var ds = dsDal.dsMapper().queryByDataSourceId(cfg.getDsId());
+            if (ds == null) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GHOST_DS_NOT_FOUND.name()));
+            }
+            // never fall back to 0: cluster 0 has no worker, the routing error would only surface later as "ID:0(Deleted)"
+            if (ds.getBindClusterId() == null || ds.getBindClusterId() <= 0) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.DS_BIND_CLUSTER_ID_REQUIRED_ERROR.name()));
+            }
+            var currentConfig = dmDsConfigService.fetchDsConfigFromExists(cfg.getDsId());
+            checkDirectConnection(currentConfig);
+            String identity = diagnosticExecutor.runInSession(ownerUid, ds, currentConfig,
+                DiagOpts.builder().timeoutSeconds((int) queryTimeoutSeconds).build(),
+                s -> s.executeSingleValue("SELECT CONCAT(@@server_uuid, '|', @@lower_case_table_names)"));
+            if (!cfg.getTargetKey().equals(GhostExecutionAdmission.targetKey(identity, cfg.getDbName(), cfg.getTableName()))) {
+                throw new IllegalStateException("gh-ost target identity changed while queued; submit a new task");
+            }
+            GhostLaunchDTO launch = new GhostLaunchDTO();
+            launch.setDsId(cfg.getDsId());
+            launch.setSchema(cfg.getDbName());
+            launch.setDdlSql(cfg.getDdlSql());
+            launch.setOptions(cfg.getEffectiveOptions());
+            launch.setTicketId(cfg.getTicketId());
+            ToolSessionContextDTO context = new ToolSessionContextDTO();
+            context.setSessionId(sessionId);
+            context.setBindClusterId(ds.getBindClusterId());
+            context.setConfiguration(JsonUtils.toJson(launch));
+            toolsService.createSession(ownerUid, GhostPluginConfig.TOOL_NAME, context);
+            toolsService.invoke(ownerUid, sessionId, START, null);
+            cfg.setDispatchState("LAUNCHED");
+            persistTaskConfig(task, cfg);
+            return queuedStatus(STATUS_RUNNING, null);
+        } catch (RuntimeException e) {
+            // A transport failure may have occurred AFTER spawning. Only release the lane
+            // after a confirmed close; otherwise STARTING reserves it for manual recovery.
+            try {
+                toolsService.closeSession(ownerUid, sessionId);
+                cfg.setDispatchState("FAILED");
+            } catch (RuntimeException closeFailure) {
+                log.error("[Ghost] launch outcome unknown; retaining queue reservation {}", sessionId, closeFailure);
+            }
+            cfg.setLastStatus(STATUS_FAILED);
+            persistTaskConfig(task, cfg);
+            String reason = translateGhostFailure(e).getMessage();
+            executionDal.asyncTaskMapper().updateStatusMessage(task.getId(), reason);
+            return queuedStatus(STATUS_FAILED, reason);
+        }
+    }
+
+    private static GhostStatusDTO queuedStatus(String status, String message) {
+        GhostStatusDTO dto = new GhostStatusDTO();
+        dto.setStatus(status);
+        dto.setMessage(message);
+        if (STATUS_FAILED.equals(status)) dto.setFailReason(message);
+        return dto;
     }
 
     // ==================================================================================
@@ -896,21 +963,31 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
      * R7 carrier write: oldTableName (captured from the gh-ost magic cut-over log line) and the
      * last tool status land in {@code dm_exec_async_task.configData}, write-on-change only.
      */
-    private void captureSessionState(DmExecAsyncTaskDO task, GhostStatusDTO dto) {
+    private synchronized void captureSessionState(DmExecAsyncTaskDO task, GhostStatusDTO dto) {
         if (task == null || dto == null) {
             return;
         }
+        task = asyncTaskServiceService.queryAsyncTaskByBizId(task.getBizId(), GhostPluginConfig.TOOL_NAME);
         GhostAsyncTaskConfig cfg = parseTaskConfig(task);
         if (cfg == null) {
             return;
         }
         boolean changed = false;
+        if ("STARTING".equals(cfg.getDispatchState()) && StringUtils.isNotBlank(dto.getStatus())) {
+            cfg.setDispatchState("LAUNCHED");
+            changed = true;
+        }
         if (StringUtils.isNotBlank(dto.getOldTableName()) && !dto.getOldTableName().equals(cfg.getOldTableName())) {
             cfg.setOldTableName(dto.getOldTableName());
             changed = true;
         }
         if (StringUtils.isNotBlank(dto.getStatus()) && !dto.getStatus().equals(cfg.getLastStatus())) {
             cfg.setLastStatus(dto.getStatus());
+            changed = true;
+        }
+        if (cfg.getDispatchState() != null && (STATUS_COMPLETED.equals(dto.getStatus())
+            || STATUS_FAILED.equals(dto.getStatus()) || STATUS_ABORTED.equals(dto.getStatus()))) {
+            cfg.setDispatchState("TERMINAL");
             changed = true;
         }
         if (changed) {
@@ -993,7 +1070,7 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
         // "writeback lost" → FAILED over a LIVE migration. Keeping the poller RUNNING preserves
         // progress capture and guarantees the terminal writeback fires. Standalone tasks keep
         // the dock-pause shape (S5 behavior, resumable through the dock).
-        if (cfg == null || cfg.getTicketId() == null) {
+        if (cfg == null || (cfg.getTicketId() == null && cfg.getReleaseStmtId() == null)) {
             asyncTaskServiceService.pauseTask(sessionId, GhostPluginConfig.TOOL_NAME, "pause By console");
         }
         return auditObjOf(task, cfg, null);
@@ -1010,9 +1087,29 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
 
     @Override
     public GhostOpAuditObj stop(String puid, String uid, String sessionId) {
-        DmExecAsyncTaskDO task = requireTenantTask(puid, sessionId);
-        GhostAsyncTaskConfig cfg = parseTaskConfig(task);
-        invokeControl(resolveOwnerUid(task, cfg), sessionId, STOP);
+        // Do not hold the admission monitor while taking ticket/release locks: retry/chain
+        // advancement can hold those locks while closing an older session.
+        GhostAsyncTaskConfig cfg;
+        DmExecAsyncTaskDO task;
+        synchronized (this) {
+            task = requireTenantTask(puid, sessionId);
+            cfg = parseTaskConfig(task);
+            if (cfg != null && "QUEUED".equals(cfg.getDispatchState())) {
+                cfg.setDispatchState("CANCELLED");
+                cfg.setLastStatus(STATUS_ABORTED);
+                persistTaskConfig(task, cfg);
+            } else {
+                invokeControl(resolveOwnerUid(task, cfg), sessionId, STOP);
+                if (cfg != null && cfg.getDispatchState() != null) {
+                    // Stop must actually terminate the process before another same-table task
+                    // is admitted. A panic flag alone is asynchronous.
+                    toolsService.closeSession(resolveOwnerUid(task, cfg), sessionId);
+                    cfg.setDispatchState("CLOSED");
+                    cfg.setLastStatus(STATUS_ABORTED);
+                    persistTaskConfig(task, cfg);
+                }
+            }
+        }
         // B6 M1 (R5): a ticket-bound termination drives the group FAILED deterministically
         // (终止 → 组 FAILED → 工单 EXEC_FAIL). The dock CANCEL below usually wins the race against
         // the poller, so the ABORTED tool-status hook may never fire — this is the primary
@@ -1025,6 +1122,21 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
                 log.error("[Ghost] ticket writeback on stop failed for session {} (the sweep probe backstops)", sessionId, e);
             }
         }
+        if (cfg != null && cfg.getReleaseStmtId() != null && cfg.getUnitId() != null) {
+            try {
+                releaseUnitRouteService.onTerminal(cfg.getReleaseStmtId(), cfg.getUnitId(), task == null ? null : task.getId(),
+                    "FAILED", "terminated by user");
+            } catch (RuntimeException e) {
+                log.error("[Ghost] release unit writeback on stop failed {}", sessionId, e);
+            }
+        } else if (cfg != null && cfg.getReleaseStmtId() != null) {
+            try {
+                releaseSegmentService.onReleaseGhostTerminal(cfg.getReleaseStmtId(), cfg.getSegmentIndex(), false,
+                    "terminated by user");
+            } catch (RuntimeException e) {
+                log.error("[Ghost] release writeback on stop failed {}", sessionId, e);
+            }
+        }
         // the dock task follows the user termination (Faker close precedent); the handler's
         // cancel branch keeps the session open for log forensics
         asyncTaskServiceService.cancelTask(sessionId, GhostPluginConfig.TOOL_NAME, "stop By console");
@@ -1033,11 +1145,27 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
 
     @Override
     public void close(String puid, String uid, String sessionId) {
-        DmExecAsyncTaskDO task = requireTenantTask(puid, sessionId);
-        GhostAsyncTaskConfig cfg = parseTaskConfig(task);
-        // closeSession is a no-op when the session row is already gone
-        toolsService.closeSession(resolveOwnerUid(task, cfg), sessionId);
-        asyncTaskServiceService.cancelTask(sessionId, GhostPluginConfig.TOOL_NAME, "close By console");
+        // The stop path writes chain failure even for a queued task which has no tool session.
+        DmExecAsyncTaskDO current = requireTenantTask(puid, sessionId);
+        GhostAsyncTaskConfig currentCfg = parseTaskConfig(current);
+        if (currentCfg != null && "QUEUED".equals(currentCfg.getDispatchState())) {
+            stop(puid, uid, sessionId);
+            return;
+        }
+        synchronized (this) {
+            DmExecAsyncTaskDO task = requireTenantTask(puid, sessionId);
+            GhostAsyncTaskConfig cfg = parseTaskConfig(task);
+            // closeSession is a no-op when the session row is already gone
+            toolsService.closeSession(resolveOwnerUid(task, cfg), sessionId);
+            if (cfg != null && cfg.getDispatchState() != null) {
+                cfg.setDispatchState("CANCELLED");
+                if (!STATUS_COMPLETED.equals(cfg.getLastStatus()) && !STATUS_FAILED.equals(cfg.getLastStatus())) {
+                    cfg.setLastStatus(STATUS_ABORTED);
+                }
+                persistTaskConfig(task, cfg);
+            }
+            asyncTaskServiceService.cancelTask(sessionId, GhostPluginConfig.TOOL_NAME, "close By console");
+        }
     }
 
     /**
@@ -1047,15 +1175,36 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
      * lifecycle; closeSession on an already-gone session is a no-op.
      */
     @Override
-    public void releaseSessionQuietly(String ownerUid, String sessionId) {
+    public synchronized void releaseSessionQuietly(String ownerUid, String sessionId) {
         if (StringUtils.isBlank(sessionId)) {
             return;
         }
-        closeQuietly(ownerUid, sessionId);
+        try {
+            var task = executionDal.asyncTaskMapper().queryByBiz(sessionId, GhostPluginConfig.TOOL_NAME);
+            var cfg = parseTaskConfig(task);
+            if (cfg != null && ("STARTING".equals(cfg.getDispatchState()) || "LAUNCHED".equals(cfg.getDispatchState()))
+                && !toolsService.hasSession(ownerUid, sessionId)) {
+                // Worker restart can lose its Java session while the child process survives.
+                // A missing handle is not evidence that the migration exited.
+                cfg.setDispatchState("STARTING");
+                persistTaskConfig(task, cfg);
+                return;
+            }
+            toolsService.closeSession(ownerUid, sessionId);
+            if (cfg != null && cfg.getDispatchState() != null) {
+                cfg.setDispatchState("CLOSED");
+                persistTaskConfig(task, cfg);
+            }
+        } catch (RuntimeException e) {
+            log.error("[Ghost] could not confirm session close {}; keeping its reservation", sessionId, e);
+        }
     }
 
     @Override
     public boolean hasSession(String ownerUid, String sessionId) {
+        var task = executionDal.asyncTaskMapper().queryByBiz(sessionId, GhostPluginConfig.TOOL_NAME);
+        var cfg = parseTaskConfig(task);
+        if (cfg != null && "QUEUED".equals(cfg.getDispatchState()) && !isTerminalTaskStatus(task.getStatus())) return true;
         return toolsService.hasSession(ownerUid, sessionId);
     }
 

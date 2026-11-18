@@ -45,6 +45,7 @@ public abstract class AbstractDsSession implements Session {
     private DsMetaService                    metaService;
     // execute
     private long                             lastRequestTime;
+    private volatile Throwable               lastExecutionFailure;
 
     public AbstractDsSession(String newSessionId, DataSourceConfig dsConfig, SessionHook sessionHook){
         this.newSessionId = Objects.requireNonNull(newSessionId, "newSessionId is null.");
@@ -80,6 +81,9 @@ public abstract class AbstractDsSession implements Session {
 
     @Override
     public boolean isExecuting() { return this.executing.get(); }
+
+    @Override
+    public Throwable getLastExecutionFailure() { return this.lastExecutionFailure; }
 
     protected final void markExecutingFinish() {
         this.executing.set(false);
@@ -140,6 +144,7 @@ public abstract class AbstractDsSession implements Session {
             throw new RuntimeException("previous COMMAND is not finish yet.");
         }
 
+        this.lastExecutionFailure = null;
         final long beginTime = System.currentTimeMillis();
         this.lastRequestTime = System.currentTimeMillis();
         // wait receive message.
@@ -155,6 +160,7 @@ public abstract class AbstractDsSession implements Session {
             afterQueryRequest(beginTime, query, builder);
             this.triggerCompleted();
         } catch (Exception e) {
+            this.lastExecutionFailure = e;
             receiveSignal.set(true);
             throwQueryRequest(beginTime, query, builder, e);
             triggerFailed(e);

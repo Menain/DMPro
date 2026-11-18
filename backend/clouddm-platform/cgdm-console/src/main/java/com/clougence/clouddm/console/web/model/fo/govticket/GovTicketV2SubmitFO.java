@@ -32,11 +32,15 @@ import lombok.Setter;
 @Setter
 @JsonIgnoreProperties(ignoreUnknown = false)
 public class GovTicketV2SubmitFO {
+    @jakarta.validation.constraints.NotNull
+    private Long projectGroupId;
+    /** Stable per form submission, reused after a lost response. */
+    private String submissionKey;
+
 
     @NotBlank
     private String              ticketType;   // PRE_DDL | PROD_DML
 
-    private Long                serviceId;
 
     @NotEmpty
     private List<GroupInput>    groups;
@@ -44,10 +48,10 @@ public class GovTicketV2SubmitFO {
     @NotBlank
     private String              ticketTitle;
 
+    /** Production DML: required change description, copied to the automatic release. */
     private String              description;
 
-    /** PROD_DML only: DIRECT (default) = direct approval+execution; VIA_RELEASE = enter the
-     *  release ledger pool at WAIT_RELEASE (no approval process created). Ignored for PRE_DDL. */
+    /** Compatibility field. New PROD_DML submissions are always promoted through RELEASE. */
     private String              approvalMode;   // DIRECT | VIA_RELEASE
 
     /** Optional ticket-level rollback SQL. Blank → server generates a backup-template. */

@@ -54,6 +54,8 @@ export const LOGIN_TYPE = {
 };
 
 export const TICKET_STATUS = {
+  PRECHECK_PENDING: i18n.global.t('submission.pending'),
+  PRECHECK_FAILED: i18n.global.t('submission.failed'),
   PRE_INIT_WAIT: i18n.global.t('deng-dai-fen-xi'),
   PRE_INIT_RUN: i18n.global.t('ticket-analysis-running'),
   WAIT_APPROVAL: i18n.global.t('deng-dai-shen-pi'),
@@ -70,6 +72,8 @@ export const TICKET_STATUS = {
 };
 
 export const TICKET_STATUS_COLOR = {
+  PRECHECK_PENDING: '#FFA30E',
+  PRECHECK_FAILED: '#FF1815',
   PRE_INIT_WAIT: '#FFA30E',
   PRE_INIT_RUN: '#FFA30E',
   WAIT_APPROVAL: '#FFA30E',

@@ -30,7 +30,14 @@ import lombok.Setter;
  */
 @Getter
 @Setter
-public class DbChangeLedgerListFO {
+public class DbChangeLedgerListFO extends com.clougence.clouddm.console.web.model.fo.ownership.OwnershipFilterFO {
+
+    /** DingTalk connector scope uses current dictionary names, not caller-side IDs. */
+    private String projectName;
+    private String projectGroupName;
+
+    /** Connector values: true/false or 是/否; false/否 returns empty keyList/valueList arrays. */
+    private String involvesDatabaseChange;
 
     @McpField(value = DmMcpI18nKey.F_TICKET_TYPE_DESC)
     private String  ticketType; // optional: PRE_DDL | PROD_DML

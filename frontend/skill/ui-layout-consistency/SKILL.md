@@ -98,7 +98,7 @@ page-shell（flex 列，height 100%，min-height 0）
 
 | 规则 | 说明 |
 |------|------|
-| 滚动 | 只发生在 `page-shell__body`，不要整页 + 内层双滚动 |
+| 滚动 | 详情/表单只在 `page-shell__body` 滚动；列表按 §4A 在 `.table-container` 滚动，不要整页 + 内层双滚动 |
 | 页脚位置 | 必须是 card 内 flex 子项 |
 | 禁止 fixed 全屏底栏 | 不得 `position: fixed; left: 0; right: 0` 压过侧栏 |
 | 页脚样式 | `border-top` 一条 + 按钮组；无外扩阴影 |
@@ -142,15 +142,26 @@ page-shell__body
 
 ```
 page-shell
-└─ body: table-list-layout
+└─ table-list-layout（TableListLayout 组件）
    ├─ AppPageTabs（若有子视图）
-   ├─ 工具栏（筛选左 + 主操作右，同一行）
-   ├─ Table（border 由表格组件承担）
+   ├─ table-list → content
+   │  ├─ option（筛选左 + 主操作右，同一行）
+   │  └─ table-container → Table（唯一滚动区）
    └─ 分页 footer（表格下方，非 fixed）
 ```
 
 - 不要给表格外再套带 shadow 的 card。
 - 参考：`src/views/ticket/index.vue`、`src/views/dataSource/DataSource.vue`
+
+**新增菜单列表统一以工单列表为布局基准：**
+
+- 优先复用 `src/layout/TableListLayout.vue`：`#left` 放筛选和 ghost 查询按钮，`#right` 放创建或 ghost 刷新按钮，`#table` 放表格，`#page` 放已有分页。
+- 结构固定为 `table-list-layout → table-list → content → option / table-container`；与工单一样使用公共样式，不另写一套工具栏和表格外边距。
+- `.table-list` 桌面顶部与左右留白为 `20px`；宽度 ≤1199px 为 `16px`，≤899px 为 `12px`。表格与工具栏共用外侧左边线，内容不可贴住菜单分隔线。
+- 滚动只发生在 `.table-container`；外层不再套可滚动的 `page-shell__body`。分页放在组件页脚，始终可见。
+- 无分页的列表传入 `:show-footer="false"`，底部保留与左右一致的留白，不生成默认分页。
+- 统计摘要及权限提示放在 `#summary`，位于工具栏与滚动区之间。锁分析、空间占用这类多表页面传入 `sectioned`，在 `#table` 内以标题和 `24px` 间距组织分区及各自分页，整个内容区统一滚动，外层不再画一圈表格边框。
+- 当前对齐示例：变更台账、生产发布单、慢 SQL 列表。存在子视图时使用 `AppPageTabs`，不为单一列表添加空 Tab。
 
 ### B. 单页表单（新增数据源、编辑配置…）
 
@@ -165,6 +176,13 @@ page-shell
 
 - Tab 下无满宽灰线；仅激活 Tab 短下划线。
 - 参考：`src/views/dataSource/AddDataSource.vue`
+
+**无列表配置页**（参考 `views/system/ghost/settings.vue`）：
+
+- 页面使用 `page-shell → page-shell__body → page-panel-body`；内容区桌面内边距 `16px 24px`，窄屏 `16px`，只保留一个滚动区。表单最大宽度不超过 `1040px`，字段较少且说明较长时收窄到约 `760px`。
+- 用 `page-section__title`、说明文字和 `32px` 区块间距组织内容；不新增卡片边框或阴影。标题、说明、字段与操作按钮沿同一左边线对齐。
+- 短字段可用两列，列间距 `32px`；URL、密钥、长说明等字段优先单列，避免控件和帮助文字被挤压。字段间保持约 `24px` 的纵向空间（网格行距与表单项间距合计），窄屏一律单列。
+- 字段标签使用顶部对齐，标签与控件间距 `8px`；帮助文字紧跟对应控件。取消、恢复默认和保存放在表单末尾同一操作区，按钮间距 `8px`，窄屏允许换行；每个操作区仅一个主按钮。
 
 ### C. 多区块向导 / 创建流（CI/CD 创建…）
 
@@ -181,6 +199,8 @@ page-shell
 
 ### D. 详情页（工单详情、变更流详情…）
 
+- 以工单详情为边距基准，结构使用 `page-shell → page-shell__body.page-shell__body--detail`，复用 `app-shell.less` 中的公共详情边距，不在业务页面重复定义。
+- 桌面内边距为 `16px 24px 24px`；宽度 ≤1079px 为 `12px 16px 20px`，≤767px 左右为 `12px`。返回按钮、标题及区块沿同一内容左边线对齐，与菜单分隔线保持留白。
 - 头部信息用 **描述列表 / 标题 + meta 行**，不用大 shadow 卡片包一行字段。
 - 长内容 Tab 化时用 `AppPageTabs`。
 - 行内操作为 text-link 或 ghost 按钮，不与页级主 CTA 并列抢焦点。

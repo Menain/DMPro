@@ -58,6 +58,8 @@ public class DmAuthUserDO {
     @TableField(typeHandler = AccountBindTypeTypeHandler.class)
     private AccountBindType bindType;
     private String          bindAccount;
+    private String          dingtalkUserId;
+    private String          dingtalkDeptId;
     private boolean         allowLocal;
     private boolean         disable;
     private Long            parentId;

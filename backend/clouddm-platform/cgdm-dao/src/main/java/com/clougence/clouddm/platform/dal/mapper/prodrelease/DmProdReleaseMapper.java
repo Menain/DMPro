@@ -36,6 +36,8 @@ public interface DmProdReleaseMapper extends BaseMapper<DmProdReleaseDO> {
     /**
      * Single-field update for approval_id (written after ticket creation).
      */
+    int updateActiveTicketId(@Param("id") long id, @Param("ticketId") long ticketId);
+
     int updateApprovalId(@Param("id") long id, @Param("approvalId") long approvalId);
 
     /**
@@ -65,12 +67,6 @@ public interface DmProdReleaseMapper extends BaseMapper<DmProdReleaseDO> {
         @Param("puid") String puid,
         @Param("status") String status,
         @Param("since") Date since);
-
-    /**
-     * Count non-terminal releases that have stmt rows targeting a specific prod DB.
-     * Used for the library-level lock (service-layer check, design §6).
-     */
-    int countActiveByProdDb(@Param("prodDsId") long prodDsId, @Param("prodDbName") String prodDbName);
 
     /**
      * List all non-terminal (active) releases. Used by schema drift patrol (sub-task C)

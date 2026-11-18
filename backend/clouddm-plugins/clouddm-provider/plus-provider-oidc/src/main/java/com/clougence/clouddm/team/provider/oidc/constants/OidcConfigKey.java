@@ -28,6 +28,7 @@ public enum OidcConfigKey {
     ClientId("oidcLoginClientId"),
     ClientSecret("oidcLoginClientSecret"),
     Scope("oidcLoginScope"),
+    RedirectUri("oidcLoginRedirectUri"),
     RoleMap("oidcLoginRoleMap"),;
 
     private final String configKey;

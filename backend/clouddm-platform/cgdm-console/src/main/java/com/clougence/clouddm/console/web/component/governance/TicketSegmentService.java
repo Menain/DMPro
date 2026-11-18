@@ -523,6 +523,46 @@ public class TicketSegmentService {
     }
 
     /**
+     * Administrator forced repair of a stopped segmented group (caller holds the ticket row lock).
+     * APPLIED → every unfinished segment SUCCESS; FAILED → the first unfinished segment FAILED;
+     * RETRY → EXECUTING segments FAILED so {@link #resumeGroupUnderLock} resumes from them.
+     * gh-ost sessions are released; a running DML batch has no cancel path and is refused.
+     */
+    public void adminSettleGroupUnderLock(DmApprovalDO ticket, DmTicketDbStmtDO group, String outcome, String reason) {
+        List<TicketSegment> runtime = TicketSegment.parseRuntime(group.getExecSegments());
+        if (runtime == null || runtime.isEmpty()) {
+            return;
+        }
+        if (runtime.stream().anyMatch(seg -> TicketSegment.TYPE_DML_BATCH.equals(seg.getType())
+            && TicketSegment.STATUS_EXECUTING.equals(seg.getStatus()))) {
+            throw new com.clougence.clouddm.api.common.exception.ErrorMessageException(
+                com.clougence.clouddm.console.web.global.i18n.DmI18nUtils.getMessage(
+                    com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys.GOV_TICKET_ADMIN_BATCH_RUNNING.name()));
+        }
+        boolean failedMarked = false;
+        for (TicketSegment seg : runtime) {
+            if (TicketSegment.STATUS_SUCCESS.equals(seg.getStatus())) {
+                continue;
+            }
+            boolean executing = TicketSegment.STATUS_EXECUTING.equals(seg.getStatus());
+            if (executing && TicketSegment.TYPE_GHOST.equals(seg.getType())) {
+                releaseSegmentSessionQuietly(ticket, seg);
+            }
+            if ("APPLIED".equals(outcome)) {
+                seg.setStatus(TicketSegment.STATUS_SUCCESS);
+                seg.setError(null);
+                seg.setFinishedAt(System.currentTimeMillis());
+            } else if (("FAILED".equals(outcome) && !failedMarked) || ("RETRY".equals(outcome) && executing)) {
+                seg.setStatus(TicketSegment.STATUS_FAILED);
+                seg.setError(reason);
+                seg.setFinishedAt(System.currentTimeMillis());
+                failedMarked = true;
+            }
+        }
+        persistRuntime(group, runtime);
+    }
+
+    /**
      * Best-effort release of a ghost segment's recorded session (never-throw; the sidecar GHOST
      * concurrency slot, cap 2, is only returned on close — a dead-judged or rebuilt segment must
      * not starve future auto-route dispatches). Owner uid = the launch uid = the ticket submitter

@@ -83,15 +83,9 @@ import com.clougence.clouddm.sdk.sql.parser.SplitScript;
 import com.clougence.utils.JsonUtils;
 
 /**
- * Task 10-09 Step 2 (design §3.3, test matrix row 2): the afterCommit trigger HOOK SITES —
- * ① GovTicketV2ServiceImpl.submit (PROD_DML DIRECT + External only; VIA_RELEASE and every
- * non-External channel trigger ZERO outbound, boundary #13/#14 pins) and ② ProdReleaseServiceImpl
- * .createRelease (service-layer single point covering BOTH the console and the open
- * /releases/create entries — GovOpenApiServiceImpl.createRelease delegates here).
- * <p>
- * Fixtures are copies of the GovTicketV2SubmitModeTest / ProdReleaseServiceImplTest patterns
- * (established test-fixture duplication convention); the bridge service is a MOCK — this suite
- * pins the CALL SITES, DingBridgeOutboundServiceTest pins the service semantics.
+ * Production DML direct submissions delegate to the production-release creation service.
+ * Only release approval tickets trigger bridge outbound creation; skipOutbound suppresses it.
+ * The bridge is mocked so these tests cover call-site contracts without external requests.
  */
 public class DingBridgeFlowTriggerTest {
 
@@ -105,6 +99,7 @@ public class DingBridgeFlowTriggerTest {
     private DmApprovalMapper       approvalMapper;
     private DmEnvParamService      dmEnvParamService;
     private ApprovalFlowService    approvalFlowService;
+    private com.clougence.clouddm.console.web.service.governance.ProdReleaseService submitReleaseService;
 
     // ---- release fixture ----
     private ProdReleaseServiceImpl    releaseService;
@@ -120,7 +115,7 @@ public class DingBridgeFlowTriggerTest {
         bridge = mock(DingBridgeOutboundService.class);
     }
 
-    // ==================== hook ①: submit ====================
+    // ==================== submit-to-release delegation ====================
 
     private void setUpSubmitFixture() {
         ticketService = new GovTicketV2ServiceImpl();
@@ -230,17 +225,25 @@ public class DingBridgeFlowTriggerTest {
         when(sqlRowEstimator.estimate(any(), any(), any(), any(), anyLong()))
             .thenReturn(com.clougence.clouddm.console.web.component.governance.SqlRowEstimator.EstimationResult.unknown());
         ReflectionTestUtils.setField(ticketService, "sqlRowEstimator", sqlRowEstimator);
-        ReflectionTestUtils.setField(ticketService, "dingBridgeOutboundService", bridge);
+        submitReleaseService = mock(com.clougence.clouddm.console.web.service.governance.ProdReleaseService.class);
+        when(submitReleaseService.createRelease(eq(PUID), eq(UID), any())).thenReturn(600L);
+        ReflectionTestUtils.setField(ticketService, "prodReleaseService", submitReleaseService);
+        ReflectionTestUtils.setField(ticketService, "sqlUnitJobAdapter", mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class));
+        ReflectionTestUtils.setField(ticketService, "ownershipService", ownership());
     }
 
     @Test
-    public void submit_externalDirect_triggersOutboundOnNewTicket() {
+    public void submit_externalDirect_delegatesToProductionRelease() {
         setUpSubmitFixture();
         stubEnvChannel("External");
 
         ticketService.submit(PUID, UID, submitFO("DIRECT"));
 
-        verify(bridge).triggerCreateFlow(PUID, 999L);
+        org.mockito.ArgumentCaptor<ProdReleaseCreateFO> created = org.mockito.ArgumentCaptor.forClass(ProdReleaseCreateFO.class);
+        verify(submitReleaseService).createRelease(eq(PUID), eq(UID), created.capture());
+        assertEquals(List.of(999L), created.getValue().getTicketIds());
+        assertEquals("desc", created.getValue().getChangeDesc());
+        verifyNoInteractions(bridge);
     }
 
     @Test
@@ -258,19 +261,25 @@ public class DingBridgeFlowTriggerTest {
         setUpSubmitFixture();
         stubEnvChannel("Internal");
 
-        ticketService.submit(PUID, UID, submitFO("DIRECT"));
-
-        verifyNoInteractions(bridge);
+        try {
+            ticketService.submit(PUID, UID, submitFO("DIRECT"));
+            fail("Automatic production release requires External orchestration");
+        } catch (com.clougence.clouddm.api.common.exception.ErrorMessageException expected) {
+            verifyNoInteractions(bridge, submitReleaseService);
+        }
     }
 
     @Test
     public void submit_envUnconfigured_neverTriggers() {
         setUpSubmitFixture();
-        // dmEnvParamService returns null → approvalType stays Internal (legacy default)
+        // Missing External orchestration prevents automatic release creation.
 
-        ticketService.submit(PUID, UID, submitFO("DIRECT"));
-
-        verifyNoInteractions(bridge);
+        try {
+            ticketService.submit(PUID, UID, submitFO("DIRECT"));
+            fail("Automatic production release requires External orchestration");
+        } catch (com.clougence.clouddm.api.common.exception.ErrorMessageException expected) {
+            verifyNoInteractions(bridge, submitReleaseService);
+        }
     }
 
     @Test
@@ -282,19 +291,21 @@ public class DingBridgeFlowTriggerTest {
         when(approvalFlowService.checkApprovalAndReturnTemplate(eq(PUID), eq(ApprovalType.DingTalk), eq("tpl-1"), any()))
             .thenReturn(templateDO);
 
-        ticketService.submit(PUID, UID, submitFO("DIRECT"));
-
-        verifyNoInteractions(bridge);
+        try {
+            ticketService.submit(PUID, UID, submitFO("DIRECT"));
+            fail("Automatic production release requires External orchestration");
+        } catch (com.clougence.clouddm.api.common.exception.ErrorMessageException expected) {
+            verifyNoInteractions(bridge, submitReleaseService);
+        }
     }
 
     @Test
-    public void submit_bridgeTriggerCrash_neverBreaksSubmission() {
+    public void submit_noLongerCallsTicketBridge() {
         setUpSubmitFixture();
         stubEnvChannel("External");
-        when(bridge.triggerCreateFlow(anyString(), anyLong())).thenThrow(new RuntimeException("bridge layer exploded"));
-
-        // the submit transaction must survive an outbound-trigger crash (never-throw contract)
-        assertNotNull(ticketService.submit(PUID, UID, submitFO("DIRECT")));
+        var result = ticketService.submit(PUID, UID, submitFO("DIRECT"));
+        assertEquals(Long.valueOf(600L), result.getReleaseId());
+        verifyNoInteractions(bridge);
     }
 
     // ==================== hook ②: createRelease ====================
@@ -379,6 +390,8 @@ public class DingBridgeFlowTriggerTest {
         ReflectionTestUtils.setField(releaseService, "riskAssessmentService",
             new com.clougence.clouddm.console.web.component.governance.RiskAssessmentService());
         ReflectionTestUtils.setField(releaseService, "dingBridgeOutboundService", bridge);
+        ReflectionTestUtils.setField(releaseService, "ownershipService", ownership());
+        ReflectionTestUtils.setField(releaseService, "sqlUnitJobAdapter", mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class));
     }
 
     @Test
@@ -396,13 +409,18 @@ public class DingBridgeFlowTriggerTest {
     }
 
     @Test
-    public void createRelease_bridgeTriggerCrash_neverBreaksMerge() {
+    public void createRelease_intentPersistenceFailurePropagatesForRollback() {
         setUpReleaseFixture();
         long ticketId = 131L;
         stubMergeableSourceTicket(ticketId, 231L);
         when(bridge.triggerCreateFlow(anyString(), anyLong())).thenThrow(new RuntimeException("boom"));
 
-        assertEquals(600L, releaseService.createRelease(PUID, UID, createFO(ticketId)));
+        try {
+            releaseService.createRelease(PUID, UID, createFO(ticketId));
+            fail("missing durable bridge intent must roll back the merge");
+        } catch (RuntimeException expected) {
+            assertEquals("boom", expected.getMessage());
+        }
     }
 
     // ==================== hook ② M4b: skipOutbound (open entry only) ====================
@@ -421,6 +439,7 @@ public class DingBridgeFlowTriggerTest {
 
         assertEquals(600L, releaseId);
         verifyNoInteractions(bridge);
+        verify(releaseApprovalMapper).markOutboundStarted(700L);
     }
 
     @Test
@@ -441,6 +460,7 @@ public class DingBridgeFlowTriggerTest {
         verify(releaseApprovalMapper).updateById(any(DmApprovalDO.class)); // ticketInfo releaseId/releaseNo writeback
         verify(releaseMapper).updateApprovalId(600L, 700L);
         verify(releaseEventMapper).insert(any(DmDbChangeEventDO.class)); // RELEASE_CREATED event
+        verify(releaseApprovalMapper).markOutboundStarted(700L);
         verifyNoInteractions(bridge);
     }
 
@@ -479,7 +499,9 @@ public class DingBridgeFlowTriggerTest {
         ApprovalMO mo = new ApprovalMO();
         mo.setTicketType("PRE_DDL");
         ticket.setTicketInfo(JsonUtils.toJson(mo));
+        ticket.setProjectGroupId(11L);
         when(releaseApprovalMapper.queryById(ticketId)).thenReturn(ticket);
+        when(releaseApprovalMapper.selectByIdForUpdate(ticketId)).thenReturn(ticket);
 
         DmTicketDbStmtDO stmt = new DmTicketDbStmtDO();
         stmt.setId(stmtId);
@@ -491,7 +513,6 @@ public class DingBridgeFlowTriggerTest {
         stmt.setPrecheckResult("{\"checkStatus\":\"PASS\",\"changeType\":\"DDL\"}");
         when(ticketStmtMapper.queryByTicketId(ticketId)).thenReturn(List.of(stmt));
         when(releaseStmtMapper.queryBySourceStmtId(stmtId)).thenReturn(null);
-        when(releaseMapper.countActiveByProdDb(11L, "prod_db_a")).thenReturn(0);
         when(releaseMapper.insert(any(DmProdReleaseDO.class))).thenAnswer(inv -> {
             inv.getArgument(0, DmProdReleaseDO.class).setId(600L);
             return 1;
@@ -511,6 +532,15 @@ public class DingBridgeFlowTriggerTest {
         when(releaseApprovalMapper.queryById(700L)).thenReturn(newApproval);
     }
 
+    private com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService ownership() {
+        var ownership = mock(com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService.class);
+        var selected = new com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO();
+        selected.setProjectId(1L); selected.setProjectName("Project");
+        selected.setProjectGroupId(11L); selected.setProjectGroupName("Group");
+        when(ownership.resolve(eq(11L), anyBoolean())).thenReturn(selected);
+        return ownership;
+    }
+
     private static ProdReleaseCreateFO createFO(long ticketId) {
         ProdReleaseCreateFO fo = new ProdReleaseCreateFO();
         fo.setTicketIds(List.of(ticketId));
@@ -522,6 +552,7 @@ public class DingBridgeFlowTriggerTest {
         fo.setTicketType("PROD_DML");
         fo.setTicketTitle("test ticket");
         fo.setDescription("desc");
+        fo.setProjectGroupId(11L);
         fo.setApprovalMode(approvalMode);
         GovTicketV2SubmitFO.GroupInput gi = new GovTicketV2SubmitFO.GroupInput();
         gi.setPairId(300L);

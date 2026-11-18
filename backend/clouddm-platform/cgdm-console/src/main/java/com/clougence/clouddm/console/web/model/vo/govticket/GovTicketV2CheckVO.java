@@ -39,6 +39,7 @@ public class GovTicketV2CheckVO {
         private String              checkStatus;   // PASS | FAIL
         private List<StmtPreview>   statements;
         private RulesCheckSummary   rulesCheck;
+        private Integer             executionModelVersion;
         private String              errorMessage;  // populated when checkStatus == FAIL
 
         // Row estimation (design D3) — additive, null on legacy rows.

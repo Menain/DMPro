@@ -48,6 +48,11 @@ public class DmDbPairDO {
 
     private String prodDbName;
 
+    private Long projectId;
+
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long projectGroupId;
+
     private String status;
 
     private String remark;

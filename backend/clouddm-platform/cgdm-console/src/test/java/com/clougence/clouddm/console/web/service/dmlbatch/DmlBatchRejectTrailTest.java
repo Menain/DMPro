@@ -207,12 +207,12 @@ public class DmlBatchRejectTrailTest {
         // the boundary belt (绝不吞/换原拒绝异常): even a trail service violating its own
         // never-throw contract cannot replace the rejection the user must see
         GovTicketV2Controller controller = new GovTicketV2Controller();
-        GovTicketV2Service ticketService = mock(GovTicketV2Service.class);
+        com.clougence.clouddm.console.web.service.govticket.GovSubmissionService ticketService = mock(com.clougence.clouddm.console.web.service.govticket.GovSubmissionService.class);
         DmlBatchRejectTrailService failingTrail = mock(DmlBatchRejectTrailService.class);
-        ReflectionTestUtils.setField(controller, "govTicketV2Service", ticketService);
+        ReflectionTestUtils.setField(controller, "submissions", ticketService);
         ReflectionTestUtils.setField(controller, "dmlBatchRejectTrailService", failingTrail);
         DmlNoKeyRejectException original = rejection();
-        when(ticketService.submit(anyString(), anyString(), any())).thenThrow(original);
+        when(ticketService.acceptSubmit(anyString(), anyString(), any())).thenThrow(original);
         doThrow(new RuntimeException("trail impl bug")).when(failingTrail)
             .trailNoKeyReject(anyString(), anyString(), anyString(), any(), any());
 
@@ -236,12 +236,12 @@ public class DmlBatchRejectTrailTest {
     @Test
     public void controllerBoundary_serviceThrowsTyped_trailFiresThenRethrow_inOrder() throws Exception {
         GovTicketV2Controller controller = new GovTicketV2Controller();
-        GovTicketV2Service ticketService = mock(GovTicketV2Service.class);
+        com.clougence.clouddm.console.web.service.govticket.GovSubmissionService ticketService = mock(com.clougence.clouddm.console.web.service.govticket.GovSubmissionService.class);
         DmlBatchRejectTrailService trail = mock(DmlBatchRejectTrailService.class);
-        ReflectionTestUtils.setField(controller, "govTicketV2Service", ticketService);
+        ReflectionTestUtils.setField(controller, "submissions", ticketService);
         ReflectionTestUtils.setField(controller, "dmlBatchRejectTrailService", trail);
         DmlNoKeyRejectException original = rejection();
-        when(ticketService.submit(anyString(), anyString(), any())).thenThrow(original);
+        when(ticketService.acceptSubmit(anyString(), anyString(), any())).thenThrow(original);
 
         HttpServletRequest request = mock(HttpServletRequest.class);
         when(request.getAttribute(RdpUserService.PUID)).thenReturn(PUID);
@@ -259,7 +259,7 @@ public class DmlBatchRejectTrailTest {
         // the trail fires exactly once, AFTER the service exception pierced the boundary (the
         // rollback is complete at that point — 事务外双写), and BEFORE the rethrow
         InOrder inOrder = Mockito.inOrder(ticketService, trail);
-        inOrder.verify(ticketService).submit(anyString(), anyString(), any());
+        inOrder.verify(ticketService).acceptSubmit(anyString(), anyString(), any());
         inOrder.verify(trail).trailNoKeyReject(eq(PUID), eq(UID), eq(URI), eq(ADDR), same(original));
     }
 
@@ -268,11 +268,11 @@ public class DmlBatchRejectTrailTest {
         // the trail is DML_NO_KEY-exclusive: any other precheck FAIL keeps the plain
         // ErrorMessageException path (no alert, no audit — the pre-B7 behavior byte-identical)
         GovTicketV2Controller controller = new GovTicketV2Controller();
-        GovTicketV2Service ticketService = mock(GovTicketV2Service.class);
+        com.clougence.clouddm.console.web.service.govticket.GovSubmissionService ticketService = mock(com.clougence.clouddm.console.web.service.govticket.GovSubmissionService.class);
         DmlBatchRejectTrailService trail = mock(DmlBatchRejectTrailService.class);
-        ReflectionTestUtils.setField(controller, "govTicketV2Service", ticketService);
+        ReflectionTestUtils.setField(controller, "submissions", ticketService);
         ReflectionTestUtils.setField(controller, "dmlBatchRejectTrailService", trail);
-        when(ticketService.submit(anyString(), anyString(), any()))
+        when(ticketService.acceptSubmit(anyString(), anyString(), any()))
             .thenThrow(new ErrorMessageException("precheck failed: type purity"));
 
         HttpServletRequest request = mock(HttpServletRequest.class);

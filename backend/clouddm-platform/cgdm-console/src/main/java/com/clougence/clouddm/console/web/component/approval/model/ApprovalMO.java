@@ -35,6 +35,9 @@ public class ApprovalMO {
     // v2 governance ticket fields
     private String  ticketType;     // PRE_DDL | PROD_DML
     private Long    serviceId;
+    private Long projectId;
+    private String projectName;
+    private String projectGroupName;
     private List<Long> pairIds;
 
     // PROD_DML submission path: DIRECT (default / null = legacy direct approval) or VIA_RELEASE
@@ -44,6 +47,9 @@ public class ApprovalMO {
     // P3 production release fields
     private Long    releaseId;
     private String  releaseNo;
+    private String  releaseChangeDesc;
+    private String  releaseDingtalkUserId;
+    private String  releaseDingtalkDeptId;
 
     // Rollback SQL source flag: true = system-generated backup template;
     // false/null = applicant-provided. Stored in ticketInfo JSON (zero DDL).

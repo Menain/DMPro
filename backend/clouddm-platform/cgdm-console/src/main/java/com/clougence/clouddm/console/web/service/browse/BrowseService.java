@@ -44,7 +44,7 @@ public interface BrowseService {
     BrowseLevelsVO detailLevels(String puid, String uid, DsLevels levels);
 
     /** for service API '/browse/detailLevels' */
-    BrowseLevelsVO detailDs(String uid, DsLevels levels);
+    BrowseLevelsVO detailDs(String puid, String uid, DsLevels levels);
 
     /** for service API '/browse/rdbTableDetail' */
     BrowseObjectMO rdbObjectDetail(String puid, String uid, DsLevels levels, UmiTypes leafType, String leafName, boolean refreshCache);

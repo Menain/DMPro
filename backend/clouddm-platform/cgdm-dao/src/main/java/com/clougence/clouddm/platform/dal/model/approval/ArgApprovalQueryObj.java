@@ -30,6 +30,7 @@ import lombok.Data;
 @Data
 @Builder
 public class ArgApprovalQueryObj {
+    private java.util.List<Long> ownershipTicketIds;
 
     private Long            ticketId;
 

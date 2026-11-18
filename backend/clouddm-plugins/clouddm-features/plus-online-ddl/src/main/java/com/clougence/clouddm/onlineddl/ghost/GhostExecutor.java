@@ -22,11 +22,15 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -46,11 +50,19 @@ import com.clougence.utils.ExceptionUtils;
  * <ul>
  * <li>{@link ProcessBuilder} direct exec of the binary — no {@code /bin/sh -c} wrapper (removes
  *     the shell-quoting/injection surface, gives raw stdin control);</li>
- * <li>credentials: {@code --ask-pass} + the password is fed through the process stdin and the
- *     stream closed (spike-proven: gh-ost 1.1.4 has no --defaults-file). {@code --password} never
- *     enters argv, so the assembled command is log-safe as-is — the legacy dual-builder
- *     (real cmd + masked cmd) collapses into this single command;</li>
- * <li>{@code --user} is always explicit (spike pitfall #1: --ask-pass only covers the password);</li>
+ * <li>credentials (R12, second revision 2026-11-17): gh-ost's {@code -conf} is an INI file
+ *     ({@code [client] / password=}, {@code ini.Load} in {@code go/base/context.go}), NOT JSON — a
+ *     JSON body parses without error but yields no {@code [client]} keys, which shipped an empty
+ *     password ("using password: NO" 1045). The conf (0600, written at spawn, deleted when the
+ *     process ends, independent of keepLog) now holds only the secret-free template
+ *     {@code password=${GH_OST_DB_PASSWORD}}; gh-ost expands that reference from the child
+ *     environment, where {@link ProcessBuilder} carries the real password — the secret never touches
+ *     disk and never enters argv (ps-visible), so the assembled command stays log-safe. The earlier
+ *     {@code --ask-pass} + stdin design stays banned: gh-ost reads the prompt via
+ *     {@code term.ReadPassword(stdin)}, whose {@code ioctl(TCGETS)} on a ProcessBuilder pipe fails
+ *     with "inappropriate ioctl for device" (ENOTTY — a spawned child's stdin is never a TTY).</li>
+ * <li>{@code --user} is always explicit: the INI may also carry {@code [client] user}, but
+ *     {@code ApplyCredentials()} lets the CLI flag win anyway (spike pitfall #1);</li>
  * <li>{@link DataSourceConfig} replaces the extinct {@code MySqlConfig};</li>
  * <li>stdout+stderr are merged into one stream, tee'd line-by-line into the session main.log and
  *     fed into {@link GhostProgressParser}; teardown noise lines never fail the session — the
@@ -69,6 +81,10 @@ public class GhostExecutor {
     private static final String SOCK_FILE_SUFFIX       = ".sock";
     private static final String PAUSE_FLAG_FILE_SUFFIX = ".pause.flag";
     private static final String PANIC_FLAG_FILE_SUFFIX = ".panic.flag";
+    /** R12: the credential conf file gh-ost loads via -conf (INI [client]; 0600; only ever holds the env-var template). */
+    private static final String PASSWORD_CONF_FILE_SUFFIX = ".conf";
+    /** R12: child env var carrying the real password; the conf references it as {@code ${GH_OST_DB_PASSWORD}} for gh-ost to expand. */
+    private static final String PASSWORD_ENV_VAR          = "GH_OST_DB_PASSWORD";
     private static final int    DEFAULT_MYSQL_PORT     = 3306;
 
     private final DataSourceConfig                dsConfig;
@@ -79,9 +95,11 @@ public class GhostExecutor {
     private final String                          sockFile;
     private final String                          pauseFile;
     private final String                          panicFile;
+    private final String                          passwordConfFile;
 
     private final AtomicBoolean                   spawnRejected = new AtomicBoolean(false);
     private volatile Process                      process;
+    private boolean                               closed;
 
     public GhostExecutor(DataSourceConfig dsConfig, GhostConfig context, GhostAlterTableParser.AlterTarget target,
                          GhostProgressState progress){
@@ -89,9 +107,22 @@ public class GhostExecutor {
         this.context = context;
         this.target = target;
         this.progress = progress;
-        this.sockFile = context.getFileDir() + context.getSessionId() + SOCK_FILE_SUFFIX;
+        // The session log dir under logs/<mode>/plugins/ghost/<32-hex-sid>/ routinely pushes a
+        // "<dir>/<sid>.sock" path past sockaddr_un.sun_path (107 usable bytes on Linux) — gh-ost then
+        // dies with `bind: invalid argument` (2026-11-17 production). The socket therefore lives in the
+        // JVM tmpdir, mirroring gh-ost's own default (/tmp/gh-ost.<db>.<table>.sock); the unique
+        // sessionId keeps concurrent sessions from colliding. pause/panic/conf stay in fileDir —
+        // regular files have no 107-byte limit and their log-dir cleanup lifecycle is deliberate.
+        this.sockFile = new File(System.getProperty("java.io.tmpdir", "/tmp"),
+                BINARY_NAME + "." + context.getSessionId() + SOCK_FILE_SUFFIX).getAbsolutePath();
         this.pauseFile = context.getFileDir() + context.getSessionId() + PAUSE_FLAG_FILE_SUFFIX;
         this.panicFile = context.getFileDir() + context.getSessionId() + PANIC_FLAG_FILE_SUFFIX;
+        this.passwordConfFile = context.getFileDir() + context.getSessionId() + PASSWORD_CONF_FILE_SUFFIX;
+    }
+
+    /** R12: path of the transient credential conf referenced by {@code -conf} (tests + close-time cleanup). */
+    String getPasswordConfFile() {
+        return passwordConfFile;
     }
 
     public String getPauseFile() { return pauseFile; }
@@ -111,9 +142,10 @@ public class GhostExecutor {
     // ------------------------------------------------------------------ command assembly
 
     /**
-     * Assemble the gh-ost argv. The returned command contains NO secret (--ask-pass instead of
-     * --password) and is therefore logged verbatim. Values are passed as single argv entries —
-     * ProcessBuilder needs no shell quoting.
+     * Assemble the gh-ost argv. The returned command contains NO secret (the password travels in the
+     * child environment, referenced by the {@code -conf} INI template; never {@code --password} nor
+     * {@code --ask-pass}) and is therefore logged verbatim. Values are passed as single argv entries
+     * — ProcessBuilder needs no shell quoting.
      */
     protected List<String> buildCommand() {
         GhostOptionsDTO options = context.getGhostOptionsDTO();
@@ -127,8 +159,10 @@ public class GhostExecutor {
         // endpoint as the master (proxy topologies report a different @@port — spike §1)
         cmd.add("--assume-master-host=" + ipPort[0] + ":" + ipPort[1]);
         cmd.add("--user=" + safe(dsConfig.getUserName()));
-        // R12: password via stdin only
-        cmd.add("--ask-pass");
+        // R12: the conf is an INI template referencing ${GH_OST_DB_PASSWORD}; the secret itself rides
+        // in the child env at spawn. The path is not a secret so the command stays log-safe; never
+        // --ask-pass (needs a TTY) and never --password (leaks the secret into argv/ps).
+        cmd.add("-conf=" + passwordConfFile);
         cmd.add("--database=" + safe(target.getDatabase()));
         cmd.add("--table=" + safe(target.getTableName()));
         cmd.add("--alter=" + safe(target.getAlterClause()));
@@ -175,6 +209,13 @@ public class GhostExecutor {
             cmd.add("--timestamp-old-table");
         }
 
+        // gh-ost >=1.1.6 aborts at startup unless performance_schema's wait/lock/metadata/sql/mdl
+        // instrument is enabled (github/gh-ost#1536). That instrument is OFF by default and gh-ost's
+        // self-enable path needs performance_schema UPDATE rights the business DDL account cannot be
+        // assumed to have. Skipping keeps the pre-1.1.x behaviour the platform has always run with;
+        // cut-over stalls stay bounded by --cut-over-lock-timeout-seconds above.
+        cmd.add("--skip-metadata-lock-check");
+
         cmd.add("--serve-socket-file=" + sockFile);
         cmd.add("--throttle-flag-file=" + pauseFile);
         cmd.add("--panic-flag-file=" + panicFile);
@@ -206,26 +247,46 @@ public class GhostExecutor {
         }
 
         List<String> cmd = buildCommand();
-        // log-safe: argv carries --ask-pass, never the password (design §2.4 revision)
+        // log-safe: argv carries only the -conf file PATH, never the password (design §2.4 revision)
         logger.info("[GH-OST] exec start. cmd: " + String.join(" ", cmd));
         logger.info("[GH-OST] database: " + context.getDatabase() + ", ddl(alter clause): " + context.getDdlSql());
+
+        // R12: the conf on disk is a secret-free template (the password lives in the child env below)
+        try {
+            writeCredentialConfFile();
+        } catch (IOException e) {
+            progress.markFailed("gh-ost password conf write failed: " + ExceptionUtils.getRootCauseMessage(e));
+            throw new GhostToolException(GhostToolException.CODE_EXEC_FAILED,
+                    "gh-ost password conf write failed: " + ExceptionUtils.getRootCauseMessage(e), e);
+        }
 
         Process process;
         try {
             ProcessBuilder builder = new ProcessBuilder(cmd);
+            // R12: the secret crosses into the child through its environment ONLY (gh-ost expands
+            // ${GH_OST_DB_PASSWORD} from the conf) — env is owner-readable via /proc, argv is world-readable
+            builder.environment().put(PASSWORD_ENV_VAR, dsConfig.getPassword() == null ? "" : dsConfig.getPassword());
             // gh-ost writes its log lines to either stream depending on version/path; merging
             // guarantees main.log receives everything and the noise filter sees every line
             builder.redirectErrorStream(true);
-            process = builder.start();
+            synchronized (this) {
+                if (closed) throw new IllegalStateException("gh-ost session was closed before launch");
+                process = builder.start();
+                this.process = process;
+            }
         } catch (IOException e) {
+            deleteCredentialConfQuietly();
             progress.markFailed("failed to spawn gh-ost: " + ExceptionUtils.getRootCauseMessage(e));
             throw new GhostToolException(GhostToolException.CODE_EXEC_FAILED,
                     "failed to spawn gh-ost: " + ExceptionUtils.getRootCauseMessage(e), e);
+        } catch (RuntimeException e) {
+            deleteCredentialConfQuietly();
+            throw e;
         }
         this.process = process;
 
         try {
-            feedPassword(process);
+            closeStdin(process);
             PumpResult pump = pumpOutput(process);
             int exitCode = process.waitFor();
 
@@ -251,20 +312,48 @@ public class GhostExecutor {
         } finally {
             if (process.isAlive()) {
                 process.destroyForcibly();
+                waitForExit(5_000L);
             }
+            // the conf is a session-scoped spawn artifact — delete it with the process, independent of keepLog
+            deleteCredentialConfQuietly();
         }
     }
 
-    /** write the password to gh-ost's stdin (--ask-pass) and close the stream */
-    private void feedPassword(Process process) {
-        String password = dsConfig.getPassword() == null ? "" : dsConfig.getPassword();
-        try (OutputStream stdin = process.getOutputStream()) {
-            stdin.write((password + "\n").getBytes(StandardCharsets.UTF_8));
-            stdin.flush();
+    /**
+     * Write the R12 credential conf file that gh-ost loads via {@code -conf}: INI format
+     * ({@code [client] / password=}, parsed by {@code ini.Load} in {@code go/base/context.go}) whose
+     * password value is the {@code ${GH_OST_DB_PASSWORD}} reference — gh-ost expands it from the
+     * child environment, so the secret never touches disk. A literal password here would also be
+     * unsafe: INI inline-comment markers ({@code #}/{@code ;}) truncate unquoted values. 0600 perms
+     * stay as defense in depth (the env channel itself is owner-readable /proc only, never ps).
+     */
+    private void writeCredentialConfFile() throws IOException {
+        String ini = "[client]\npassword=${" + PASSWORD_ENV_VAR + "}\n";
+        Path path = new File(passwordConfFile).toPath();
+        Files.write(path, ini.getBytes(StandardCharsets.UTF_8));
+        try {
+            Set<PosixFilePermission> ownerOnly = PosixFilePermissions.fromString("rw-------");
+            Files.setPosixFilePermissions(path, ownerOnly);
+        } catch (UnsupportedOperationException nonPosix) {
+            logger.warn("[GH-OST] could not chmod credential conf to 0600 (non-POSIX filesystem)");
+        }
+    }
+
+    /** remove the transient credential conf with the process; loud-log any leftover file. */
+    private void deleteCredentialConfQuietly() {
+        File f = new File(passwordConfFile);
+        if (f.exists() && !f.delete()) {
+            logger.warn("[GH-OST] credential conf file NOT deleted: " + passwordConfFile);
+        }
+    }
+
+    /** signal EOF on the child's stdin so a spawned tool can never block waiting for input. */
+    private static void closeStdin(Process process) {
+        try {
+            process.getOutputStream().close();
         } catch (IOException e) {
-            // the process may have died before reading (bad host, bad user...) — do not mask the
-            // real error here; the output pump + exit code surface it
-            logger.warn("[GH-OST] failed to feed password via stdin: " + ExceptionUtils.getRootCauseMessage(e));
+            // harmless — gh-ost does not read stdin; the pump + exit code surface any real failure
+            logger.debug("[GH-OST] stdin close failed: " + ExceptionUtils.getRootCauseMessage(e));
         }
     }
 
@@ -400,6 +489,23 @@ public class GhostExecutor {
         if (p != null && p.isAlive()) {
             p.destroyForcibly();
         }
+    }
+
+    /** Prevent a delayed START from spawning after close; release only after confirmed exit. */
+    public void close() {
+        synchronized (this) {
+            this.closed = true;
+        }
+        if (isAlive()) {
+            stop();
+            if (!waitForExit(15_000L)) {
+                destroyForcibly();
+                if (!waitForExit(5_000L)) {
+                    throw new IllegalStateException("gh-ost process has not exited; keep its execution reservation");
+                }
+            }
+        }
+        clean();
     }
 
     // ------------------------------------------------------------------ helpers

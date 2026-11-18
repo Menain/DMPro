@@ -44,7 +44,8 @@ public class AutoExecJobManagerImpl implements AutoExecJobManager, UnifiedPostCo
     private ApplicationContext           applicationContext;
     @Resource
     private ExecJobRService              execJobRService;
-    private ThreadPoolExecutor           threadPoolExecutor;
+    @Resource
+    private SqlExecutionExecutor         executionExecutor;
     private ScheduledThreadPoolExecutor  scheduledThreadPoolExecutor;
     private final Map<Long, AutoExecJob> map    = new ConcurrentHashMap<>();
     private final AtomicBoolean          inited = new AtomicBoolean();
@@ -56,8 +57,6 @@ public class AutoExecJobManagerImpl implements AutoExecJobManager, UnifiedPostCo
             return;
         }
         ThreadFactory tf = ThreadUtils.daemonThreadFactory(this.getClass().getClassLoader(), "AutoExecWorker-%s");
-        // if jobIdQueue is full, ignore the latest additions
-        this.threadPoolExecutor = new ThreadPoolExecutor(2, 20, 1, TimeUnit.MINUTES, new LinkedBlockingQueue<>(200), tf, new ThreadPoolExecutor.AbortPolicy());
         this.scheduledThreadPoolExecutor = new ScheduledThreadPoolExecutor(1, tf);
         this.scheduledThreadPoolExecutor.scheduleWithFixedDelay(this::activeJobReport, 10, 10, TimeUnit.SECONDS);
 
@@ -79,7 +78,6 @@ public class AutoExecJobManagerImpl implements AutoExecJobManager, UnifiedPostCo
     @Override
     public void stop() {
         if (this.inited.compareAndSet(true, false)) {
-            this.threadPoolExecutor.shutdown();
             this.scheduledThreadPoolExecutor.shutdown();
         }
     }
@@ -92,6 +90,12 @@ public class AutoExecJobManagerImpl implements AutoExecJobManager, UnifiedPostCo
     }
 
     @Override
+    public void pauseReleaseJob(Long jobId) {
+        AutoExecJob task = map.get(jobId);
+        if (task != null) task.pauseGracefully();
+    }
+
+    @Override
     public void submit(AutoExecJobDTO job) {
         Long jobId = job.getJobId();
         AutoExecJob task = this.applicationContext.getBean(AutoExecJob.class);
@@ -100,7 +104,7 @@ public class AutoExecJobManagerImpl implements AutoExecJobManager, UnifiedPostCo
             return;
         }
         try {
-            threadPoolExecutor.execute(() -> {
+            executionExecutor.execute(job.getDsId(), () -> {
                 try {
                     MDC.put("jobId", jobId.toString());
                     if (!this.execJobRService.startJob(identity(), jobId)) {

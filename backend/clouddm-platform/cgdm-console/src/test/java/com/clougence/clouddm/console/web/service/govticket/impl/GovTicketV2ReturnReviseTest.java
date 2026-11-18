@@ -84,6 +84,8 @@ public class GovTicketV2ReturnReviseTest {
     @Before
     public void setUp() {
         service = new GovTicketV2ServiceImpl();
+        ReflectionTestUtils.setField(service, "sqlUnitJobAdapter",
+            mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class));
 
         // Set up DmTeamUtils static executionDal (required by nextExecJobBizId)
         com.clougence.clouddm.platform.dal.access.ExecutionDal staticExecDal
@@ -109,6 +111,7 @@ public class GovTicketV2ReturnReviseTest {
 
         approvalDal = mock(ApprovalDal.class);
         approvalMapper = mock(DmApprovalMapper.class);
+        when(approvalMapper.selectByIdForUpdate(anyLong())).thenAnswer(invocation -> approvalMapper.queryById(invocation.getArgument(0)));
         when(approvalDal.approvalMapper()).thenReturn(approvalMapper);
 
         prodReleaseDal = mock(ProdReleaseDal.class);

@@ -53,7 +53,13 @@ public class DbChangeReleaseCreateFO {
 
     @McpField(value = DmMcpI18nKey.F_TITLE_DESC, required = false)
     private String title;
+    @McpField(value = DmMcpI18nKey.F_CHANGE_DESC_DESC, required = false)
+    private String changeDesc;
 
     @McpField(value = DmMcpI18nKey.F_SKIP_OUTBOUND_DESC, required = false)
     private Boolean skipOutbound;
+    /** Caller-generated 16-character alphanumeric token; pre-registration is optional. */
+    private String publicLinkToken;
+    /** Omitted = AUTO; PER_TICKET_CONFIRM runs one source ticket per execute request. */
+    private com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode executionMode;
 }

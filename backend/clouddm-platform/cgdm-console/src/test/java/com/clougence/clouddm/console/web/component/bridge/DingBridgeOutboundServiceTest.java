@@ -39,14 +39,17 @@ import com.clougence.clouddm.console.web.component.approval.model.ApprovalMO;
 import com.clougence.clouddm.console.web.component.config.RootUserConfig;
 import com.clougence.clouddm.platform.dal.access.ApprovalDal;
 import com.clougence.clouddm.platform.dal.access.AuthDal;
+import com.clougence.clouddm.platform.dal.access.ProdReleaseDal;
 import com.clougence.clouddm.platform.dal.access.SystemDal;
 import com.clougence.clouddm.platform.dal.mapper.approval.DmApprovalMapper;
 import com.clougence.clouddm.platform.dal.mapper.auth.DmAuthUserMapper;
+import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseStmtMapper;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalType;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
 import com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO;
+import com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO;
 import com.clougence.utils.JsonUtils;
 
 /**
@@ -65,7 +68,11 @@ public class DingBridgeOutboundServiceTest {
     private DmAuthUserMapper          userMapper;
     private DingBridgeClient          client;
     private AlertPushService          alertPushService;
+    private ProdReleaseDal            prodReleaseDal;
+    private DmProdReleaseStmtMapper   stmtMapper;
     private PlatformTransactionManager txManager;
+    private com.clougence.clouddm.console.web.service.govticket.GovSubmissionService submissions;
+    private final java.util.List<Runnable> queued = new java.util.ArrayList<>();
 
     private static final String PUID        = "puid-001";
     private static final String UID         = "uid-owner";
@@ -94,15 +101,35 @@ public class DingBridgeOutboundServiceTest {
         when(userMapper.queryByUid(UID)).thenReturn(owner);
 
         client = mock(DingBridgeClient.class);
+        ReleasePublicLinkService releasePublicLinkService = mock(ReleasePublicLinkService.class);
         alertPushService = mock(AlertPushService.class);
+        // ticketTitles source (task 11-14): release stmt rows; default stubs return empty →
+        // the field stays null and the pre-existing payload cases keep their exact assertions
+        prodReleaseDal = mock(ProdReleaseDal.class);
+        stmtMapper = mock(DmProdReleaseStmtMapper.class);
+        when(prodReleaseDal.stmtMapper()).thenReturn(stmtMapper);
 
         ReflectionTestUtils.setField(service, "systemDal", systemDal);
         ReflectionTestUtils.setField(service, "approvalDal", approvalDal);
         ReflectionTestUtils.setField(service, "authDal", authDal);
         ReflectionTestUtils.setField(service, "dingBridgeClient", client);
+        ReflectionTestUtils.setField(service, "releasePublicLinkService", releasePublicLinkService);
+        ReflectionTestUtils.setField(service, "prodReleaseDal", prodReleaseDal);
         ReflectionTestUtils.setField(service, "alertPushService", alertPushService);
         txManager = mock(PlatformTransactionManager.class);
         ReflectionTestUtils.setField(service, "txManager", txManager);
+
+        submissions = mock(com.clougence.clouddm.console.web.service.govticket.GovSubmissionService.class);
+        ReflectionTestUtils.setField(service, "submissions", submissions);
+        queued.clear();
+        doAnswer(invocation -> {
+            String kind = invocation.getArgument(0);
+            long approvalId = invocation.getArgument(1);
+            String payload = invocation.getArgument(4);
+            queued.add(() -> service.runQueued(approvalId, kind, payload, false, () -> true));
+            return null;
+        }).when(submissions).enqueue(anyString(), anyLong(), anyString(), any(), anyString(), anyString());
+        when(approvalMapper.selectByIdForUpdate(APPROVAL_ID)).thenAnswer(i -> approvalMapper.queryById(APPROVAL_ID));
 
         // KVs: switch ON, baseUrl set, token set, timeout default
         when(systemDal.fetchSystemConf(RootUserConfig.Fields.dingBridgeOutboundEnable, Boolean.class))
@@ -227,7 +254,7 @@ public class DingBridgeOutboundServiceTest {
         canceled.setTicketStatus(ApprovalStatus.CANCELED);
         when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(canceled);
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID); // no tx → immediate defensive branch
+        triggerAndRun(); // no tx → immediate defensive branch
 
         verify(approvalMapper, never()).claimOutboundFirstSend(anyLong());
         verifyNoInteractions(client);
@@ -236,76 +263,89 @@ public class DingBridgeOutboundServiceTest {
     // ==================== afterCommit registration (GovReturnNotifyService template) ====================
 
     @Test
-    public void insideTransaction_defersToAfterCommit() {
+    public void insideTransaction_persistsIntentWithoutHttpOrAfterCommitHttpCallback() {
         TransactionSynchronizationManager.initSynchronization();
-
         assertTrue(service.triggerCreateFlow(PUID, APPROVAL_ID));
-        // nothing sent while the transaction is open
+        verify(submissions).enqueue(eq("BRIDGE_CREATE"), eq(APPROVAL_ID), eq(PUID), any(), eq("1"), anyString());
         verifyNoInteractions(client);
-
-        List<TransactionSynchronization> syncs = TransactionSynchronizationManager.getSynchronizations();
-        assertEquals(1, syncs.size());
-        syncs.forEach(TransactionSynchronization::afterCommit);
+        assertTrue(TransactionSynchronizationManager.getSynchronizations().isEmpty());
+        TransactionSynchronizationManager.clearSynchronization();
+        queued.forEach(Runnable::run);
         verify(client).createFlow(any(), any());
     }
 
     @Test
-    public void withoutTransaction_firesImmediately_defensiveBranch() {
-        assertFalse(TransactionSynchronizationManager.isSynchronizationActive());
-
+    public void withoutTransaction_persistsIntentWithoutCallingRemoteService() {
         assertTrue(service.triggerCreateFlow(PUID, APPROVAL_ID));
-
+        verifyNoInteractions(client);
+        assertEquals(1, queued.size());
+        queued.forEach(Runnable::run);
         verify(client).createFlow(any(), any());
-        verify(approvalMapper).markOutboundStarted(APPROVAL_ID);
     }
 
-    /**
-     * afterCommit stale-connection trap — STRUCTURAL PIN (check fix 2026-10-09): inside the
-     * FIRST-path afterCommit callback NO bare mapper call may precede the first REQUIRES_NEW
-     * block. Otherwise mybatis-spring binds the SqlSession to the already-committed business-tx
-     * connection (registerSessionHolder keys off isSynchronizationActive, still true during
-     * afterCommit) and every later write — claim/STARTED/flowId, even inside REQUIRES_NEW (the
-     * SqlSessionHolder survives DataSourceTransactionManager.doSuspend) — is silently rolled back
-     * at session close ("no commit following anymore", Spring afterCommit contract). Pin: the
-     * callback's first DB touch is the phase-① tx open, the read+claim COMMIT before the HTTP
-     * call, the write-back rides a second REQUIRES_NEW tx, and every template tx is
-     * PROPAGATION_REQUIRES_NEW.
-     */
     @Test
-    public void afterCommitPath_everyDbPhaseInsideRequiresNew_structuralPin() {
-        when(approvalMapper.updateOutboundFlowIdIfEmpty(APPROVAL_ID, "flow-001")).thenReturn(1);
-        TransactionSynchronizationManager.initSynchronization();
+    public void freshDuplicateNeverResetsAnActiveBridgeSend() {
+        var row = externalTicket(); row.setOutboundStatus("STARTING");
+        when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(row);
+        service.runQueued(APPROVAL_ID, "BRIDGE_CREATE", "1", false, () -> true);
+        verifyNoInteractions(client);
+        verify(approvalMapper, never()).markOutboundFailed(anyLong(), any(), anyInt(), any());
+    }
 
-        assertTrue(service.triggerCreateFlow(PUID, APPROVAL_ID));
-        verifyNoInteractions(client); // registered, not fired yet
-        verify(approvalMapper).queryById(APPROVAL_ID); // the ONE registration-time read (inside the business tx)
+    @Test
+    public void expiredTaskReplaysInterruptedSendWithSameRound() {
+        var row = externalTicket(); row.setOutboundStatus("STARTING");
+        when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(row);
+        when(approvalMapper.claimOutboundForReissue(APPROVAL_ID)).thenReturn(1);
+        service.runQueued(APPROVAL_ID, "BRIDGE_CREATE", "1", true, () -> true);
+        verify(approvalMapper).claimOutboundForReissue(APPROVAL_ID);
+        verify(client).createFlow(any(), any());
+    }
 
-        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+    @Test
+    public void recoveryCanResumeAfterFailureMarkerWasPersistedBeforeCrash() {
+        var row = externalTicket(); row.setOutboundStatus("FAILED");
+        when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(row);
+        when(approvalMapper.claimOutboundForReissue(APPROVAL_ID)).thenReturn(1);
+        service.runQueued(APPROVAL_ID, "BRIDGE_CREATE", "1", true, () -> true);
+        verify(client).createFlow(any(), any());
+        verify(approvalMapper).claimOutboundForReissue(APPROVAL_ID);
+    }
 
-        InOrder order = inOrder(txManager, approvalMapper, client);
-        order.verify(txManager).getTransaction(any());            // phase ① tx opens FIRST in the callback
-        order.verify(approvalMapper).queryById(APPROVAL_ID);      // fresh read INSIDE the phase-① tx
-        order.verify(approvalMapper).claimOutboundFirstSend(APPROVAL_ID);
-        order.verify(txManager).commit(any());                    // claim COMMITTED before the HTTP call
-        order.verify(client).createFlow(any(), any());            // phase ② — outside any tx
-        order.verify(txManager).getTransaction(any());            // phase ③ tx
-        order.verify(approvalMapper).markOutboundStarted(APPROVAL_ID);
-        order.verify(approvalMapper).updateOutboundFlowIdIfEmpty(APPROVAL_ID, "flow-001");
-        order.verify(txManager).commit(any());
+    @Test
+    public void lostTaskTokenDuringHttpDiscardsBridgeResult() {
+        var owned = new java.util.concurrent.atomic.AtomicBoolean(true);
+        when(client.createFlow(any(), any())).thenAnswer(i -> {
+            owned.set(false); return BridgeFlowResult.ok("stale-flow", false);
+        });
+        service.runQueued(APPROVAL_ID, "BRIDGE_CREATE", "1", false, owned::get);
+        verify(approvalMapper, never()).markOutboundStarted(anyLong());
+        verify(approvalMapper, never()).updateOutboundFlowIdIfEmpty(anyLong(), any());
+    }
 
-        ArgumentCaptor<TransactionDefinition> defCaptor = ArgumentCaptor.forClass(TransactionDefinition.class);
-        verify(txManager, times(2)).getTransaction(defCaptor.capture());
-        for (TransactionDefinition def : defCaptor.getAllValues()) {
-            assertEquals("afterCommit data access mandates REQUIRES_NEW (Spring contract)",
-                    TransactionDefinition.PROPAGATION_REQUIRES_NEW, def.getPropagationBehavior());
-        }
+    @Test
+    public void queuedOldRoundOrPrecheckTicket_neverClaimsOrCallsBridge() {
+        service.runQueued(APPROVAL_ID, "BRIDGE_CREATE", "99", false, () -> true);
+        DmApprovalDO pending = externalTicket();
+        pending.setTicketStatus(ApprovalStatus.PRECHECK_PENDING);
+        when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(pending);
+        service.runQueued(APPROVAL_ID, "BRIDGE_CREATE", "1", false, () -> true);
+        verifyNoInteractions(client);
+        verify(approvalMapper, never()).claimOutboundFirstSend(anyLong());
+    }
+
+    private void triggerAndRun() {
+        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        java.util.List<Runnable> ready = new java.util.ArrayList<>(queued);
+        queued.clear();
+        ready.forEach(Runnable::run);
     }
 
     // ==================== payload assembly (design §2.1) ====================
 
     @Test
     public void payload_ticketShape_fullContract() {
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
 
         ArgumentCaptor<BridgeEndpoint> epCaptor = ArgumentCaptor.forClass(BridgeEndpoint.class);
         ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
@@ -334,10 +374,18 @@ public class DingBridgeOutboundServiceTest {
         ApprovalMO mo = new ApprovalMO();
         mo.setReleaseId(600L);
         mo.setReleaseNo("REL-20261009-0001");
+        mo.setReleaseChangeDesc("发布 orders 表结构变更");
+        mo.setReleaseDingtalkUserId("ding-user-001");
+        mo.setReleaseDingtalkDeptId("123456");
+        mo.setRiskLevel("CRITICAL");
+        mo.setProjectId(1L);
+        mo.setProjectName("灵启项目");
+        mo.setProjectGroupName("产品线A");
+        releaseApproval.setProjectGroupId(11L);
         releaseApproval.setTicketInfo(JsonUtils.toJson(mo));
         when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(releaseApproval);
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
 
         ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
         verify(client).createFlow(any(), reqCaptor.capture());
@@ -346,6 +394,14 @@ public class DingBridgeOutboundServiceTest {
         assertEquals("600", req.getBizId());
         assertEquals("REL-20261009-0001", req.getBizNo());
         assertEquals("DM_PROD_RELEASE", req.getContext().getApproBiz());
+        assertEquals("ding-user-001", req.getApplicant().getDingUserId());
+        assertEquals("123456", req.getApplicant().getDingDeptId());
+        assertEquals("发布 orders 表结构变更", req.getSummary());
+        assertEquals("极高", req.getContext().getRiskLevel());
+        assertEquals("1", req.getContext().getProjectId());
+        assertEquals("灵启项目", req.getContext().getProjectName());
+        assertEquals("11", req.getContext().getProjectGroupId());
+        assertEquals("产品线A", req.getContext().getProjectGroupName());
     }
 
     @Test
@@ -357,7 +413,7 @@ public class DingBridgeOutboundServiceTest {
         row.setApprovalRound(3); // e.g. a release row after two resubmit rounds
         when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(row);
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
 
         ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
         verify(client).createFlow(any(), reqCaptor.capture());
@@ -368,7 +424,7 @@ public class DingBridgeOutboundServiceTest {
     public void payload_roundAbsentOnRow_fallsBackToFirstRound() {
         // defensive contract: a row read without the column (legacy read paths, fixtures) is by
         // definition round 1 — the context ALWAYS carries the key, the bridge never sees null.
-        service.triggerCreateFlow(PUID, APPROVAL_ID); // externalTicket() leaves approvalRound null
+        triggerAndRun(); // externalTicket() leaves approvalRound null
 
         ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
         verify(client).createFlow(any(), reqCaptor.capture());
@@ -392,7 +448,7 @@ public class DingBridgeOutboundServiceTest {
         row.setRawSql("U".repeat(500));
         when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(row);
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
 
         ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
         verify(client).createFlow(any(), reqCaptor.capture());
@@ -403,17 +459,125 @@ public class DingBridgeOutboundServiceTest {
     public void payload_usernameLookupFailure_degradesToUid() {
         when(userMapper.queryByUid(UID)).thenThrow(new RuntimeException("auth db down"));
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
 
         ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
         verify(client).createFlow(any(), reqCaptor.capture());
         assertEquals(UID, reqCaptor.getValue().getApplicant().getName());
     }
 
+    // ==================== ticketTitles (task 11-14-bridge-ticket-titles, prd R1~R5) ====================
+
+    @Test
+    public void payload_releaseShape_ticketTitlesDedupedInStmtRowOrder() {
+        when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(releaseApprovalRow());
+        // stmt rows: 12 first, then 11; both repeat across DBs; one legacy row carries no source
+        // ticket — first-occurrence row order wins, duplicates fold, null ids are ignored (prd R2)
+        when(stmtMapper.queryByReleaseId(600L)).thenReturn(List.of(
+                stmtRow(12L), stmtRow(null), stmtRow(11L), stmtRow(12L), stmtRow(13L), stmtRow(11L)));
+        // the batch-by-id read returns rows in arbitrary DB order — assembly must re-sequence
+        when(approvalMapper.selectBatchIds(any())).thenReturn(List.of(
+                titledTicket(13L, "订单索引调整"), titledTicket(11L, "商品配置批量更新"), titledTicket(12L, "库存表清理")));
+
+        triggerAndRun();
+
+        ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
+        verify(client).createFlow(any(), reqCaptor.capture());
+        assertEquals(List.of("库存表清理", "商品配置批量更新", "订单索引调整"), reqCaptor.getValue().getTicketTitles());
+    }
+
+    @Test
+    public void payload_releaseShape_deletedOrBlankTitlesSkipped() {
+        when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(releaseApprovalRow());
+        when(stmtMapper.queryByReleaseId(600L)).thenReturn(List.of(stmtRow(11L), stmtRow(12L), stmtRow(13L)));
+        // ticket 12 deleted (absent from the batch result), ticket 13 blank-titled — both skipped (prd R2)
+        when(approvalMapper.selectBatchIds(any())).thenReturn(List.of(
+                titledTicket(11L, "商品配置批量更新"), titledTicket(13L, "   ")));
+
+        triggerAndRun();
+
+        ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
+        verify(client).createFlow(any(), reqCaptor.capture());
+        assertEquals(List.of("商品配置批量更新"), reqCaptor.getValue().getTicketTitles());
+    }
+
+    @Test
+    public void payload_releaseShape_allTitlesUnresolvable_fieldStaysNull() {
+        when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(releaseApprovalRow());
+        when(stmtMapper.queryByReleaseId(600L)).thenReturn(List.of(stmtRow(11L), stmtRow(12L)));
+        when(approvalMapper.selectBatchIds(any())).thenReturn(List.of()); // every source ticket deleted
+
+        triggerAndRun();
+
+        ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
+        verify(client).createFlow(any(), reqCaptor.capture());
+        assertNull("全空 → 字段保持 null,不发空数组 (prd R2)", reqCaptor.getValue().getTicketTitles());
+    }
+
+    @Test
+    public void payload_releaseShape_over100Titles_truncatedWithAggregateTail() {
+        when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(releaseApprovalRow());
+        List<DmProdReleaseStmtDO> stmts = new java.util.ArrayList<>();
+        List<DmApprovalDO> tickets = new java.util.ArrayList<>();
+        for (long i = 1; i <= 150; i++) {
+            stmts.add(stmtRow(i));
+            tickets.add(titledTicket(i, "工单-" + i));
+        }
+        when(stmtMapper.queryByReleaseId(600L)).thenReturn(stmts);
+        when(approvalMapper.selectBatchIds(any())).thenReturn(tickets);
+
+        triggerAndRun();
+
+        ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
+        verify(client).createFlow(any(), reqCaptor.capture());
+        List<String> titles = reqCaptor.getValue().getTicketTitles();
+        assertEquals("cap = first 99 + aggregate tail (prd R3)", 100, titles.size());
+        assertEquals("工单-1", titles.get(0));
+        assertEquals("工单-99", titles.get(98));
+        assertEquals("等共 150 个工单", titles.get(99)); // N = 去重后总数
+    }
+
+    @Test
+    public void payload_ticketShape_ticketTitlesNull_zeroReleaseStmtReads() {
+        triggerAndRun(); // default fixture = PROD_DML TICKET flow
+
+        ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
+        verify(client).createFlow(any(), reqCaptor.capture());
+        assertNull("TICKET 流永不携带 ticketTitles (prd R1/R5)", reqCaptor.getValue().getTicketTitles());
+        verify(stmtMapper, never()).queryByReleaseId(anyLong()); // TICKET 流对 release 表零触碰
+    }
+
+    @Test
+    public void payload_releaseShape_stmtQueryFailure_createStillSendsFieldNull() {
+        when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(releaseApprovalRow());
+        when(stmtMapper.queryByReleaseId(600L)).thenThrow(new RuntimeException("release db down"));
+
+        triggerAndRun(); // must not throw (prd R4)
+
+        ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
+        verify(client).createFlow(any(), reqCaptor.capture());   // create 照发
+        assertNull(reqCaptor.getValue().getTicketTitles());      // 字段退化 null
+        verify(approvalMapper).markOutboundStarted(APPROVAL_ID); // 主链路完好
+    }
+
+    @Test
+    public void payload_releaseShape_titleBatchQueryFailure_createStillSendsFieldNull() {
+        when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(releaseApprovalRow());
+        when(stmtMapper.queryByReleaseId(600L)).thenReturn(List.of(stmtRow(11L)));
+        when(approvalMapper.selectBatchIds(any())).thenThrow(new RuntimeException("approval db down"));
+
+        triggerAndRun(); // must not throw (prd R4 — both query legs degrade identically)
+
+        ArgumentCaptor<BridgeCreateRequest> reqCaptor = ArgumentCaptor.forClass(BridgeCreateRequest.class);
+        verify(client).createFlow(any(), reqCaptor.capture());
+        assertNull(reqCaptor.getValue().getTicketTitles());
+        verify(approvalMapper).markOutboundStarted(APPROVAL_ID);
+    }
+
     @Test
     public void timeoutKv_clampedIntoWhitelistRange() {
         when(systemDal.fetchSystemConf(RootUserConfig.Fields.dingBridgeTimeoutMs, Integer.class)).thenReturn(999_999);
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
         ArgumentCaptor<BridgeEndpoint> c1 = ArgumentCaptor.forClass(BridgeEndpoint.class);
         verify(client).createFlow(c1.capture(), any());
         assertEquals(60_000L, c1.getValue().getTimeoutMs());
@@ -421,7 +585,7 @@ public class DingBridgeOutboundServiceTest {
         reset(client);
         when(client.createFlow(any(), any())).thenReturn(BridgeFlowResult.ok("f", false));
         when(systemDal.fetchSystemConf(RootUserConfig.Fields.dingBridgeTimeoutMs, Integer.class)).thenReturn(1);
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
         ArgumentCaptor<BridgeEndpoint> c2 = ArgumentCaptor.forClass(BridgeEndpoint.class);
         verify(client).createFlow(c2.capture(), any());
         assertEquals(1_000L, c2.getValue().getTimeoutMs());
@@ -433,7 +597,7 @@ public class DingBridgeOutboundServiceTest {
     public void success_marksStarted_andBackfillsFlowIdWhenEmpty() {
         when(approvalMapper.updateOutboundFlowIdIfEmpty(APPROVAL_ID, "flow-001")).thenReturn(1);
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
 
         verify(approvalMapper).markOutboundStarted(APPROVAL_ID);
         verify(approvalMapper).updateOutboundFlowIdIfEmpty(APPROVAL_ID, "flow-001");
@@ -446,7 +610,7 @@ public class DingBridgeOutboundServiceTest {
         // the inbound command won the race — the "only when empty" guard rejects the backfill
         when(approvalMapper.updateOutboundFlowIdIfEmpty(APPROVAL_ID, "flow-001")).thenReturn(0);
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
 
         verify(approvalMapper).markOutboundStarted(APPROVAL_ID); // STARTED lands regardless
         verify(approvalMapper).updateOutboundFlowIdIfEmpty(APPROVAL_ID, "flow-001");
@@ -456,7 +620,7 @@ public class DingBridgeOutboundServiceTest {
     public void success_blankFlowId_noIdentityWrite() {
         when(client.createFlow(any(), any())).thenReturn(BridgeFlowResult.ok(null, false));
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
 
         verify(approvalMapper).markOutboundStarted(APPROVAL_ID);
         verify(approvalMapper, never()).updateOutboundFlowIdIfEmpty(anyLong(), any());
@@ -469,7 +633,7 @@ public class DingBridgeOutboundServiceTest {
         when(client.createFlow(any(), any())).thenReturn(BridgeFlowResult.failure("HTTP 503: bridge down", true));
         long before = System.currentTimeMillis();
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
 
         ArgumentCaptor<Date> nextCaptor = ArgumentCaptor.forClass(Date.class);
         verify(approvalMapper).markOutboundFailed(eq(APPROVAL_ID), eq("HTTP 503: bridge down"), eq(0), nextCaptor.capture());
@@ -491,7 +655,7 @@ public class DingBridgeOutboundServiceTest {
     public void firstFailure4xx_nonRetryable_nextNull_alertOnceFinal() {
         when(client.createFlow(any(), any())).thenReturn(BridgeFlowResult.failure("HTTP 400: bad contract", false));
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
 
         verify(approvalMapper).markOutboundFailed(eq(APPROVAL_ID), eq("HTTP 400: bad contract"), eq(0), isNull());
         ArgumentCaptor<AlertContext> ctxCaptor = ArgumentCaptor.forClass(AlertContext.class);
@@ -503,7 +667,7 @@ public class DingBridgeOutboundServiceTest {
     public void errorText_truncatedTo500() {
         when(client.createFlow(any(), any())).thenReturn(BridgeFlowResult.failure("E".repeat(900), true));
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
 
         ArgumentCaptor<String> errCaptor = ArgumentCaptor.forClass(String.class);
         verify(approvalMapper).markOutboundFailed(eq(APPROVAL_ID), errCaptor.capture(), eq(0), any());
@@ -514,7 +678,7 @@ public class DingBridgeOutboundServiceTest {
     public void claimLost_noClientCall_idempotentSkip() {
         when(approvalMapper.claimOutboundFirstSend(APPROVAL_ID)).thenReturn(0);
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID);
+        triggerAndRun();
 
         verifyNoInteractions(client);
         verify(approvalMapper, never()).markOutboundStarted(anyLong());
@@ -525,7 +689,7 @@ public class DingBridgeOutboundServiceTest {
     public void writeBackCrash_neverThrowsToCaller() {
         when(approvalMapper.markOutboundStarted(APPROVAL_ID)).thenThrow(new RuntimeException("db down"));
 
-        service.triggerCreateFlow(PUID, APPROVAL_ID); // must not throw (afterCommit context discipline)
+        triggerAndRun(); // must not throw (afterCommit context discipline)
 
         verifyNoInteractions(alertPushService); // the crash-path best-effort write also failed silently
     }
@@ -584,5 +748,32 @@ public class DingBridgeOutboundServiceTest {
         mo.setApprovalMode("DIRECT");
         row.setTicketInfo(JsonUtils.toJson(mo));
         return row;
+    }
+
+    /** External DM_PROD_RELEASE row whose ticketInfo links release 600 (ticketTitles fixture). */
+    private DmApprovalDO releaseApprovalRow() {
+        DmApprovalDO row = externalTicket();
+        row.setApproBiz(ApprovalBiz.DM_PROD_RELEASE);
+        ApprovalMO mo = new ApprovalMO();
+        mo.setReleaseId(600L);
+        mo.setReleaseNo("REL-20261009-0001");
+        mo.setReleaseChangeDesc("发布 orders 表结构变更");
+        row.setTicketInfo(JsonUtils.toJson(mo));
+        return row;
+    }
+
+    /** release stmt row carrying only the source-ticket link (null = legacy row without one). */
+    private static DmProdReleaseStmtDO stmtRow(Long sourceTicketId) {
+        DmProdReleaseStmtDO stmt = new DmProdReleaseStmtDO();
+        stmt.setSourceTicketId(sourceTicketId);
+        return stmt;
+    }
+
+    /** dm_approval row standing in for a source ticket (only id + title matter). */
+    private static DmApprovalDO titledTicket(long id, String title) {
+        DmApprovalDO ticket = new DmApprovalDO();
+        ticket.setId(id);
+        ticket.setTicketTitle(title);
+        return ticket;
     }
 }

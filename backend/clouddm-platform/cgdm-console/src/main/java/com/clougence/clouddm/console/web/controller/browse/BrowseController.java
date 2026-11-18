@@ -151,7 +151,7 @@ public class BrowseController {
             this.objectCacheDao.ownDataSource(puid, levels.dsDO().getId());
             this.dmAuthServiceForBiz.checkBrowseAuth(puid, uid, levels.dsDO().getId(), AuthKind.DataSource, levels.asResPath(), SecDataAuthLabel.DM_DAUTH_QUERY);
 
-            BrowseLevelsVO vo = this.browseService.detailDs(uid, levels);
+            BrowseLevelsVO vo = this.browseService.detailDs(puid, uid, levels);
             return ResWebDataUtils.buildSuccess(vo);
         } else {
             // the ds object

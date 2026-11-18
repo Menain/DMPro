@@ -4,6 +4,7 @@
 
 export const GHOST_STATUS_COLOR = {
   INIT: '#999999',
+  QUEUED: '#999999',
   RUNNING: '#FFA30E',
   PAUSED: '#FFA30E',
   COMPLETED: '#52C41A',
@@ -13,6 +14,7 @@ export const GHOST_STATUS_COLOR = {
 
 export const GHOST_STATUS_I18N = {
   INIT: 'wu-suo-status-init',
+  QUEUED: 'wu-suo-status-queued',
   RUNNING: 'wu-suo-status-running',
   PAUSED: 'wu-suo-status-paused',
   COMPLETED: 'wu-suo-status-completed',

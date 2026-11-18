@@ -6,6 +6,14 @@
 > 2026-10-10 M4b 补丁(用户裁决):`/releases/create` 新增 additive `skipOutbound` 参数(§5.8)——途径 1(钉钉内审批已完成后由桥接转建发布单)的出站回声由「桥接侧幂等处置」改为**显式参数契约**(§10.6 末行/§11.1);console 页面建单不暴露该参数、行为逐位不变。
 > 2026-10-11 修订(ADR-012,task 10-11-approval-round-binding):**入站冻结声明修订为「frozen except the additive FLOW_ID_MISMATCH/ROUND_MISMATCH rejections」**——三态命令(approve/reject/cancel)新增 flow 一致性守卫与审批轮次守卫(§4.5),既有合法调用(最简 ticketId 调用、携带一致 flowId/round 的调用)行为逐位不变,仅「携带的 externalFlowId/externalRound 与本地记录**不一致**」的命令由静默推进改为拒绝+审计;§5.4 payload 新增 additive 可选字段 `externalRound`(旧桥接不发送不受影响);§10.2 出站 context 新增 `round` 键(§10.2.1 轮次语义);executes/return 守卫拒绝补审计落库(O-C2-1)。
 
+## 当前版本提交契约（2026-11-07）
+
+本节修订下文历史时序中的同步提交与 afterCommit 出站描述：工单 submit/resubmit 先返回实际 ticketId，状态 PRECHECK_PENDING；后台预检/风险评估通过后才进入原业务链。PRECHECK_FAILED 禁止审批、合并与执行，可修改重提或 POST /api/open/dbchange/tickets/retryChecks（ticketId）重试原受理内容。首次检查失败可改完整原 SQL，执行修订保留成功前缀与版本守卫。多库尚有 FAILED 组时通过的组仅暂存，整单回 REVISION。
+
+PROD_DML DIRECT 通过后进入台账并自动创建单工单 RELEASE，VIA_RELEASE 通过后等待选入发布单。发布单创建/重提同步冻结来源、占用、审批轮次，桥接 create/cancel 事务内登记持久化任务，提交后由后台发 HTTP，不再在 afterCommit 内占用请求线程。create 任务进程中断后依赖租约认领恢复，同 bizId/round 的远端幂等是避免重复钉钉实例的必要契约。已有出站重试退避与开关继续有效。approve 不会自动 execute。
+
+权威请求字段、受理响应、失败查询和重试语义见 [Open API 参考 §4.10–4.11.1](../reference/openapi-reference.cn.md#410-代提交工单--post-apiopendbchangeticketssubmit)。下文保留的旧模型直落 WAIT_EXEC 描述仅用于历史链路。
+
 ## 1. 架构定位
 
 open-cdm 在外部编排架构中定位收窄为:
@@ -184,7 +192,7 @@ String signature = hmacSha1Base64(toSign, sk);
 
 ## 5. 编排时序
 
-### 5.1 工单环(PROD_DML DIRECT)
+### 5.1 生产 DML 自动发布环
 
 ```
 submit → WAIT_APPROVAL
@@ -197,7 +205,7 @@ submit → WAIT_APPROVAL
   ↓ cancel 命令         → CANCELED(终态)
 ```
 
-> External 通道 resubmit **直落 WAIT_EXEC**(单事务:APPROVAL→FINISH + CONFIRM→FINISH + EXECUTION→INIT + 逐组 createGroupJob/startJob),不重建审批流、零新审批记录。Internal 通道 resubmit 重提重审(行为不变,回归 pin)。
+> 历史模型 External 通道 resubmit **直落 WAIT_EXEC**(单事务:APPROVAL→FINISH + CONFIRM→FINISH + EXECUTION→INIT + 逐组 createGroupJob/startJob),不重建审批流、零新审批记录。Internal 通道 resubmit 重提重审(行为不变,回归 pin)。
 
 ### 5.2 发布单环(DM_PROD_RELEASE)
 
@@ -416,7 +424,7 @@ VO 16 字段(list 级口径):
 
 | 业务面 | External 通道行为 |
 |---|---|
-| PROD_DML DIRECT | 提交 → WAIT_APPROVAL 等命令(开关开启时同步出站发起,§10/§11.3);resubmit 直落 WAIT_EXEC |
+| PROD_DML | 提交 → WAIT_RELEASE → 自动创建单工单 RELEASE；后续按 RELEASE 审批和执行链推进 |
 | DM_PROD_RELEASE | 建单 → WAIT_APPROVAL 等命令(开关开启时同步出站发起,§10/§11.2);approve → handleApproved → APPROVED |
 | PRE_DDL | 自动推进链(External 不改变其行为,仍全自动到 WAIT_EXEC) |
 | DM_QUERY / DATA_SOURCE_AUTH 等老业务面 | 不在范围(配置了也仅 no-op 等待,文档注明不支持) |
@@ -495,7 +503,7 @@ VO 16 字段(list 级口径):
 
 | 字段 | 说明 |
 |---|---|
-| `bizType` | `TICKET`(PROD_DML DIRECT 工单审批行)/ `RELEASE`(发布单审批行) |
+| `bizType` | 新生产 DML 与发布单均使用 `RELEASE`；`TICKET` 仅保留历史数据读取兼容 |
 | `bizId` | TICKET = dm_approval.id 字符串;RELEASE = releaseId 字符串——**与 bizType 构成幂等键** |
 | `bizNo` | 展示用单号(工单 bizId / releaseNo) |
 | `title` | 工单/发布单标题 |
@@ -594,7 +602,7 @@ VO 16 字段(list 级口径):
 | 人工 cancel 后桥接 approve 事件到达 | 状态守卫拒绝(CANCELED 终态)——入站面已交付行为 |
 | 人工 cancel 但出站撤销失败 | 本地流转不回滚,仅告警;僵尸实例由守卫无害化 |
 | 手动重发与 sweep 并发 | 行级 CAS 双向:reissue 拒 STARTING;sweep 认领要求 FAILED + retry_count 匹配 |
-| 途径 1 的发布单(open 面 create) | service 层单挂点默认**同样触发出站 flows/create**(不区分 console/open 入口)。途径 1(钉钉内审批已完成后转单)以 **`skipOutbound=true` 显式化解**(§5.8,M4b 补丁 2026-10-10):出站钩子跳过、桥接零调用、不重复新建实例,发布单落库/审批面/入站命令面不受影响;未携带该参数的 create 出站照常——桥接侧仍须按 §10.2 幂等映射回原钉钉流程、不得重复新建实例(兜底语义,第二道网) |
+| OpenAPI 建发布单 | 调用发生在钉钉流程已经创建之后；不再触发 flows/create，生成的审批工单直接记录 outbound_status=STARTED。重复发起接口按已发起状态拒绝；发布单和入站命令面不受影响。|
 | 出站发起后桥接极端慢 | afterCommit 同步发送:提交/建单 HTTP 响应最长延迟 ≈ 3s connect + KV read 超时(默认 10s)≈ 13s;**事务已提交、单据已落库**,仅响应变慢(联调手册 §9.3) |
 
 ## 11. 三途径编排时序(2026-10-10 新增)
@@ -610,29 +618,33 @@ ledger/list(AK/SK,租户隔离)      ──────────────�
 用户在钉钉内选条目 → 审批通过事件
 releases/create {ticketIds, creatorAccount, title, skipOutbound=true}
                                      ──────────────▶   建发布单(审批工单 WAIT_APPROVAL)
-                                                       └─ skipOutbound=true → 出站零触发
+                                                       └─ OpenAPI 建单 → 出站已发起(STARTED)，不重复触发
                                                           (§5.8/§10.6 末行,M4b:钉钉审批
                                                            已在桥接流程内完成,不重复新建
                                                            实例——该钉钉流转本身即审批)
 releases/detail {releaseId}        ──────────────▶   取 approvalId(= 命令路由键 ticketId)
 tickets/approve {ticketId=approvalId, approver, comment, externalFlowId}
                                      ──────────────▶   发布单 APPROVED;审批工单 WAIT_CONFIRM
-tickets/execute(§11.4 约定)        ──────────────▶   WAIT_EXEC → startExecution → EXECUTING → DONE
+按需另调 tickets/execute(§11.4)     ──────────────▶   WAIT_EXEC → startExecution → EXECUTING → DONE
 ```
 
-- **出站回声化解(M4b,用户裁决 2026-10-10)**:途径 1 的 create **必须携带 `skipOutbound=true`**(§5.8)——钉钉审批已在桥接自身流程内完成,本项目不再出站发起;发布单落库/审批面/入站命令面与缺省行为逐位一致。未携带该参数的 open create(如桥接代建一个**需要**钉钉审批的发布单)出站照常发起;
-- **组合责任**:`create → detail → approve (→ execute)` 是桥接侧的编排事务——create 成功后任何一步失败由**桥接负责重试收敛**(本项目各段分别幂等:create 重放撞 `uk_source_stmt`/租户锁报清晰错误;approve/execute 重放被状态前置守卫拒绝,零副作用);**最终一致自查**由桥接用读端点(C/A)完成;
+- **OpenAPI 建单状态**：接口调用均视为钉钉流程已创建；本项目不再出站发起，直接把生成审批工单的 outbound_status 记录为 STARTED。控制台页面建单仍使用原有出站流程。
+- **组合责任**:`create → detail → approve` 以及按需追加的 `execute` 是桥接侧的编排步骤——create 成功后任何一步失败由**桥接负责重试收敛**(本项目各段分别幂等:create 重放撞 `uk_source_stmt`/租户锁报清晰错误;approve/execute 重放被状态前置守卫拒绝,零副作用);**最终一致自查**由桥接用读端点(C/A)完成;
 - **台账已被合并**(并发竞争/选择过期):`releases/create` 撞 `uk_source_stmt` 报错(§5.8 既有语义),桥接传导回钉钉侧提示重选(§5.10 实时性口径);
-- **身份映射**:`creatorAccount` 必须是调用方租户内的平台账号(解析用户 puid 一致性校验,跨租户 = not-found);钉钉用户 → 账号映射表由桥接侧维护。
+- **身份映射（途径 1 入站）**:`creatorAccount` 必须是调用方租户内的平台账号(解析用户 puid 一致性校验,跨租户 = not-found);钉钉用户 → 账号映射表由桥接侧维护。途径 2 的出站申请人身份由 OpenCDM 的 OIDC 账号字段提供。
+
+autoOps 可预生成 16 位大小写字母数字 token，将 `https://<公网域名>/#/public/release?token=<token>` 放入钉钉表单；后续 `releases/create` 同时传 `ticketIds`（多个来源工单）与 `publicLinkToken` 绑定单个发布单，无需预注册。平台出站也使用同一固定 URL 格式，并复用已有 token；匿名刷新查询最新详情。绑定与过期规则见[Open API 只读链接](../reference/openapi-reference.cn.md#415a-生产发布单临时只读链接)。
 
 ### 11.2 途径 2:本项目页面建发布单 → 出站发起钉钉审批
+
+本期发布单表单契约：申请人只填写变更说明（Open API 字段 `changeDesc`）。OpenCDM 从 OIDC access_token 的 `dingtalk_userid` 和账号首个有效部门取得钉钉身份，从所选源工单取最高风险（缺失按 LOW），影响等级映射为低/中/高/极高。每轮审批快照固定说明、身份、部门和风险，重试不重新读取账号。`skipOutbound=true` 的途径 1 不要求钉钉身份或说明，也不发起第二个钉钉实例。本地建单成功仅表示发布单已提交。
 
 ```
 页面选台账建发布单(External 环境)→ 事务提交
   ↓ afterCommit 出站 flows/create {bizType:RELEASE, bizId:releaseId}  → 桥接建钉钉实例
   ↓ flowId 回填 appro_identity;outbound_status=STARTED(详情页面板「已发起」+流程号)
 钉钉审批通过事件 → 桥接 tickets/approve {ticketId=approvalId}   → 发布单 APPROVED
-  ↓ tickets/execute(§11.4)                                     → 执行链 → DONE
+  ↓ 如需立即执行，桥接另调 tickets/execute(§11.4)               → 执行链 → DONE
 钉钉审批拒绝事件 → 桥接 tickets/reject                          → 发布单 REJECTED + 删 stmt 行(终态)
 钉钉侧撤销       → 桥接 tickets/cancel                          → 发布单 CANCELED + 删 stmt 行(终态)
 本地人工退回     → releases/return(或页面操作)                 → 出站 flows/cancel(RELEASE_RETURNED)
@@ -644,19 +656,19 @@ tickets/execute(§11.4 约定)        ──────────────
 ```
 提交页(PROD_DML)approvalMode 二选一:
   ① DIRECT「钉钉审批(外部流程)」(环境通道 = External 时的显性化文案)
-       → 提交 → WAIT_APPROVAL → afterCommit 出站 flows/create {bizType:TICKET, bizId:ticketId}
-       → 钉钉事件 → tickets/approve → tickets/execute → FINISHED
+       → 提交 → WAIT_RELEASE → 自动创建 RELEASE → afterCommit 出站 flows/create {bizType:RELEASE, bizId:releaseId}
+       → 钉钉事件 → tickets/approve → 按需另调 tickets/execute → FINISHED
   ② VIA_RELEASE「随发布单」
        → 提交 → WAIT_RELEASE 进变更台账池(行为逐位不变;无审批实例、零出站)
        → 后续经途径 1/2 合并进发布单(ledger/list 可见:promoted=false)
 ```
 
-- 文案联动:环境 `SQL_TICKET_INFO type=External` 时 DIRECT 选项显示「钉钉审批(外部流程)」及桥接语义描述;Internal/未配置环境保持原文案(回归 pin);VIA_RELEASE 文案不变;
+- 新生产 DML 页面提供 DIRECT/VIA_RELEASE 两个选项；两者都先进入 WAIT_RELEASE 台账。DIRECT 自动创建单工单 RELEASE，VIA_RELEASE 由外部编排后续选择台账行并调用 releases/create。只有 DIRECT 的自动发布路径需要目标发布环境配置 `SQL_TICKET_INFO type=External`。
 - 执行失败退回环(既有语义不变):`EXEC_FAIL` → 桥接 `tickets/return` → `REVISION` → `tickets/resubmit` 直落 `WAIT_EXEC`(原审批仍有效,零新审批记录、零出站,D5)。
 
 ### 11.4 执行触发单一化约定
 
-- **约定:桥接在 `tickets/approve` 成功后自动调 `tickets/execute`**(外部编排的全自动语义);
+- **接口行为**：`tickets/approve` 只同步审批通过结果，工单/发布单审批工单进入 `WAIT_CONFIRM`，发布单进入 `APPROVED`；本项目不会因此自动调用 `tickets/execute`。**桥接侧按业务需要决定是否立即执行**：需要时在 approve 成功后单独调用 execute；否则等待控制台人工确认。
 - 页面人工确认仍可用(console 确认链不变)——**状态守卫保证互斥无害**:`execute` 前置 `WAIT_CONFIRM`,先到先得;后到者因状态已 `WAIT_EXEC`+ 被拒(零副作用),不存在双执行;
 - 发布单同构(approve → handleApproved → 审批工单 `WAIT_CONFIRM` → execute → startExecution)。
 
@@ -675,3 +687,13 @@ tickets/execute(§11.4 约定)        ──────────────
 
 - **单号变化语义**:REJECTED 是终态,修改重提 = **新单**(新 ticketId),旧单留痕可审计;桥接侧负责钉钉侧新旧实例/单号的关联展示;
 - **注意区分**:`/tickets/resubmit` 端点的前置状态是 `REVISION`(仅适用执行失败退回,§5.7),**不适用于 REJECTED 工单**(状态守卫拒绝)——「reject+resubmit 组合」中的 resubmit 指**重新提交新单的动作**(页面或 `/tickets/submit`),不是 resubmit 端点。
+
+## 项目归属（2026-11-04）
+
+先调 `POST /api/open/dbchange/ownership/list` 获取两级稳定 ID；工单提交必传 `projectGroupId`。台账 `/ledger/list` 支持 `projectId`、`projectGroupId`、`unassignedOnly`，先归属筛选，再沿用租户、类型、合并状态和分页规则。具体字段见 [接口参考](../reference/openapi-reference.cn.md#416-项目归属字典--post-apiopendbchangeownershiplist)。
+
+发布单只能合并同一组 ID 的工单；已有未归属工单先由申请人或同租户管理员在台账补录。退回释放关联后可纠正归属，再重提冻结新的归属快照。字典停用项不能新提交或纠正，但同组历史台账仍可合并。项目归属不授予任何数据源或执行权限。
+
+## MySQL 执行单位与生产失败修订（2026-11-05）
+
+新提交的 MySQL 普通治理组适用[执行单位契约](sql-execution-unit-implementation.md)。历史 External 直接重执行规则不能用于新生产 SQL 修订：成功单位保留，修订后缀走新发布审批；PRE 来源先验证修订后缀。结果 UNKNOWN 必须核实，禁止直接重放全文。对接方需升级 resubmit 的 expectedRevision/resumeFromUnitId/replacementSql 字段，并按需调用 execution/verify、execution/recover。approve 与 execute 仍须按业务需要分别调用。

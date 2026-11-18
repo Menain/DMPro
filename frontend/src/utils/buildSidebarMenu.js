@@ -20,25 +20,25 @@ function group(key, labelKey, iconName, children) {
   };
 }
 
-export function buildSidebarMenu({ myCatLog, myAuth, isDesktop, accountType }) {
+export function buildSidebarMenu({ myCatLog, myAuth, isDesktop, accountType, isMaintainer }) {
   const primary = [];
 
   if (myCatLog.includes('CAT_RDP_DS')) {
     primary.push(linkItem('/datasource', '/#/datasource', 'nav-shu-ju-ku-guan-li', 'icon-v2-peizhishujuyuan'));
   }
   if (myCatLog.includes('CAT_DM_CICD_FLOW') && !isDesktop) {
-    primary.push(linkItem('cicd', '/#/cicd', 'nav-ci-cd', 'icon-v2-DataBase2'));
+    primary.push(linkItem('cicd', '/#/cicd', 'nav-ci-cd', 'icon-v2-branches'));
   }
   if (myCatLog.includes('CAT_RDP_ENV')) {
     primary.push(linkItem('/env', '/#/env', 'huan-jing', 'icon-v2-env'));
   }
   if (myCatLog.includes('CAT_RDP_WORKER_ORDER') && !isDesktop) {
     primary.push(linkItem('ticket', '/#/ticket', 'gong-dan', 'icon-v2-TicketAuth'));
-    primary.push(linkItem('dbChange/ledger', '/#/dbChange/ledger', 'bian-geng-tai-zhang', 'icon-v2-DataBase2'));
-    primary.push(linkItem('dbChange/release', '/#/dbChange/release', 'sheng-chan-fa-bu-dan', 'icon-v2-DataBase2'));
+    primary.push(linkItem('dbChange/ledger', '/#/dbChange/ledger', 'bian-geng-tai-zhang', 'icon-v2-order'));
+    primary.push(linkItem('dbChange/release', '/#/dbChange/release', 'sheng-chan-fa-bu-dan', 'icon-v2-TicketChange'));
   }
   if (!isDesktop) {
-    primary.push(linkItem('slowSql', '/#/slowSql', 'man-sql', 'icon-v2-DataBase2'));
+    primary.push(linkItem('slowSql', '/#/slowSql', 'man-sql', 'icon-v2-SqlLog'));
   }
   if (myAuth.includes('DM_SESSION_READ') && !isDesktop) {
     primary.push(linkItem('session', '/#/session', 'hui-hua-guan-li', 'icon-v2-List'));
@@ -47,7 +47,7 @@ export function buildSidebarMenu({ myCatLog, myAuth, isDesktop, accountType }) {
     primary.push(linkItem('lockAnalysis', '/#/lockAnalysis', 'suo-fen-xi', 'icon-v2-LockSQL'));
   }
   if (myAuth.includes('DM_SPACE_READ') && !isDesktop) {
-    primary.push(linkItem('space', '/#/space', 'kong-jian-zhan-yong', 'icon-v2-DataBase2'));
+    primary.push(linkItem('space', '/#/space', 'kong-jian-zhan-yong', 'icon-v2-measurement'));
   }
 
   const groups = [];
@@ -68,6 +68,10 @@ export function buildSidebarMenu({ myCatLog, myAuth, isDesktop, accountType }) {
   }
   if (myAuth.includes('RDP_PRI_USER_KV_CONF_W')) {
     managementChildren.push(linkItem('/system/ghost', '/#/system/ghost/settings', 'wu-suo-jie-gou-bian-geng', 'icon-v2-cloud-change'));
+  }
+  if (accountType === 'PRIMARY_ACCOUNT' || isMaintainer === true) {
+    managementChildren.push(linkItem('/system/sqlExecution', '/#/system/sqlExecution', 'sql-exec-title', 'icon-v2-DataBase2'));
+    managementChildren.push(linkItem('/manager/projectOwnership', '/#/manager/projectOwnership', 'ownership-title', 'icon-v2-DataBase2'));
   }
   if (hasLogSection) {
     managementChildren.push(linkItem('/manager/logs', '/#/manager/logs', 'nav-ri-zhi', 'icon-v2-audit'));
@@ -95,7 +99,7 @@ export function buildSidebarMenu({ myCatLog, myAuth, isDesktop, accountType }) {
   if (myCatLog.includes('CAT_DM_GIT_OPS')) {
     integrationChildren.push(linkItem('/integrations/git', '/#/integrations/git', 'nav-git-ops', 'icon-v2-sub_account'));
   }
-  if (accountType === 'PRIMARY_ACCOUNT') {
+  if (myAuth.includes('RDP_PRI_USER_KV_CONF_W')) {
     integrationChildren.push(linkItem('/integrations/approval', '/#/integrations/approval', 'nav-shen-pi-yin-qing', 'icon-v2-sub_account'));
   }
   if (accountType === 'PRIMARY_ACCOUNT') {

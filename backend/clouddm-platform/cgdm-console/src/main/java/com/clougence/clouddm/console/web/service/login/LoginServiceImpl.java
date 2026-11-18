@@ -37,6 +37,7 @@ import com.clougence.clouddm.console.web.model.fo.mfa.LoginMfaValidFO;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
 import com.clougence.clouddm.console.web.service.permpgroup.PermGroupDeptService;
 import com.clougence.clouddm.console.web.util.RdpAuthUtils;
+import com.clougence.clouddm.console.web.util.DingtalkIdentitySync;
 import com.clougence.clouddm.console.web.util.RdpConvertUtils;
 import com.clougence.clouddm.console.web.util.RdpWebUtils;
 import com.clougence.clouddm.console.web.util.Sm2Utils;
@@ -81,6 +82,8 @@ public class LoginServiceImpl implements LoginService {
     private JwtService          jwtService;
     @Resource
     private CsrfTokenService    csrfTokenService;
+    @Resource
+    private DingtalkIdentitySync dingtalkIdentitySync;
     @Resource
     private RdpUserService      rdpUserService;
     @Resource
@@ -249,7 +252,7 @@ public class LoginServiceImpl implements LoginService {
                 if (loginData.getAccessToken() != null) {
                     // carry the (restored) dept claims onto the replacement row — the one just
                     // pulled is already deleted, so without this the completion POST would lose them
-                    csrfToken = this.csrfTokenService.pushToken(loginData.getAccessToken(), loginData.getDeptIds(), loginData.getDeptNames());
+                    csrfToken = this.csrfTokenService.pushToken(loginData.getAccessToken(), loginData.getDeptIds(), loginData.getDeptNames(), loginData.getDingtalkUserId());
                 } else {
                     csrfToken = null;
                 }
@@ -276,7 +279,7 @@ public class LoginServiceImpl implements LoginService {
                 } catch (Exception e) {
                     // restore (R14: with the dept carry-through — pullToken already deleted the row,
                     // so the plain two-arg restore would drop the claims needed by the retry's auto grant)
-                    this.csrfTokenService.storeSecretToken(loginFO.getToken(), loginData.getAccessToken(), loginData.getDeptIds(), loginData.getDeptNames());
+                    this.csrfTokenService.storeSecretToken(loginFO.getToken(), loginData.getAccessToken(), loginData.getDeptIds(), loginData.getDeptNames(), loginData.getDingtalkUserId());
                     throw e;
                 }
                 // dept→permGroup login reconcile, wiring point 1 of 2 (design §14.2): runs right
@@ -294,9 +297,14 @@ public class LoginServiceImpl implements LoginService {
                 } catch (Exception e) {
                     log.error("[Login] dept reconcile failed after provisioning (login unaffected)", e);
                 }
+                this.dingtalkIdentitySync.sync(bindUser.getUid(), loginData);
             }
         } else {
             this.authDal.userMapper().updateAccessTokenByUid(bindUser.getUid(), loginUser.getAccessToken());
+            // Existing provider-bound accounts also need the current OIDC claims persisted.
+            // The callback path performs this sync for direct SSO logins, but completion/replay
+            // and other provider-login paths arrive here without that controller call.
+            this.dingtalkIdentitySync.sync(bindUser.getUid(), loginData);
         }
 
         try {
@@ -330,6 +338,10 @@ public class LoginServiceImpl implements LoginService {
         }
         if (StringUtils.isBlank(loginData.getDeptNames()) && StringUtils.isNotBlank(csrfTokenDO.getDeptNames())) {
             loginData.setDeptNames(csrfTokenDO.getDeptNames());
+            restored = true;
+        }
+        if (StringUtils.isBlank(loginData.getDingtalkUserId()) && StringUtils.isNotBlank(csrfTokenDO.getDingtalkUserId())) {
+            loginData.setDingtalkUserId(csrfTokenDO.getDingtalkUserId());
             restored = true;
         }
         if (restored) {

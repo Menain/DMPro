@@ -31,6 +31,7 @@
         <result column="expected_affected_rows" property="expectedAffectedRows"/>
         <result column="roll_back_sql" property="rollBackSql"/>
         <result column="ticket_info" property="ticketInfo"/>
+        <result column="project_group_id" property="projectGroupId"/>
         <result column="recovery_type" property="recoveryType"/>
         <result column="levels" property="levels"
                 typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
@@ -41,6 +42,7 @@
         <result column="outbound_retry_count" property="outboundRetryCount"/>
         <result column="outbound_next_retry_at" property="outboundNextRetryAt"/>
         <result column="approval_round" property="approvalRound"/>
+        <result column="public_link_expires_at" property="publicLinkExpiresAt"/>
     </resultMap>
 
     <sql id="all_ticket_col">
@@ -71,6 +73,7 @@
         expected_affected_rows,
         roll_back_sql,
         ticket_info,
+        project_group_id,
         recovery_type,
         levels,
         features,
@@ -78,7 +81,8 @@
         outbound_error,
         outbound_retry_count,
         outbound_next_retry_at,
-        approval_round
+        approval_round,
+        public_link_expires_at
     </sql>
 
     <sql id="basic_ticket_col">
@@ -95,7 +99,9 @@
         description,
         ticket_title,
         ticket_status,
-        finish_time
+        finish_time,
+        ticket_info,
+        project_group_id
     </sql>
 
     <!--   =============================== ========================================================================-->
@@ -177,6 +183,7 @@
             outbound_status        = 'STARTING',
             outbound_error         = NULL,
             outbound_next_retry_at = NULL,
+            public_link_expires_at = COALESCE(public_link_expires_at, DATE_ADD(NOW(), INTERVAL 3 DAY)),
             gmt_modified           = gmt_modified
         WHERE
             id = #{ticketId}
@@ -188,8 +195,9 @@
         UPDATE
             dm_approval
         SET
-            outbound_status = 'STARTING',
-            gmt_modified    = gmt_modified
+            outbound_status        = 'STARTING',
+            public_link_expires_at = COALESCE(public_link_expires_at, DATE_ADD(NOW(), INTERVAL 3 DAY)),
+            gmt_modified           = gmt_modified
         WHERE
             id = #{ticketId}
             AND
@@ -206,6 +214,7 @@
             outbound_retry_count   = 0,
             outbound_error         = NULL,
             outbound_next_retry_at = NULL,
+            public_link_expires_at = COALESCE(public_link_expires_at, DATE_ADD(NOW(), INTERVAL 3 DAY)),
             gmt_modified           = gmt_modified
         WHERE
             id = #{ticketId}
@@ -270,6 +279,7 @@
             outbound_error         = NULL,
             outbound_retry_count   = 0,
             outbound_next_retry_at = NULL,
+            public_link_expires_at = NULL,
             approval_round         = approval_round + 1,
             gmt_modified           = gmt_modified
         WHERE
@@ -334,6 +344,7 @@
             expected_affected_rows,
             roll_back_sql,
             ticket_info,
+            project_group_id,
             recovery_type,
             features
         FROM
@@ -363,6 +374,8 @@
         FROM
             dm_approval
         <where>
+            <!-- Release approval records belong exclusively to the production release list. -->
+            appro_biz != 'DM_PROD_RELEASE'
             <if test="ticketQuery.uids != null and ticketQuery.uids.size() >0">
                 AND
                 owner_uid IN
@@ -378,6 +391,17 @@
             </if>
             <if test="ticketQuery.ticketId != null">
                 <![CDATA[ AND id = #{ticketQuery.ticketId} ]]>
+            </if>
+            <if test="ticketQuery.ownershipTicketIds != null">
+                <choose>
+                    <when test="ticketQuery.ownershipTicketIds.size() > 0">
+                        AND id IN
+                        <foreach collection="ticketQuery.ownershipTicketIds" item="ownershipId" open="(" close=")" separator=",">
+                            #{ownershipId}
+                        </foreach>
+                    </when>
+                    <otherwise>AND 1 = 0</otherwise>
+                </choose>
             </if>
             <if test="ticketQuery.ticketBizId != null">
                 <![CDATA[ AND biz_id = #{ticketQuery.ticketBizId} ]]>
@@ -441,7 +465,9 @@
             a.deleted,
             a.primary_uid,
             a.env_name,
-            a.approval_url
+            a.approval_url,
+            a.ticket_info,
+            a.project_group_id
         FROM
             dm_approval a
         LEFT JOIN
@@ -449,6 +475,8 @@
         ON
             a.biz_id = b.ticket_bz_id
         <where>
+            <!-- Release approval records belong exclusively to the production release list. -->
+            a.appro_biz != 'DM_PROD_RELEASE'
             <if test="ticketQuery.uids != null and ticketQuery.uids.size() >0">
                 AND
                 a.owner_uid IN
@@ -464,6 +492,17 @@
             </if>
             <if test="ticketQuery.ticketId != null">
                 <![CDATA[ AND a.id = #{ticketQuery.ticketId} ]]>
+            </if>
+            <if test="ticketQuery.ownershipTicketIds != null">
+                <choose>
+                    <when test="ticketQuery.ownershipTicketIds.size() > 0">
+                        AND a.id IN
+                        <foreach collection="ticketQuery.ownershipTicketIds" item="ownershipId" open="(" close=")" separator=",">
+                            #{ownershipId}
+                        </foreach>
+                    </when>
+                    <otherwise>AND 1 = 0</otherwise>
+                </choose>
             </if>
             <if test="ticketQuery.ticketBizId != null">
                 <![CDATA[ AND a.biz_id = #{ticketQuery.ticketBizId} ]]>

@@ -37,6 +37,7 @@ public class OidcCfg {
     private String  clientId;
     private String  clientSecret;
     private String  scope;
+    private String  redirectUri;
     private String  roleMap;
 
     public static OidcCfg fetchConfig(ConsoleConfigService configService, String ownerUid) {
@@ -46,6 +47,7 @@ public class OidcCfg {
                 OidcConfigKey.ClientId.getConfigKey(),    //
                 OidcConfigKey.ClientSecret.getConfigKey(),//
                 OidcConfigKey.Scope.getConfigKey(),       //
+                OidcConfigKey.RedirectUri.getConfigKey(), //
                 OidcConfigKey.RoleMap.getConfigKey()));
         Map<String, String> configMap = new HashMap<>();
         for (ConfigData c : configList) {
@@ -59,6 +61,7 @@ public class OidcCfg {
         cfg.clientId = configMap.get(OidcConfigKey.ClientId.getConfigKey());
         cfg.clientSecret = configMap.get(OidcConfigKey.ClientSecret.getConfigKey());
         cfg.scope = configMap.get(OidcConfigKey.Scope.getConfigKey());
+        cfg.redirectUri = configMap.get(OidcConfigKey.RedirectUri.getConfigKey());
         cfg.roleMap = configMap.get(OidcConfigKey.RoleMap.getConfigKey());
         return cfg;
     }

@@ -48,4 +48,6 @@ public class DbChangeReleaseResubmitFO {
 
     @McpField(value = DmMcpI18nKey.F_TITLE_DESC, required = false)
     private String title;
+    @McpField(value = DmMcpI18nKey.F_CHANGE_DESC_DESC, required = false)
+    private String changeDesc;
 }

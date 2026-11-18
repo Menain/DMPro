@@ -40,12 +40,10 @@ public interface ProdReleaseService {
     long createRelease(String puid, String uid, ProdReleaseCreateFO fo);
 
     /**
-     * Create a production release — variant with explicit outbound control (task 10-09 M4b).
-     * {@code skipOutbound=true} suppresses ONLY the DingTalk bridge flows/create hook (Step 11);
-     * every other step (merge/gates/approval ticket/events) is bit-identical. Used by the open
-     * /releases/create entry when the bridge declares the DingTalk approval already happened
-     * (path-1, orchestration §5.8/§10.6/§11.1) — prevents spawning a duplicate approval instance.
-     * The console entry never exposes this parameter and keeps calling the 3-arg overload.
+     * Create a production release with explicit outbound semantics. The console 3-arg overload
+     * passes false and registers a new DingTalk flow. The OpenAPI boundary passes true because
+     * its caller is already inside a created DingTalk approval: it skips flows/create and records
+     * outbound_status=STARTED on the generated approval ticket in the same transaction.
      */
     long createRelease(String puid, String uid, ProdReleaseCreateFO fo, boolean skipOutbound);
 
@@ -55,6 +53,18 @@ public interface ProdReleaseService {
      * For each prod DB group, pick the smallest-seq PENDING stmt and create a job.
      */
     void startExecution(long releaseId, String uid);
+    void confirmRelease(String puid, String uid, long releaseId);
+    void executeRelease(String puid, String uid, long releaseId);
+    void forceRecoverRelease(String puid, String uid, long releaseId, String reason);
+    /** Administrator forced statement repair: action SUCCESS (applied manually) / FAILED / RETRY. */
+    void adminRepairStmt(String puid, String uid, long stmtId, String action, String reason);
+    /** Administrator forced whole-release retry from the failed / stuck point; successful units never re-run. */
+    void adminRetryRelease(String puid, String uid, long releaseId, String reason);
+    /** Administrator forced finish: target DONE (remaining work confirmed applied) or CANCELLED (sources released). */
+    void adminFinishRelease(String puid, String uid, long releaseId, String target, String reason);
+    void executeApprovalCommand(String puid, String uid, long releaseId, long approvalId,
+        com.clougence.clouddm.console.web.component.approval.model.ExternalCommandMeta meta);
+    void pauseRelease(String puid, String uid, long releaseId);
 
     /**
      * Retry a failed release stmt (rebuild job + start).
@@ -62,6 +72,10 @@ public interface ProdReleaseService {
      * Release must be EXECUTING or PARTIAL_FAILED.
      */
     void retryReleaseStmt(String puid, String uid, long stmtId);
+
+    /** Modify/delete failed production units only; preserve approval and wait for an explicit execute command. */
+    void reviseReleaseStmt(String puid, String uid,
+        com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReviseStmtFO fo);
 
     /**
      * Return a FAILED release stmt to its source ticket for revision.
@@ -111,8 +125,7 @@ public interface ProdReleaseService {
      * Re-runs collectSourceEntries on the remaining tickets (after optional exclusion),
      * rebuilds stmt rows + gate_result, creates a new approval flow, and backfills approvalId.
      * Any invalidated/usurped ticket raises a clear error with the ticketId — no silent drop.
-     * Permission: caller must be the release creator, the primary account (uid == puid),
-     * or a maintainer (isMaintainer == true).
+     * Permission: primary account (uid == puid) or maintainer only; applicants use DingTalk.
      */
     void resubmitRelease(String puid, String uid, boolean isMaintainer, ProdReleaseResubmitFO fo);
 
@@ -127,8 +140,7 @@ public interface ProdReleaseService {
     /**
      * Cancel (discard) a RETURNED release (RETURNED → CANCELLED).
      * Terminal — no approval flow to cancel (already cancelled on return).
-     * Permission: caller must be the release creator, the primary account (uid == puid),
-     * or a maintainer (isMaintainer == true).
+     * Permission: primary account (uid == puid) or maintainer only; applicants use DingTalk.
      */
     void cancelRelease(String puid, String uid, boolean isMaintainer, long releaseId);
 }

@@ -97,6 +97,8 @@ import com.clougence.utils.JsonUtils;
 import com.clougence.utils.StringUtils;
 import com.clougence.utils.format.DateFormatType;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 
@@ -119,6 +121,11 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
     private static final String EXEC_STATUS_EXECUTING = "EXECUTING";
     private static final String TICKET_TYPE_PRE_DDL  = "PRE_DDL";
     private static final String TICKET_TYPE_PROD_DML = "PROD_DML";
+
+    @Resource
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService sqlExecutionStates;
+    @Resource
+    private ProjectOwnershipService ownershipService;
 
     @Resource
     private DbPairDal           dbPairDal;
@@ -144,6 +151,8 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
     @Resource
     private GovTicketV2Service           govTicketV2Service;
     @Resource
+    private com.clougence.clouddm.console.web.service.govticket.GovSubmissionService submissions;
+    @Resource
     private DbChangeEventDal             dbChangeEventDal;
     @Resource
     private AuthDal                       authDal;
@@ -161,6 +170,9 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
 
     @Override
     public List<OpenDbChangeTicketVO> listTickets(String puid, String uid, DbChangeTicketListFO fo) {
+        List<Long> ownershipCandidates = ownershipService.candidateTicketIds(fo);
+        if (ownershipCandidates != null && ownershipCandidates.isEmpty()) return Collections.emptyList();
+        Set<Long> ownershipCandidateSet = ownershipCandidates == null ? null : new HashSet<>(ownershipCandidates);
         // 1. Resolve dbName → (dsId, dbName) combos via dm_db_pair bidirectional match
         Set<DsDbKey> combos = resolveDbNameCombos(fo.getDbName());
         if (combos.isEmpty()) {
@@ -185,6 +197,7 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
                 continue;
             }
             for (DmTicketDbStmtDO s : stmts) {
+                if (ownershipCandidateSet != null && !ownershipCandidateSet.contains(s.getTicketId())) continue;
                 byTicket.computeIfAbsent(s.getTicketId(), k -> new ArrayList<>()).add(s);
             }
         }
@@ -229,6 +242,7 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
             }
 
             OpenDbChangeTicketVO vo = buildTicketVO(ticket, mo, ticketStmts, allSuccess);
+            ownershipService.project(ticket, vo);
             voServiceIds.put(vo, mo.getServiceId());
             result.add(vo);
         }
@@ -272,6 +286,10 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
                 gv.setPrecheckResult(g.getPrecheckResult());
                 gv.setExecStatus(g.getExecStatus());
                 gv.setExecDetail(g.getExecDetail());
+                if (Integer.valueOf(2).equals(g.getExecutionModelVersion())) {
+                    var plan = sqlExecutionStates.findRevisionPlanForGroup(g.getId());
+                    if (plan != null) gv.setExecution(sqlExecutionStates.view(plan));
+                }
                 groupVOs.add(gv);
             }
         }
@@ -334,21 +352,21 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
     public void approveTicket(String puid, String uid, DbChangeTicketCommandFO fo) {
         DmApprovalDO ticket = resolveTicketForCommand(puid, fo.getTicketId());
         ExternalCommandMeta meta = buildCommandMeta(uid, fo);
-        approvalProviderService.applyExternalApprovalResult(ticket.getId(), ApprovalInstanceStatus.COMPLETED, meta);
+        approvalProviderService.applyExternalApprovalResult(puid, ticket.getId(), ApprovalInstanceStatus.COMPLETED, meta);
     }
 
     @Override
     public void rejectTicket(String puid, String uid, DbChangeTicketCommandFO fo) {
         DmApprovalDO ticket = resolveTicketForCommand(puid, fo.getTicketId());
         ExternalCommandMeta meta = buildCommandMeta(uid, fo);
-        approvalProviderService.applyExternalApprovalResult(ticket.getId(), ApprovalInstanceStatus.REFUSE, meta);
+        approvalProviderService.applyExternalApprovalResult(puid, ticket.getId(), ApprovalInstanceStatus.REFUSE, meta);
     }
 
     @Override
     public void cancelTicket(String puid, String uid, DbChangeTicketCommandFO fo) {
         DmApprovalDO ticket = resolveTicketForCommand(puid, fo.getTicketId());
         ExternalCommandMeta meta = buildCommandMeta(uid, fo);
-        approvalProviderService.applyExternalApprovalResult(ticket.getId(), ApprovalInstanceStatus.TERMINATED, meta);
+        approvalProviderService.applyExternalApprovalResult(puid, ticket.getId(), ApprovalInstanceStatus.TERMINATED, meta);
     }
 
     // ==================== Command: return ====================
@@ -389,6 +407,15 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
         if (ticket == null || !puid.equals(ticket.getPrimaryUid())) {
             // not-found / cross-tenant: NO audit (existence not leaked — resolveTicketForCommand discipline)
             throw new ErrorMessageException("Ticket not found: " + ticketId);
+        }
+        if (ticket.getApproBiz() == ApprovalBiz.DM_PROD_RELEASE) {
+            if (ticket.getApproType() != ApprovalType.External) {
+                throw new ErrorMessageException("Release execute requires the External orchestration channel");
+            }
+            ApprovalMO info = JsonUtils.toObj(ticket.getTicketInfo(), ApprovalMO.class);
+            if (info == null || info.getReleaseId() == null) throw new ErrorMessageException("Release not found");
+            prodReleaseService.executeApprovalCommand(puid, uid, info.getReleaseId(), ticketId, buildCommandMeta(uid, fo));
+            return;
         }
         // Status guard: must be WAIT_CONFIRM. O-C2-1 / ADR-012 M8: rejection is audited
         // (EXTERNAL_COMMAND_REJECTED, command=execute) through the shared REQUIRES_NEW write
@@ -755,7 +782,8 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
         // Build GovTicketV2SubmitFO from the open FO subset
         GovTicketV2SubmitFO submitFO = new GovTicketV2SubmitFO();
         submitFO.setTicketType(fo.getTicketType());
-        submitFO.setServiceId(fo.getServiceId());
+        submitFO.setProjectGroupId(fo.getProjectGroupId());
+        submitFO.setSubmissionKey(fo.getSubmissionKey());
         submitFO.setTicketTitle(fo.getTicketTitle());
         submitFO.setDescription(fo.getDescription());
         submitFO.setApprovalMode(fo.getApprovalMode());
@@ -773,7 +801,7 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
         // Delegate to GovTicketV2Service.submit (no owner identity check in submit — any tenant member can submit)
         GovTicketV2SubmitVO submitResult;
         try {
-            submitResult = govTicketV2Service.submit(puid, ownerUid, submitFO);
+            submitResult = submissions.acceptSubmit(puid, ownerUid, submitFO);
         } catch (com.clougence.clouddm.console.web.service.dmlbatch.DmlNoKeyRejectException e) {
             // B7 N2 (design §8.2 + R18 parity): the open channel fires the SAME out-of-transaction
             // trail as the web controller boundary (subject = the resolved ownerUid = submitter;
@@ -814,13 +842,17 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
                 GovTicketV2ResubmitFO.GroupInput g = new GovTicketV2ResubmitFO.GroupInput();
                 g.setGroupId(gi.getGroupId());
                 g.setSqlContent(gi.getSqlContent());
+                g.setExpectedRevision(gi.getExpectedRevision());
+                g.setResumeFromUnitId(gi.getResumeFromUnitId());
+                g.setReplacementSql(gi.getReplacementSql());
+                g.setReplacementUnits(gi.getReplacementUnits());
                 groups.add(g);
             }
         }
         resubmitFO.setGroups(groups);
 
         // Delegate to the open command resubmit (skips owner-only check)
-        govTicketV2Service.resubmitOpenCommand(puid, uid, resubmitFO);
+        submissions.acceptRevision(puid, uid, resubmitFO, true);
 
         // Build response VO
         DmApprovalDO ticket = approvalDal.approvalMapper().queryById(fo.getTicketId());
@@ -852,13 +884,14 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
             new com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseCreateFO();
         createFO.setTicketIds(fo.getTicketIds());
         createFO.setTitle(fo.getTitle());
+        createFO.setChangeDesc(fo.getChangeDesc());
+        createFO.setPublicLinkToken(fo.getPublicLinkToken());
+        createFO.setExecutionMode(fo.getExecutionMode());
 
-        // Delegate to ProdReleaseService.createRelease (full chain: eligibility/gates/tenant/lock/uk).
-        // M4b (task 10-09): pass through the additive skipOutbound flag — path-1 bridge-originated
-        // create (DingTalk approval already completed inside the bridge's flow) sets true to
-        // suppress the outbound flows/create hook; null/false = outbound fires as before.
-        long releaseId = prodReleaseService.createRelease(puid, creatorUid, createFO,
-            Boolean.TRUE.equals(fo.getSkipOutbound()));
+        // OpenAPI is the post-DingTalk path: the approval flow already exists before this
+        // endpoint is called. Never start a second flow; the release service marks its
+        // approval ticket outbound_status=STARTED in the same transaction.
+        long releaseId = prodReleaseService.createRelease(puid, creatorUid, createFO, true);
 
         // Build response VO — releaseId + releaseNo + approval ticketId
         DmProdReleaseDO release = prodReleaseDal.releaseMapper().queryById(releaseId);
@@ -879,6 +912,7 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
         resubmitFO.setReleaseId(fo.getReleaseId());
         resubmitFO.setTicketIds(fo.getTicketIds());
         resubmitFO.setTitle(fo.getTitle());
+        resubmitFO.setChangeDesc(fo.getChangeDesc());
 
         // Delegate to the open command resubmit (skips creator/primary/maintainer check)
         prodReleaseService.resubmitReleaseOpenCommand(puid, uid, resubmitFO);
@@ -912,6 +946,10 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
         vo.setTicketType(baseVO.getTicketType());
         vo.setTicketStatus(baseVO.getTicketStatus() != null ? baseVO.getTicketStatus().name() : null);
         vo.setServiceName(baseVO.getServiceName());
+        vo.setProjectId(baseVO.getProjectId());
+        vo.setProjectName(baseVO.getProjectName());
+        vo.setProjectGroupId(baseVO.getProjectGroupId());
+        vo.setProjectGroupName(baseVO.getProjectGroupName());
         vo.setApproType(baseVO.getApproType() != null ? baseVO.getApproType().name() : null);
         vo.setApproIdentity(baseVO.getApproIdentity());
         vo.setApproTemplateName(baseVO.getApproTemplateName());
@@ -981,13 +1019,50 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
 
     @Override
     public List<OpenDbChangeLedgerTicketVO> ledgerListOpen(String puid, String uid, DbChangeLedgerListFO fo) {
+        return paginate(ledgerRowsOpen(puid, fo), fo.getPageNum(), fo.getPageSize());
+    }
+
+    @Override
+    public com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeLedgerOptionsVO ledgerOptionsOpen(
+            String puid, String uid, DbChangeLedgerListFO fo) {
+        String databaseChange = fo.getInvolvesDatabaseChange();
+        if ("false".equalsIgnoreCase(databaseChange) || "否".equals(databaseChange)) {
+            log.info("[LedgerQuery] requestId={}, stage=skipped, reason=no_database_change", org.slf4j.MDC.get("requestId"));
+            return new com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeLedgerOptionsVO(List.of(), List.of());
+        }
+        if (!("true".equalsIgnoreCase(databaseChange) || "是".equals(databaseChange))) {
+            throw new ErrorMessageException("involvesDatabaseChange is required (true/false or 是/否)");
+        }
+        if (StringUtils.isBlank(fo.getProjectName()) || StringUtils.isBlank(fo.getProjectGroupName())) {
+            throw new ErrorMessageException("projectName and projectGroupName are required for database changes");
+        }
+        var ownership = ownershipService.resolveNames(fo.getProjectName(), fo.getProjectGroupName(), false);
+        log.info("[LedgerQuery] requestId={}, stage=scope_resolved, projectId={}, projectGroupId={}",
+            org.slf4j.MDC.get("requestId"), ownership.getProjectId(), ownership.getProjectGroupId());
+        // Connector options include all selectable tickets in this scope, not only page 1.
+        DbChangeLedgerListFO scope = new DbChangeLedgerListFO();
+        scope.setProjectId(ownership.getProjectId());
+        scope.setProjectGroupId(ownership.getProjectGroupId());
+        scope.setPromoted(false);
+        List<String> keys = new ArrayList<>();
+        List<String> values = new ArrayList<>();
+        for (OpenDbChangeLedgerTicketVO row : ledgerRowsOpen(puid, scope)) {
+            keys.add(Long.toString(row.getTicketId()));
+            values.add(row.getTicketTitle());
+        }
+        return new com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeLedgerOptionsVO(keys, values);
+    }
+
+    private List<OpenDbChangeLedgerTicketVO> ledgerRowsOpen(String puid, DbChangeLedgerListFO fo) {
         // Console projection is the single source of truth for the two admission branches
         // (PRE_DDL executed / PROD_DML VIA_RELEASE pool). GovLedgerServiceImpl.list is
         // deliberately tenant-agnostic (D6) and MUST stay untouched — tenant isolation for
         // the open surface is layered on HERE: batch-load the tickets behind the projected
         // rows and keep only primaryUid == caller puid. Cross-tenant rows are silently
         // dropped (empty list — list semantics, never not-found; existence not leaked).
-        List<GovLedgerTicketVO> rows = govLedgerService.list(puid);
+        List<GovLedgerTicketVO> rows = govLedgerService.list(puid, fo);
+        log.info("[LedgerQuery] requestId={}, stage=projection, candidateCount={}",
+            org.slf4j.MDC.get("requestId"), rows == null ? 0 : rows.size());
         if (rows == null || rows.isEmpty()) {
             return Collections.emptyList();
         }
@@ -1019,7 +1094,9 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
             result.add(toOpenLedgerVO(row));
         }
 
-        return paginate(result, fo.getPageNum(), fo.getPageSize());
+        log.info("[LedgerQuery] requestId={}, stage=filtered, candidateCount={}, resultCount={}",
+            org.slf4j.MDC.get("requestId"), rows.size(), result.size());
+        return result;
     }
 
     /**
@@ -1033,6 +1110,10 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
         vo.setTicketTitle(row.getTicketTitle());
         vo.setServiceName(row.getServiceName());
         vo.setServiceId(row.getServiceId());
+        vo.setProjectId(row.getProjectId());
+        vo.setProjectName(row.getProjectName());
+        vo.setProjectGroupId(row.getProjectGroupId());
+        vo.setProjectGroupName(row.getProjectGroupName());
         vo.setGmtCreate(row.getGmtCreate());
         vo.setExecStatus(row.getExecStatus());
         vo.setSqlSummary(row.getSqlSummary());
@@ -1050,6 +1131,15 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
 
     // ==================== Account resolution helper ====================
 
+    @Override
+    public String resolveDingtalkApplicantAccount(String puid, String dingtalkUserId) {
+        if (StringUtils.isBlank(puid) || StringUtils.isBlank(dingtalkUserId)) {
+            return null;
+        }
+        DmAuthUserDO user = authDal.userMapper().queryByDingtalkUserId(puid, dingtalkUserId.trim());
+        return user == null || StringUtils.isBlank(user.getAccount()) ? null : user.getAccount();
+    }
+
     /**
      * Resolve a platform account name to its uid, with tenant-internal check.
      * Cross-tenant resolution → not-found semantics (existence not leaked).
@@ -1063,8 +1153,9 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
         if (user == null) {
             throw new ErrorMessageException("Account not found: " + account);
         }
-        // Tenant-internal check: resolved user's primaryUid must equal caller's puid
-        String userPuid = user.getParentId() != null ? String.valueOf(user.getParentId()) : user.getUid();
+        // parent_id references dm_auth_user.id, not the primary account's public uid.
+        DmAuthUserDO primary = user.getParentId() == null ? user : authDal.userMapper().queryById(user.getParentId());
+        String userPuid = primary == null ? null : primary.getUid();
         if (!puid.equals(userPuid)) {
             throw new ErrorMessageException("Account not found: " + account);
         }

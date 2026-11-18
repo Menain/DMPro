@@ -28,7 +28,7 @@ import lombok.Setter;
  */
 @Getter
 @Setter
-public class DbChangeTicketListFO {
+public class DbChangeTicketListFO extends com.clougence.clouddm.console.web.model.fo.ownership.OwnershipFilterFO {
 
     @McpField(value = DmMcpI18nKey.F_DB_NAME_DESC, required = true)
     @NotBlank(message = "dbName is required")

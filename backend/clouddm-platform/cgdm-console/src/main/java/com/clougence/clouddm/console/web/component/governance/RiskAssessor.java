@@ -391,7 +391,7 @@ public final class RiskAssessor {
         StringBuilder sb = new StringBuilder();
 
         // Level label
-        sb.append("风险等级: ").append(level.name()).append("\n");
+        sb.append("影响等级: ").append(level.name()).append("\n");
 
         // Statement summary
         int stmtCount = scope.getStmtCount() != null ? scope.getStmtCount() : 0;

@@ -28,5 +28,8 @@ import lombok.Setter;
 @JsonIgnoreProperties(ignoreUnknown = false)
 public class GovPairSideFO {
 
+    private Long projectId;
+    private Long projectGroupId;
+
     private String side;   // PRE | PROD | null (=all)
 }

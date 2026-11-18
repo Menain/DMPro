@@ -85,12 +85,18 @@ public class CsrfTokenServiceImpl implements CsrfTokenService, UnifiedPostConstr
 
     @Override
     public String pushToken(String secretToken, String deptIds, String deptNames) {
+        return pushToken(secretToken, deptIds, deptNames, null);
+    }
+
+    @Override
+    public String pushToken(String secretToken, String deptIds, String deptNames, String dingtalkUserId) {
         DmAuthCsrfTokenDO tokenDO = new DmAuthCsrfTokenDO();
         tokenDO.setToken(RandomStrUtils.fixedLenRandomStr(32));
         tokenDO.setJumpUrl(null);
         tokenDO.setSecretToken(secretToken);
         tokenDO.setDeptIds(normalizeDeptColumn(deptIds, DEPT_IDS_COLUMN_WIDTH));
         tokenDO.setDeptNames(normalizeDeptColumn(deptNames, DEPT_NAMES_COLUMN_WIDTH));
+        tokenDO.setDingtalkUserId(normalizeDeptColumn(dingtalkUserId, 128));
         this.authDal.csrfTokenMapper().insert(tokenDO);
         return tokenDO.getToken();
     }
@@ -144,6 +150,11 @@ public class CsrfTokenServiceImpl implements CsrfTokenService, UnifiedPostConstr
      */
     @Override
     public void storeSecretToken(String token, String secretToken, String deptIds, String deptNames) {
+        storeSecretToken(token, secretToken, deptIds, deptNames, null);
+    }
+
+    @Override
+    public void storeSecretToken(String token, String secretToken, String deptIds, String deptNames, String dingtalkUserId) {
         if (StringUtils.isBlank(token)) {
             return;
         }
@@ -156,6 +167,7 @@ public class CsrfTokenServiceImpl implements CsrfTokenService, UnifiedPostConstr
             tokenDO.setSecretToken(secretToken);
             tokenDO.setDeptIds(normalizeDeptColumn(deptIds, DEPT_IDS_COLUMN_WIDTH));
             tokenDO.setDeptNames(normalizeDeptColumn(deptNames, DEPT_NAMES_COLUMN_WIDTH));
+            tokenDO.setDingtalkUserId(normalizeDeptColumn(dingtalkUserId, 128));
             this.authDal.csrfTokenMapper().insert(tokenDO);
         } else {
             // updateToken never writes the dept columns — an existing row's carry-through survives as-is

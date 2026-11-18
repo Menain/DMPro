@@ -251,7 +251,7 @@ public class SessionManagerImpl implements SessionManager, UnifiedPostConstruct 
                     }
                 }
                 String sids = StringUtils.join(toClose.toArray(), ",");
-                log.info("checkAndClearSession -> " + (StringUtils.isBlank(sids) ? "empty." : sids));
+                log.debug("checkAndClearSession -> {}", StringUtils.isBlank(sids) ? "empty." : sids);
                 closeTarget(toClose);
 
             } catch (InterruptedException ignore) {

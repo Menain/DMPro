@@ -32,6 +32,7 @@ import com.clougence.clouddm.console.web.component.config.ConsoleConfig;
 import com.clougence.clouddm.console.web.constants.EventType;
 import com.clougence.clouddm.console.web.constants.LoginAuthType;
 import com.clougence.clouddm.console.web.global.csrf.CsrfTokenService;
+import com.clougence.clouddm.console.web.util.DingtalkIdentitySync;
 import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
 import com.clougence.clouddm.console.web.global.i18n.I18nRdpMsgKeys;
 import com.clougence.clouddm.console.web.global.jwtsession.JwtService;
@@ -93,6 +94,8 @@ public class CallbackController {
     private CsrfTokenService    csrfTokenService;
     @Resource
     private PermGroupDeptService permGroupDeptService;
+    @Resource
+    private DingtalkIdentitySync dingtalkIdentitySync;
 
     @RequestMapping(value = "/event", method = { RequestMethod.POST, RequestMethod.GET })
     @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
@@ -247,7 +250,7 @@ public class CallbackController {
             // completion replay (never the browser URL) so first-provision auto grant still sees
             // them when only the idToken is at hand. This call site is shared by every provider —
             // all non-OIDC providers carry null depts and observe zero change.
-            String csrfToken = this.csrfTokenService.pushToken(fetchUser.getAccessToken(), fetchUser.getDeptIds(), fetchUser.getDeptNames());
+            String csrfToken = this.csrfTokenService.pushToken(fetchUser.getAccessToken(), fetchUser.getDeptIds(), fetchUser.getDeptNames(), fetchUser.getDingtalkUserId());
             return redirectToLogin(request, response, csrfToken, LoginAuthType.valueOfProvider(providerEnum).name(), primaryUser.getUid(), fetchUser);
         }
 
@@ -269,6 +272,7 @@ public class CallbackController {
                 return this.redirectToFailed(request, response, I18nRdpMsgKeys.LOGIN_SSO_LOGIN_ERROR.name(), login.getErrMsg());
             } else {
                 this.authDal.userMapper().updateUserName(login.getUid(), fetchUser.getUserName());
+                dingtalkIdentitySync.sync(login.getUid(), fetchUser);
                 // dept→permGroup login reconcile, wiring point 2 of 2 (R16, design §14.2): the
                 // EXISTING-user direct login. Placed BEFORE the needMfa branch on purpose — the
                 // identity is already IdP-authenticated and MFA completion goes through a

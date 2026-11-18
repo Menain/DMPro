@@ -32,6 +32,11 @@ import lombok.Setter;
 @Getter
 @Setter
 public class OpenDbChangeTicketDetailVO {
+    private Long projectId;
+    private String projectName;
+    private Long projectGroupId;
+    private String projectGroupName;
+
 
     private Long   ticketId;
     private String bizId;

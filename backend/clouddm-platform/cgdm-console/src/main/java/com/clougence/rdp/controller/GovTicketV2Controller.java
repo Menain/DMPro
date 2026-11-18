@@ -31,14 +31,15 @@ import com.clougence.clouddm.console.web.global.jwtsession.RequestAuth;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovPairSideFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2CheckFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2GroupIdFO;
+import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2PrepareSqlFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2ResubmitFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2ReturnTicketFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2SubmitFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2TicketIdFO;
 import com.clougence.clouddm.console.web.model.vo.dbpair.DbPairVO;
-import com.clougence.clouddm.console.web.model.vo.dbpair.DbServiceVO;
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2CheckVO;
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2GroupVO;
+import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2PrepareSqlVO;
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2SubmitVO;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
 import com.clougence.clouddm.console.web.service.govticket.GovTicketV2Service;
@@ -53,7 +54,7 @@ import lombok.extern.slf4j.Slf4j;
  * <p>
  * Permissions (design §3):
  * <ul>
- *   <li>availablePairs / availableServices: RefAnyOnes (any logged-in user)</li>
+ *   <li>availablePairs: RefAnyOnes (any logged-in user)</li>
  *   <li>check / submit: RDP_WORKER_ORDER_REQUEST (no DM_DAUTH_TICKET — submit ≠ process, design §11)</li>
  *   <li>retryGroup: RefPrimaryOrMaintainer (processing side — DBA/primary only)</li>
  *   <li>groupList: RefAnyOnes (ticket visibility controlled at service layer)</li>
@@ -66,6 +67,12 @@ public class GovTicketV2Controller {
 
     @Resource
     private GovTicketV2Service govTicketV2Service;
+    @Resource
+    private com.clougence.clouddm.console.web.service.govticket.GovSqlExpandService sqlExpander;
+    @Resource
+    private com.clougence.clouddm.console.web.service.govticket.GovTicketAdminRepairService govTicketAdminRepairService;
+    @Resource
+    private com.clougence.clouddm.console.web.service.govticket.GovSubmissionService submissions;
     // B7 N2: the no-key rejection trail (alert + DML_BATCH_REJECT audit) — fires at the
     // transaction boundary only (design §8.2), never inside the rolled-back submit transaction.
     @Resource
@@ -75,15 +82,7 @@ public class GovTicketV2Controller {
     @RequestMapping(value = "/dbChangeV2/availablePairs", method = RequestMethod.POST)
     public ResWebData<?> availablePairs(@Valid @RequestBody GovPairSideFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
-        List<DbPairVO> data = govTicketV2Service.availablePairs(puid, fo != null ? fo.getSide() : null);
-        return ResWebDataUtils.buildSuccess(data);
-    }
-
-    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefAnyOnes)
-    @RequestMapping(value = "/dbChangeV2/availableServices", method = RequestMethod.POST)
-    public ResWebData<?> availableServices(HttpServletRequest request) {
-        String puid = (String) request.getAttribute(RdpUserService.PUID);
-        List<DbServiceVO> data = govTicketV2Service.availableServices(puid);
+        List<DbPairVO> data = govTicketV2Service.availablePairs(puid, fo.getSide(), fo.getProjectId(), fo.getProjectGroupId());
         return ResWebDataUtils.buildSuccess(data);
     }
 
@@ -96,6 +95,17 @@ public class GovTicketV2Controller {
         return ResWebDataUtils.buildSuccess(data);
     }
 
+    /** Pure lexical preview of the session-declaration expansion submit will perform; no database access. */
+    @RequestAuth(RDP_WORKER_ORDER_REQUEST)
+    @RequestMapping(value = "/dbChangeV2/prepareSql", method = RequestMethod.POST)
+    public ResWebData<?> prepareSql(@Valid @RequestBody GovTicketV2PrepareSqlFO fo) {
+        GovTicketV2PrepareSqlVO data = new GovTicketV2PrepareSqlVO();
+        for (GovTicketV2PrepareSqlFO.GroupInput gi : fo.getGroups()) {
+            data.getGroups().add(sqlExpander.expandGroup(fo.getTicketType(), gi.getPairId(), gi.getSqlContent()));
+        }
+        return ResWebDataUtils.buildSuccess(data);
+    }
+
     @RequestAuth(RDP_WORKER_ORDER_REQUEST)
     @RequestMapping(value = "/dbChangeV2/submit", method = RequestMethod.POST)
     public ResWebData<?> submit(@Valid @RequestBody GovTicketV2SubmitFO fo, HttpServletRequest request) {
@@ -103,7 +113,7 @@ public class GovTicketV2Controller {
         String uid = (String) request.getAttribute(RdpUserService.UID);
         GovTicketV2SubmitVO data;
         try {
-            data = govTicketV2Service.submit(puid, uid, fo);
+            data = submissions.acceptSubmit(puid, uid, fo);
         } catch (com.clougence.clouddm.console.web.service.dmlbatch.DmlNoKeyRejectException e) {
             // B7 N2 (裁决 #16, design §8.2): the no-key rejection trail fires HERE, at the
             // controller boundary — the exception piercing the service proxy means the submit
@@ -125,6 +135,14 @@ public class GovTicketV2Controller {
         return ResWebDataUtils.buildSuccess(data);
     }
 
+    @RequestAuth(RDP_WORKER_ORDER_REQUEST)
+    @RequestMapping(value = "/dbChangeV2/retryChecks", method = RequestMethod.POST)
+    public ResWebData<?> retryChecks(@Valid @RequestBody GovTicketV2TicketIdFO fo, HttpServletRequest request) {
+        submissions.retryChecks((String) request.getAttribute(RdpUserService.PUID),
+            (String) request.getAttribute(RdpUserService.UID), fo.getTicketId(), false);
+        return ResWebDataUtils.buildSuccess();
+    }
+
     @RequestAuth(strategy = RequestAuth.AuthStrategy.RefPrimaryOrMaintainer)
     @RequestMapping(value = "/dbChangeV2/retryGroup", method = RequestMethod.POST)
     public ResWebData<?> retryGroup(@Valid @RequestBody GovTicketV2GroupIdFO fo, HttpServletRequest request) {
@@ -135,6 +153,23 @@ public class GovTicketV2Controller {
         // permission stays RefPrimaryOrMaintainer (the retry entry's existing gate; the frontend
         // button VISIBILITY additionally keys on DM_GHOST_EXEC — N3, 裁决 #15).
         govTicketV2Service.retryGroup(puid, uid, fo.getGroupId(), fo.getDmlBatchResolution());
+        return ResWebDataUtils.buildSuccess();
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefPrimaryOrMaintainer)
+    @RequestMapping(value = "/dbChangeV2/adminRepair", method = RequestMethod.POST)
+    public ResWebData<?> adminRepair(@Valid @RequestBody com.clougence.clouddm.console.web.model.fo.govticket.GovTicketAdminRepairFO fo,
+                                     HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+        String reason = fo.getReason().trim();
+        if (fo.getGroupId() != null) {
+            govTicketAdminRepairService.repairGroup(puid, uid, fo.getGroupId(), fo.getAction(), reason);
+        } else if (fo.getTicketId() == null) {
+            throw new com.clougence.clouddm.api.common.exception.ErrorMessageException("ticketId or groupId is required");
+        } else {
+            govTicketAdminRepairService.repairTicket(puid, uid, fo.getTicketId(), fo.getAction(), reason);
+        }
         return ResWebDataUtils.buildSuccess();
     }
 
@@ -161,7 +196,7 @@ public class GovTicketV2Controller {
     public ResWebData<?> resubmit(@Valid @RequestBody GovTicketV2ResubmitFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         String uid = (String) request.getAttribute(RdpUserService.UID);
-        govTicketV2Service.resubmit(puid, uid, fo);
+        submissions.acceptRevision(puid, uid, fo, false);
         return ResWebDataUtils.buildSuccess();
     }
 }

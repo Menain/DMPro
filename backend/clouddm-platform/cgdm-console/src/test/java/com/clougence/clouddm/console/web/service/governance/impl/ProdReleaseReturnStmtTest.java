@@ -49,13 +49,10 @@ import com.clougence.clouddm.platform.dal.mapper.govticket.DmTicketDbStmtMapper;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseMapper;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseStmtMapper;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseStmtSchemaMapper;
-import com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
 import com.clougence.clouddm.platform.dal.model.dbchange.DmDbChangeEventDO;
-import com.clougence.clouddm.platform.dal.model.dbchange.GovEventType;
 import com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus;
 import com.clougence.clouddm.platform.dal.model.execution.DmExecAutoJobDO;
-import com.clougence.clouddm.platform.dal.model.govticket.DmTicketDbStmtDO;
 import com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO;
 import com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO;
 import com.clougence.clouddm.platform.dal.model.prodrelease.ProdReleaseStatus;
@@ -95,6 +92,12 @@ public class ProdReleaseReturnStmtTest {
     @Before
     public void setUp() {
         service = new ProdReleaseServiceImpl();
+        var authDal = mock(com.clougence.clouddm.platform.dal.access.AuthDal.class, RETURNS_DEEP_STUBS);
+        var operator = new com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO(); operator.setMaintainer(true);
+        when(authDal.userMapper().queryByUid(UID)).thenReturn(operator);
+        ReflectionTestUtils.setField(service, "authDal", authDal);
+        ReflectionTestUtils.setField(service, "sqlUnitJobAdapter",
+            mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class));
 
         // Set up DmTeamUtils static executionDal
         com.clougence.clouddm.platform.dal.access.ExecutionDal staticExecDal
@@ -112,6 +115,8 @@ public class ProdReleaseReturnStmtTest {
         prodReleaseDal = mock(ProdReleaseDal.class);
         releaseMapper = mock(DmProdReleaseMapper.class);
         stmtMapper = mock(DmProdReleaseStmtMapper.class);
+        when(stmtMapper.queryByReleaseIdForUpdate(anyLong())).thenAnswer(call -> stmtMapper.queryByReleaseId(call.getArgument(0)));
+        when(stmtMapper.queryByIdForUpdate(anyLong())).thenAnswer(call -> stmtMapper.queryById(call.getArgument(0)));
         schemaMapper = mock(DmProdReleaseStmtSchemaMapper.class);
         when(prodReleaseDal.releaseMapper()).thenReturn(releaseMapper);
         when(prodReleaseDal.stmtMapper()).thenReturn(stmtMapper);
@@ -126,6 +131,7 @@ public class ProdReleaseReturnStmtTest {
 
         approvalDal = mock(ApprovalDal.class);
         approvalMapper = mock(DmApprovalMapper.class);
+        when(approvalMapper.selectByIdForUpdate(anyLong())).thenAnswer(invocation -> approvalMapper.queryById(invocation.getArgument(0)));
         when(approvalDal.approvalMapper()).thenReturn(approvalMapper);
 
         approvalStateService = mock(ApprovalStateService.class);
@@ -168,48 +174,75 @@ public class ProdReleaseReturnStmtTest {
     }
 
     @Test
-    public void returnStmt_failedStmt_executingRelease_succeeds() {
+    public void durableReturnRetainsOriginalSnapshotAndApproval() {
+        var stmt = buildReleaseStmt(600L, 610L, "FAILED", 200L, 100L);
+        when(stmtMapper.queryById(600L)).thenReturn(stmt);
+        when(releaseMapper.selectByIdForUpdate(610L)).thenReturn(buildRelease(610L, ProdReleaseStatus.PARTIAL_FAILED));
+        var source = new DmApprovalDO(); source.setPrimaryUid(PUID); source.setOwnerUid(UID);
+        when(approvalMapper.queryById(100L)).thenReturn(source);
+        when(stmtMapper.queryByReleaseIdForUpdate(610L)).thenReturn(List.of(stmt));
+        when(releaseStateMachine.transit(610L, Set.of(ProdReleaseStatus.PARTIAL_FAILED), ProdReleaseStatus.REVISING)).thenReturn(true);
+        var adapter = (com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter)
+            ReflectionTestUtils.getField(service, "sqlUnitJobAdapter");
+        var plan = new com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO();
+        plan.setStatus("FAILED");
+        when(adapter.forRelease(stmt)).thenReturn(plan);
+        var states = mock(com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService.class);
+        var view = new com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionViewVO();
+        var failed = new com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionUnitViewVO(); failed.setStatus("FAILED");
+        view.setUnits(List.of(failed)); when(states.view(plan)).thenReturn(view);
+        ReflectionTestUtils.setField(service, "sqlExecutionStates", states);
+        var fo = new ProdReleaseReturnStmtFO(); fo.setStmtId(600L); fo.setReason("fix SQL");
+        service.returnStmt(PUID, UID, fo);
+        verify(stmtMapper).updateExecStatus(600L, "REVISION", "fix SQL");
+        verify(stmtMapper, never()).deleteByStmtId(anyLong());
+        verify(schemaMapper, never()).deleteByReleaseStmtId(anyLong());
+        verifyNoInteractions(approvalStateService, autoExecService, ticketStmtMapper);
+    }
+
+    @Test(expected = ErrorMessageException.class)
+    public void applicantCannotReturnWhileAnotherDatabaseIsExecuting() {
+        var stmt = buildReleaseStmt(600L, 610L, "FAILED", 200L, 100L);
+        var running = buildReleaseStmt(601L, 610L, "EXECUTING", 201L, 101L);
+        when(stmtMapper.queryById(600L)).thenReturn(stmt);
+        when(stmtMapper.queryByReleaseIdForUpdate(610L)).thenReturn(List.of(stmt, running));
+        when(releaseMapper.selectByIdForUpdate(610L)).thenReturn(buildRelease(610L, ProdReleaseStatus.PARTIAL_FAILED));
+        var source = new DmApprovalDO(); source.setPrimaryUid(PUID); source.setOwnerUid(UID);
+        when(approvalMapper.queryById(100L)).thenReturn(source);
+        var adapter = (com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter) ReflectionTestUtils.getField(service, "sqlUnitJobAdapter");
+        var plan = new com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO(); plan.setStatus("FAILED");
+        when(adapter.forRelease(stmt)).thenReturn(plan);
+        var states = mock(com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService.class);
+        var view = new com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionViewVO();
+        var failed = new com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionUnitViewVO(); failed.setStatus("FAILED");
+        view.setUnits(List.of(failed)); when(states.view(plan)).thenReturn(view);
+        ReflectionTestUtils.setField(service, "sqlExecutionStates", states);
+        var fo = new ProdReleaseReturnStmtFO(); fo.setStmtId(600L); fo.setReason("too early");
+        service.returnStmt(PUID, UID, fo);
+    }
+
+    @Test
+    public void legacyReturnIsRejectedAndNeverReopensTheFinishedSourceTicket() {
         long stmtId = 600L;
         long releaseId = 610L;
-        long sourceStmtId = 200L;
-        long sourceTicketId = 100L;
-
-        DmProdReleaseStmtDO stmt = buildReleaseStmt(stmtId, releaseId, "FAILED", sourceStmtId, sourceTicketId);
+        DmProdReleaseStmtDO stmt = buildReleaseStmt(stmtId, releaseId, "FAILED", 200L, 100L);
         when(stmtMapper.queryById(stmtId)).thenReturn(stmt);
-
-        DmProdReleaseDO release = buildRelease(releaseId, ProdReleaseStatus.EXECUTING);
-        when(releaseMapper.selectByIdForUpdate(releaseId)).thenReturn(release);
+        when(releaseMapper.selectByIdForUpdate(releaseId)).thenReturn(buildRelease(releaseId, ProdReleaseStatus.EXECUTING));
         when(autoJobMapper.queryByDependOnReleaseStmtId(stmtId)).thenReturn(null);
-
-        // Source ticket + stmt
-        DmApprovalDO sourceTicket = new DmApprovalDO();
-        sourceTicket.setId(sourceTicketId);
-        sourceTicket.setOwnerUid(UID); // actor == owner → IM notify skipped
-        sourceTicket.setTicketStatus(ApprovalStatus.FINISHED);
-        when(approvalMapper.queryById(sourceTicketId)).thenReturn(sourceTicket);
-
-        DmTicketDbStmtDO sourceStmt = new DmTicketDbStmtDO();
-        sourceStmt.setId(sourceStmtId);
-        sourceStmt.setTicketId(sourceTicketId);
-        when(ticketStmtMapper.queryById(sourceStmtId)).thenReturn(sourceStmt);
-
-        // Aggregation: remaining stmts (none or all SUCCESS) → DONE
-        when(stmtMapper.queryByReleaseId(releaseId)).thenReturn(java.util.Collections.emptyList());
 
         ProdReleaseReturnStmtFO fo = new ProdReleaseReturnStmtFO();
         fo.setStmtId(stmtId);
         fo.setReason("fix SQL text");
-        service.returnStmt(PUID, UID, fo);
+        try {
+            service.returnStmt(PUID, UID, fo);
+            fail("Expected legacy return rejection");
+        } catch (ErrorMessageException expected) {
+            // the release never writes back to the source ticket
+        }
 
-        // Six-step sequence verification
-        verify(stmtMapper).deleteByStmtId(stmtId);
-        verify(schemaMapper).deleteByReleaseStmtId(stmtId);
-        verify(ticketStmtMapper).updateExecStatus(eq(sourceStmtId), eq("FAILED"), contains("Returned from release"));
-        verify(approvalStateService).updateApprovalStatus(eq(sourceTicketId), eq(ApprovalStatus.REVISION), anyString());
-        verify(eventMapper).insert(argThat((DmDbChangeEventDO e) ->
-            e != null && GovEventType.RELEASE_STMT_RETURNED.name().equals(e.getEventType())
-                && UID.equals(e.getOperatorUid())
-                && !"SYSTEM".equals(e.getOperatorUid())));
+        verifyNoInteractions(ticketStmtMapper);
+        verify(approvalStateService, never()).updateApprovalStatus(anyLong(), any(), any());
+        verify(stmtMapper, never()).updateExecStatus(anyLong(), anyString(), any());
     }
 
     @Test
@@ -274,148 +307,6 @@ public class ProdReleaseReturnStmtTest {
             // ok
         }
         verify(stmtMapper, never()).deleteByStmtId(anyLong());
-    }
-
-    @Test
-    public void returnStmt_aggregation_remainingAllSuccess_dones() {
-        long stmtId = 604L;
-        long releaseId = 614L;
-        DmProdReleaseStmtDO stmt = buildReleaseStmt(stmtId, releaseId, "FAILED", 204L, 104L);
-        when(stmtMapper.queryById(stmtId)).thenReturn(stmt);
-
-        DmProdReleaseDO release = buildRelease(releaseId, ProdReleaseStatus.EXECUTING);
-        when(releaseMapper.selectByIdForUpdate(releaseId)).thenReturn(release);
-        when(autoJobMapper.queryByDependOnReleaseStmtId(stmtId)).thenReturn(null);
-
-        DmApprovalDO sourceTicket = new DmApprovalDO();
-        sourceTicket.setId(104L);
-        sourceTicket.setOwnerUid(UID); // actor == owner → IM notify skipped
-        sourceTicket.setTicketStatus(ApprovalStatus.FINISHED);
-        when(approvalMapper.queryById(104L)).thenReturn(sourceTicket);
-
-        DmTicketDbStmtDO sourceStmt = new DmTicketDbStmtDO();
-        sourceStmt.setId(204L);
-        sourceStmt.setTicketId(104L);
-        when(ticketStmtMapper.queryById(204L)).thenReturn(sourceStmt);
-
-        // Remaining: one SUCCESS stmt
-        DmProdReleaseStmtDO successStmt = buildReleaseStmt(700L, releaseId, "SUCCESS", 205L, 105L);
-        when(stmtMapper.queryByReleaseId(releaseId)).thenReturn(List.of(successStmt));
-
-        ProdReleaseReturnStmtFO fo = new ProdReleaseReturnStmtFO();
-        fo.setStmtId(stmtId);
-        service.returnStmt(PUID, UID, fo);
-
-        // All terminal (SUCCESS only) → DONE
-        verify(releaseStateMachine).transit(eq(releaseId),
-            eq(Set.of(ProdReleaseStatus.EXECUTING)), eq(ProdReleaseStatus.DONE));
-    }
-
-    @Test
-    public void returnStmt_aggregation_hasExecuting_noOp() {
-        long stmtId = 605L;
-        long releaseId = 615L;
-        DmProdReleaseStmtDO stmt = buildReleaseStmt(stmtId, releaseId, "FAILED", 206L, 106L);
-        when(stmtMapper.queryById(stmtId)).thenReturn(stmt);
-
-        DmProdReleaseDO release = buildRelease(releaseId, ProdReleaseStatus.EXECUTING);
-        when(releaseMapper.selectByIdForUpdate(releaseId)).thenReturn(release);
-        when(autoJobMapper.queryByDependOnReleaseStmtId(stmtId)).thenReturn(null);
-
-        DmApprovalDO sourceTicket = new DmApprovalDO();
-        sourceTicket.setId(106L);
-        sourceTicket.setOwnerUid(UID); // actor == owner → IM notify skipped
-        sourceTicket.setTicketStatus(ApprovalStatus.FINISHED);
-        when(approvalMapper.queryById(106L)).thenReturn(sourceTicket);
-
-        DmTicketDbStmtDO sourceStmt = new DmTicketDbStmtDO();
-        sourceStmt.setId(206L);
-        sourceStmt.setTicketId(106L);
-        when(ticketStmtMapper.queryById(206L)).thenReturn(sourceStmt);
-
-        // Remaining: one EXECUTING stmt (not terminal)
-        DmProdReleaseStmtDO executingStmt = buildReleaseStmt(701L, releaseId, "EXECUTING", 207L, 107L);
-        when(stmtMapper.queryByReleaseId(releaseId)).thenReturn(List.of(executingStmt));
-
-        ProdReleaseReturnStmtFO fo = new ProdReleaseReturnStmtFO();
-        fo.setStmtId(stmtId);
-        service.returnStmt(PUID, UID, fo);
-
-        // Not all terminal → no transit
-        verify(releaseStateMachine, never()).transit(anyLong(), anySet(), any());
-    }
-
-    @Test
-    public void returnStmt_partialFailedRelease_remainingAllSuccess_dones() {
-        long stmtId = 607L;
-        long releaseId = 617L;
-        DmProdReleaseStmtDO stmt = buildReleaseStmt(stmtId, releaseId, "FAILED", 209L, 109L);
-        when(stmtMapper.queryById(stmtId)).thenReturn(stmt);
-
-        // Release is PARTIAL_FAILED (not EXECUTING) — the critical edge case
-        DmProdReleaseDO release = buildRelease(releaseId, ProdReleaseStatus.PARTIAL_FAILED);
-        when(releaseMapper.selectByIdForUpdate(releaseId)).thenReturn(release);
-        when(autoJobMapper.queryByDependOnReleaseStmtId(stmtId)).thenReturn(null);
-
-        DmApprovalDO sourceTicket = new DmApprovalDO();
-        sourceTicket.setId(109L);
-        sourceTicket.setOwnerUid(UID); // actor == owner → IM notify skipped
-        sourceTicket.setTicketStatus(ApprovalStatus.FINISHED);
-        when(approvalMapper.queryById(109L)).thenReturn(sourceTicket);
-
-        DmTicketDbStmtDO sourceStmt = new DmTicketDbStmtDO();
-        sourceStmt.setId(209L);
-        sourceStmt.setTicketId(109L);
-        when(ticketStmtMapper.queryById(209L)).thenReturn(sourceStmt);
-
-        // Remaining: one SUCCESS stmt
-        DmProdReleaseStmtDO successStmt = buildReleaseStmt(702L, releaseId, "SUCCESS", 210L, 110L);
-        when(stmtMapper.queryByReleaseId(releaseId)).thenReturn(List.of(successStmt));
-
-        ProdReleaseReturnStmtFO fo = new ProdReleaseReturnStmtFO();
-        fo.setStmtId(stmtId);
-        service.returnStmt(PUID, UID, fo);
-
-        // Verify: PARTIAL_FAILED -> EXECUTING transit (fix for aggregation bug), then EXECUTING -> DONE
-        verify(releaseStateMachine).transit(eq(releaseId),
-            eq(Set.of(ProdReleaseStatus.PARTIAL_FAILED)), eq(ProdReleaseStatus.EXECUTING));
-        verify(releaseStateMachine).transit(eq(releaseId),
-            eq(Set.of(ProdReleaseStatus.EXECUTING)), eq(ProdReleaseStatus.DONE));
-    }
-
-    @Test
-    public void returnStmt_idempotent_secondReturnSameTicket() {
-        long stmtId = 606L;
-        long releaseId = 616L;
-        DmProdReleaseStmtDO stmt = buildReleaseStmt(stmtId, releaseId, "FAILED", 208L, 108L);
-        when(stmtMapper.queryById(stmtId)).thenReturn(stmt);
-
-        DmProdReleaseDO release = buildRelease(releaseId, ProdReleaseStatus.EXECUTING);
-        when(releaseMapper.selectByIdForUpdate(releaseId)).thenReturn(release);
-        when(autoJobMapper.queryByDependOnReleaseStmtId(stmtId)).thenReturn(null);
-
-        // Source ticket is ALREADY in REVISION (returned from a previous stmt)
-        DmApprovalDO sourceTicket = new DmApprovalDO();
-        sourceTicket.setId(108L);
-        sourceTicket.setOwnerUid(UID); // actor == owner → IM notify skipped
-        sourceTicket.setTicketStatus(ApprovalStatus.REVISION);
-        when(approvalMapper.queryById(108L)).thenReturn(sourceTicket);
-
-        DmTicketDbStmtDO sourceStmt = new DmTicketDbStmtDO();
-        sourceStmt.setId(208L);
-        sourceStmt.setTicketId(108L);
-        when(ticketStmtMapper.queryById(208L)).thenReturn(sourceStmt);
-
-        when(stmtMapper.queryByReleaseId(releaseId)).thenReturn(java.util.Collections.emptyList());
-
-        ProdReleaseReturnStmtFO fo = new ProdReleaseReturnStmtFO();
-        fo.setStmtId(stmtId);
-        service.returnStmt(PUID, UID, fo);
-
-        // Ticket stays at REVISION (no second updateApprovalStatus call for REVISION)
-        verify(approvalStateService, never()).updateApprovalStatus(eq(108L), eq(ApprovalStatus.REVISION), any());
-        // But group is still set to FAILED + exec_detail
-        verify(ticketStmtMapper).updateExecStatus(eq(208L), eq("FAILED"), anyString());
     }
 
     // ==================== helpers ====================

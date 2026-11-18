@@ -1,41 +1,32 @@
 <template>
   <div class="page-shell lock-analysis">
-    <div class="page-shell__body">
-      <section class="page-section">
-        <div class="lock-toolbar">
-          <div class="lock-toolbar__filters">
-            <Select
-              v-model="selectedDsId"
-              filterable
-              clearable
-              :placeholder="$t('suo-xuan-shi-shi-li')"
-              style="width: 240px"
-              @on-change="handleDsChange"
-            >
-              <Option v-for="inst in instanceList" :key="inst.dsId" :value="inst.dsId" :label="inst.dsName">
-                {{ inst.dsName }}
-              </Option>
-            </Select>
-          </div>
-          <div class="lock-toolbar__actions">
-            <span class="lock-toolbar__auto-refresh">
-              <i-switch v-model="autoRefresh" size="small" @on-change="handleAutoRefreshChange" />
-              <span class="lock-toolbar__auto-refresh-label">{{ $t('suo-zi-dong-shua-xin') }}</span>
-            </span>
-            <Button type="primary" ghost :disabled="!selectedDsId" :loading="listLoading" @click="loadOverview()">
-              <CustomIcon type="icon-v2-Refresh" />
-              {{ $t('shua-xin') }}
-            </Button>
-          </div>
-        </div>
+    <TableListLayout :show-footer="false" sectioned>
+      <template #left>
+        <Select v-model="selectedDsId" filterable clearable :placeholder="$t('suo-xuan-shi-shi-li')" style="width: 240px" @on-change="handleDsChange">
+          <Option v-for="inst in instanceList" :key="inst.dsId" :value="inst.dsId" :label="inst.dsName">
+            {{ inst.dsName }}
+          </Option>
+        </Select>
+      </template>
+      <template #right>
+        <span class="lock-toolbar__auto-refresh">
+          <i-switch v-model="autoRefresh" size="small" @on-change="handleAutoRefreshChange" />
+          <span class="lock-toolbar__auto-refresh-label">{{ $t('suo-zi-dong-shua-xin') }}</span>
+        </span>
+        <Button type="primary" ghost :disabled="!selectedDsId" :loading="listLoading" @click="loadOverview()">
+          {{ $t('shua-xin') }}
+        </Button>
+      </template>
 
+      <template #summary>
         <div v-if="instanceList.length === 0 && !instanceLoading" class="lock-empty-hint">
           {{ $t('suo-shi-li-kong-ti-shi') }}
         </div>
 
         <!-- Already-translated backend text (PG account lacking pg_monitor); MySQL branch is always null. -->
         <Alert v-if="privilegeHint" type="warning" class="lock-privilege-hint">{{ privilegeHint }}</Alert>
-
+      </template>
+      <template #table>
         <!-- block 1: lock waits -->
         <div class="lock-block">
           <div class="page-section__title">{{ $t('suo-suo-deng-dai') }}</div>
@@ -43,7 +34,6 @@
           <Table
             size="small"
             border
-            stripe
             :loading="listLoading"
             :columns="waitColumns"
             :data="pagedLockWaits"
@@ -111,7 +101,7 @@
         <div class="lock-block">
           <div class="page-section__title">{{ $t('suo-yun-xing-zhong-shi-wu') }}</div>
           <Alert v-if="partialErrors.transactions" type="warning" class="lock-block-alert">{{ partialErrors.transactions }}</Alert>
-          <Table size="small" border stripe :loading="listLoading" :columns="trxColumns" :data="pagedTransactions" :row-class-name="trxRowClassName">
+          <Table size="small" border :loading="listLoading" :columns="trxColumns" :data="pagedTransactions" :row-class-name="trxRowClassName">
             <template #threadPid="{ row }">
               <span class="lock-pid-cell">
                 <span>{{ cellOrDash(row.threadPid) }}</span>
@@ -161,13 +151,14 @@
             </Panel>
           </Collapse>
         </div>
-      </section>
-    </div>
+      </template>
+    </TableListLayout>
     <sql-hover-popover ref="sqlPop" />
   </div>
 </template>
 
 <script>
+import TableListLayout from '@/layout/TableListLayout';
 import copyMixin from '@/mixins/copyMixin';
 import SqlHoverPopover from '@/components/widgets/SqlHoverPopover.vue';
 
@@ -178,7 +169,7 @@ const TEXT_POPTIP_MIN_LEN = 80;
 
 export default {
   name: 'LockAnalysis',
-  components: { SqlHoverPopover },
+  components: { SqlHoverPopover, TableListLayout },
   mixins: [copyMixin],
   data() {
     return {
@@ -478,25 +469,6 @@ export default {
 </script>
 
 <style lang="less" scoped>
-.lock-toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.lock-toolbar__filters {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.lock-toolbar__actions {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
 .lock-toolbar__auto-refresh {
   display: inline-flex;
   align-items: center;
@@ -518,7 +490,9 @@ export default {
 }
 // Flat layout: blocks are separated by title + gap, no wireframe cards (ui-layout-consistency skill).
 .lock-block {
-  margin-top: 24px;
+  & + .lock-block {
+    margin-top: 24px;
+  }
 
   .page-section__title {
     font-size: 16px;
@@ -573,6 +547,7 @@ export default {
   margin-top: 16px;
   display: flex;
   justify-content: flex-end;
+  overflow-x: auto;
 }
 .lock-deadlock-title {
   font-size: 16px;

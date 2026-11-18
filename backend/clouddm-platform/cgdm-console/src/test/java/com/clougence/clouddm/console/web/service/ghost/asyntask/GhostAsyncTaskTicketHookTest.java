@@ -85,6 +85,45 @@ public class GhostAsyncTaskTicketHookTest {
     // ==================== ticket-bound terminal branches ====================
 
     @Test
+    public void queuedTaskWaitsWithoutTestingForAMissingToolSession() {
+        GhostAsyncTaskConfig cfg = ticketBoundConfig("QUEUED");
+        cfg.setDispatchState("QUEUED");
+        when(ghostService.dispatchQueuedTask(USER_ID, SESSION_ID)).thenReturn(status("QUEUED", null, "waiting"));
+        run(cfg);
+        assertEquals(ScheduleTask.TaskStatus.Delay, ReflectionTestUtils.getField(task, "status"));
+        verify(ghostService, never()).hasSession(anyString(), anyString());
+        verifyNoInteractions(completion);
+    }
+
+    @Test
+    public void launchFailureWritesTicketFailureWithoutRetryingTheLaunch() {
+        GhostAsyncTaskConfig cfg = ticketBoundConfig("QUEUED");
+        cfg.setDispatchState("QUEUED");
+        when(ghostService.dispatchQueuedTask(USER_ID, SESSION_ID)).thenReturn(status("FAILED", "launch failed", "launch failed"));
+        run(cfg);
+        verify(completion).onGhostTerminal(TICKET_ID, GROUP_ID, (Integer) null, false, "launch failed");
+        assertEquals(ScheduleTask.TaskStatus.Failed, ReflectionTestUtils.getField(task, "status"));
+        // Failed/unknown launch cleanup is owned by admission; do not erase its reservation.
+        verify(ghostService, never()).releaseSessionQuietly(anyString(), anyString());
+    }
+
+    @Test
+    public void persistedLaunchStateOverridesSchedulersInitialQueuedSnapshot() {
+        GhostAsyncTaskConfig original = ticketBoundConfig("QUEUED");
+        original.setDispatchState("QUEUED");
+        GhostAsyncTaskConfig launched = ticketBoundConfig("RUNNING");
+        launched.setDispatchState("LAUNCHED");
+        DmExecAsyncTaskDO persisted = new DmExecAsyncTaskDO();
+        persisted.setConfigData(JsonUtils.toJson(launched));
+        ExecutionDal dal = (ExecutionDal) ReflectionTestUtils.getField(task, "executionDal");
+        when(dal.asyncTaskMapper().queryByBiz(SESSION_ID, "GHOST")).thenReturn(persisted);
+        when(ghostService.tailStatusForTask(USER_ID, SESSION_ID)).thenReturn(status("RUNNING", null, "copying"));
+        run(original);
+        assertEquals(ScheduleTask.TaskStatus.Delay, ReflectionTestUtils.getField(task, "status"));
+        verify(ghostService, never()).dispatchQueuedTask(anyString(), anyString());
+    }
+
+    @Test
     public void completed_ticketBound_hooksSuccess_thenTaskFinishes() {
         when(ghostService.tailStatusForTask(USER_ID, SESSION_ID)).thenReturn(status("COMPLETED", null, null));
 

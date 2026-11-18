@@ -54,18 +54,21 @@ import com.clougence.clouddm.platform.dal.access.AuthDal;
 import com.clougence.clouddm.platform.dal.access.PermGroupDal;
 import com.clougence.clouddm.platform.dal.access.SystemDal;
 import com.clougence.clouddm.platform.dal.mapper.auth.DmAuthCsrfTokenMapper;
+import com.clougence.clouddm.platform.dal.mapper.auth.DmAuthUserMapper;
 import com.clougence.clouddm.platform.dal.mapper.dingdept.DmDingtalkDeptMapper;
 import com.clougence.clouddm.platform.dal.mapper.dingdept.DmPermGroupDeptMapper;
 import com.clougence.clouddm.platform.dal.mapper.permpgroup.DmPermGroupMapper;
 import com.clougence.clouddm.platform.dal.mapper.permpgroup.DmPermGroupMemberMapper;
 import com.clougence.clouddm.platform.dal.model.ResourceType;
 import com.clougence.clouddm.platform.dal.model.auth.DmAuthCsrfTokenDO;
+import com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO;
 import com.clougence.clouddm.platform.dal.model.monitor.AuditChannel;
 import com.clougence.clouddm.platform.dal.model.monitor.AuditType;
 import com.clougence.clouddm.platform.dal.model.monitor.SecurityLevel;
 import com.clougence.clouddm.platform.dal.model.permpgroup.DmPermGroupDO;
 import com.clougence.clouddm.platform.dal.model.permpgroup.PermGroupStatus;
 import com.clougence.clouddm.sdk.service.config.UserData;
+import com.clougence.clouddm.console.web.util.DingtalkIdentitySync;
 import com.clougence.rdp.service.RdpOpAuditService;
 import com.clougence.rdp.service.model.AuditChainMO;
 
@@ -110,6 +113,72 @@ import com.clougence.rdp.service.model.AuditChainMO;
  * no mockStatic.
  */
 public class DeptPermGroupAutoGrantTest {
+
+    @Test
+    public void releaseIdentity_usesFirstBridgeValidDepartment() {
+        assertEquals("123", ReflectionTestUtils.invokeMethod(DingtalkIdentitySync.class, "firstValidDeptId", "-1,bad,123,456"));
+        assertNull(ReflectionTestUtils.invokeMethod(DingtalkIdentitySync.class, "firstValidDeptId", "-1,abc,0"));
+        assertEquals("456", ReflectionTestUtils.invokeMethod(DingtalkIdentitySync.class, "firstValidDeptId", "9223372036854775808,456"));
+    }
+
+    @Test
+    public void releaseIdentity_updatesChangedDepartmentOnly() {
+        AuthDal authDal = mock(AuthDal.class);
+        DmAuthUserMapper userMapper = mock(DmAuthUserMapper.class);
+        when(authDal.userMapper()).thenReturn(userMapper);
+        DmAuthUserDO storedUser = new DmAuthUserDO();
+        storedUser.setDingtalkUserId("ding-user");
+        storedUser.setDingtalkDeptId("100");
+        when(userMapper.queryByUid(NEW_UID)).thenReturn(storedUser);
+        DingtalkIdentitySync sync = new DingtalkIdentitySync();
+        ReflectionTestUtils.setField(sync, "authDal", authDal);
+        UserData data = new UserData();
+        data.setDingtalkUserId("ding-user");
+        data.setDeptIds("200,300");
+
+        sync.sync(NEW_UID, data);
+
+        verify(userMapper).updateDingtalkIdentity(NEW_UID, null, "200");
+    }
+
+    @Test
+    public void releaseIdentity_unchangedOrMissingClaimsDoNotUpdateAccount() {
+        AuthDal authDal = mock(AuthDal.class);
+        DmAuthUserMapper userMapper = mock(DmAuthUserMapper.class);
+        when(authDal.userMapper()).thenReturn(userMapper);
+        DmAuthUserDO storedUser = new DmAuthUserDO();
+        storedUser.setDingtalkUserId("ding-user");
+        storedUser.setDingtalkDeptId("100");
+        when(userMapper.queryByUid(NEW_UID)).thenReturn(storedUser);
+        DingtalkIdentitySync sync = new DingtalkIdentitySync();
+        ReflectionTestUtils.setField(sync, "authDal", authDal);
+        UserData unchanged = new UserData();
+        unchanged.setDingtalkUserId("ding-user");
+        unchanged.setDeptIds("100");
+        sync.sync(NEW_UID, unchanged);
+        sync.sync(NEW_UID, new UserData());
+
+        verify(userMapper, never()).updateDingtalkIdentity(anyString(), any(), any());
+    }
+
+    @Test
+    public void releaseIdentity_changedUserIdKeepsDepartmentWhenClaimMissing() {
+        AuthDal authDal = mock(AuthDal.class);
+        DmAuthUserMapper userMapper = mock(DmAuthUserMapper.class);
+        when(authDal.userMapper()).thenReturn(userMapper);
+        DmAuthUserDO storedUser = new DmAuthUserDO();
+        storedUser.setDingtalkUserId("old-user");
+        storedUser.setDingtalkDeptId("100");
+        when(userMapper.queryByUid(NEW_UID)).thenReturn(storedUser);
+        DingtalkIdentitySync sync = new DingtalkIdentitySync();
+        ReflectionTestUtils.setField(sync, "authDal", authDal);
+        UserData data = new UserData();
+        data.setDingtalkUserId("new-user");
+
+        sync.sync(NEW_UID, data);
+
+        verify(userMapper).updateDingtalkIdentity(NEW_UID, "new-user", null);
+    }
 
     private static final String PUID           = "9999999999999999";
     private static final String NEW_UID        = "u-new-1";
@@ -504,6 +573,15 @@ public class DeptPermGroupAutoGrantTest {
         ArgumentCaptor<List<String>> deptCaptor = ArgumentCaptor.forClass(List.class);
         verify(permGroupDeptMapper).listGroupIdsByDepts(eq(PUID), deptCaptor.capture());
         assertEquals(List.of("1079", "1080"), deptCaptor.getValue());
+    }
+
+    @Test
+    public void carryThrough_preservesDingtalkUserIdAcrossProvisioningReplay() {
+        UserData replay = new UserData();
+        DmAuthCsrfTokenDO row = new DmAuthCsrfTokenDO();
+        row.setDingtalkUserId("ding-user-001");
+        assertTrue(restoreCarryThrough(replay, row));
+        assertEquals("ding-user-001", replay.getDingtalkUserId());
     }
 
     @Test

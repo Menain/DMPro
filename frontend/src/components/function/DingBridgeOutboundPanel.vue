@@ -3,7 +3,7 @@
     <div class="ding-bridge-outbound__row">
       <span class="ding-bridge-outbound__label">{{ $t('ding-qiao-chu-zhan-zhuang-tai') }}</span>
       <Tag :color="statusTag">{{ statusI18nKey ? $t(statusI18nKey) : normalizedStatus }}</Tag>
-      <Button v-if="canReissue" type="primary" ghost size="small" :loading="reissuing" :disabled="!reissueAllowed" @click="$emit('reissue')">
+      <Button v-if="canReissue" type="primary" ghost size="small" :loading="reissuing" :disabled="!reissueAllowed" @click="handleReissue">
         {{ $t('ding-qiao-chong-xin-fa-qi') }}
       </Button>
     </div>
@@ -43,6 +43,7 @@ export default {
       default: ''
     },
     reissuing: Boolean,
+    disabled: Boolean,
     // 权限位由宿主页面判定(端点 = HIGH + RDP_WORKER_ORDER_REQUEST/APPROVE 任一,镜像后端注解)
     canReissue: Boolean
   },
@@ -58,7 +59,12 @@ export default {
       return BRIDGE_OUTBOUND_STATUS_I18N[this.normalizedStatus] || null;
     },
     reissueAllowed() {
-      return canReissueBridgeFlow(this.outboundStatus);
+      return !this.disabled && canReissueBridgeFlow(this.outboundStatus);
+    }
+  },
+  methods: {
+    handleReissue() {
+      if (this.reissueAllowed && !this.reissuing) this.$emit('reissue');
     }
   }
 };

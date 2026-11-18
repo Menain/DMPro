@@ -27,8 +27,8 @@ import lombok.Setter;
  * (/tickets/approve, /tickets/reject, /tickets/cancel).
  * <p>
  * {@code ticketId} is the dm_approval.id and routes by approBiz (DM_CHANGE / DM_PROD_RELEASE).
- * {@code approver}, {@code comment}, {@code externalFlowId} are all optional and degrade gracefully
- * when absent — they enrich the ticket activity log, approIdentity, and audit event.
+ * Approver/comment are optional. Release reject/cancel require externalFlowId and externalRound;
+ * standalone-ticket commands retain the legacy tolerant field contract.
  */
 @Getter
 @Setter

@@ -69,7 +69,11 @@ public class TaskHeartbeatReport implements Runnable {
             case ONLINE:
             case WAIT_TO_ONLINE:
             case ABNORMAL: {
-                log.info("receive state is " + state + ",heartbeat success.");
+                if (state == WorkerState.ABNORMAL) {
+                    log.warn("receive state is ABNORMAL, attempting to restore ONLINE state.");
+                } else {
+                    log.debug("receive state is {}, heartbeat success.", state);
+                }
                 if (state != WorkerState.ONLINE) {
                     this.statusRService.reportStatus(this.identity(), now, WorkerState.ONLINE);
                 }
@@ -78,7 +82,7 @@ public class TaskHeartbeatReport implements Runnable {
             }
             case NOT_EXIST:
             case OFFLINE:
-                log.info("receive state is OFFLINE.try to exist.");
+                log.warn("receive state is OFFLINE.try to exist.");
                 ReportUtils.existSystem();
                 break;
             default:

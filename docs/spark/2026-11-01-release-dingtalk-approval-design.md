@@ -10,16 +10,16 @@
 
 ## 已确认的业务规则
 
-1. OIDC access_token 中的 oauth_DingTalk_id 是钉钉审批 originatorUserId 所需的 userId。OpenCDM 自动保存到对应账号。
+1. OIDC access_token 中的 dingtalk_userid 是钉钉审批 originatorUserId 所需的 userId。OpenCDM 自动保存到对应账号。
 2. dingtalk_dept_ids 可能有多个值。按现有 DingDeptClaimParser 的解析顺序，跳过空值、根部门哨兵 -1 及不满足桥接数字格式的值，自动取第一个有效部门。申请人只填写变更说明；页面和 Open API 不接收部门选择值。此规则覆盖此前讨论的人工选择和 Open API 传 deptId 方案。
-3. 每张源工单的缺失或无法解析的风险等级按 LOW 参与比较；发布单取本轮最终工单集合的最高级，全部缺失时也是 LOW。重提重新计算。映射为 LOW→低、MEDIUM→中、HIGH→高、CRITICAL→紧急；模板选项须与映射值一致。
+3. 每张源工单的缺失或无法解析的风险等级按 LOW 参与比较；发布单取本轮最终工单集合的最高级，全部缺失时也是 LOW。重提重新计算。映射为 LOW→低、MEDIUM→中、HIGH→高、CRITICAL→极高；模板选项须与映射值一致。
 4. 需要发起钉钉流程时，账号缺钉钉 userId 或有效部门，或变更说明为空，创建或重提前明确报错。skipOutbound=true 不受钉钉身份和变更说明必填约束；若提供说明仍保存。桥接创建失败不回滚已创建的本地发布单。
 
 ## 方案
 
 ### OIDC 身份同步
 
-从同一次 OIDC code exchange 的 access_token 读取 oauth_DingTalk_id，并沿 UserData、首次建号服务端一次性 carry-through、已有账号回调登录路径传递。access_token 可能是非 JWT；解析失败不阻断登录，诊断不得记录 token 原文。不能用 sub、unionId 或 OpenCDM UID 猜测钉钉 userId。
+从同一次 OIDC code exchange 的 access_token 读取 dingtalk_userid，并沿 UserData、首次建号服务端一次性 carry-through、已有账号回调登录路径传递。access_token 可能是非 JWT；解析失败不阻断登录，诊断不得记录 token 原文。不能用 sub、unionId 或 OpenCDM UID 猜测钉钉 userId。
 
 新增 Flyway migration，为 dm_auth_user 增加可空的钉钉 userId 和首个有效部门 ID 字段，同步实体、mapper 和账号读取路径。部门字典和权限组逻辑保持原有职责。有效 claim 到达时同步；claim 缺失时不清空旧值。前端和 Open API 无权直接写身份字段。若有序部门列表的第一个有效值发生变化，后续新审批轮次使用新值；既有轮次使用本轮快照。
 

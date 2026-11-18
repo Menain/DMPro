@@ -22,4 +22,6 @@ public interface AutoExecJobManager {
     void submit(AutoExecJobDTO job);
 
     void pauseJob(Long jobId) throws Exception;
+
+    void pauseReleaseJob(Long jobId);
 }

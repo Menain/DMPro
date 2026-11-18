@@ -123,6 +123,14 @@ public class WebConfigurer implements WebMvcConfigurer, WebSocketConfigurer {
     }
 
     @Bean
+    public FilterRegistrationBean<com.clougence.clouddm.console.web.global.handler.RequestTraceFilter> dmRequestTraceFilter() {
+        var registration = new FilterRegistrationBean<>(new com.clougence.clouddm.console.web.global.handler.RequestTraceFilter());
+        registration.addUrlPatterns("/api/*");
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 1);
+        return registration;
+    }
+
+    @Bean
     public WebSoInterceptor dmWebSoInterceptor() {
         return new WebSoInterceptor();
     }

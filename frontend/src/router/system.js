@@ -1,5 +1,11 @@
 export default [
   {
+    path: '/system/sqlExecution',
+    name: 'Sql_Execution',
+    component: () => import(/* webpackChunkName: "system-home" */ '@/views/system/SqlExecution'),
+    meta: { primaryOrMaintainerOnly: true }
+  },
+  {
     path: '/integrations/git',
     name: 'DMDevops',
     component: () => import(/* webpackChunkName: "system-datasource" */ '@/views/devops')
@@ -40,17 +46,16 @@ export default [
   {
     path: '/integrations/approval',
     name: 'DMApproval',
-    component: () => import(/* webpackChunkName: "system-approval" */ '@/views/system/approval/index')
+    component: () => import(/* webpackChunkName: "system-approval" */ '@/views/system/approval/bridge'),
+    meta: { requiredAuth: 'RDP_PRI_USER_KV_CONF_W' }
   },
   {
     path: '/integrations/approval/create',
-    name: 'DMApprovalCreate',
-    component: () => import(/* webpackChunkName: "system-approval" */ '@/views/system/approval/form')
+    redirect: '/integrations/approval'
   },
   {
     path: '/integrations/approval/:type/edit',
-    name: 'DMApprovalEdit',
-    component: () => import(/* webpackChunkName: "system-approval" */ '@/views/system/approval/form')
+    redirect: '/integrations/approval'
   },
   {
     path: '/integrations/im',
@@ -179,6 +184,12 @@ export default [
     name: 'Management_PermGroup_Detail',
     component: () => import(/* webpackChunkName: "system-perm-group" */ '@/views/system/permGroup/detail'),
     meta: { requiredAuth: 'RDP_PERM_GROUP_MANAGE' }
+  },
+  {
+    path: '/manager/projectOwnership',
+    name: 'Management_ProjectOwnership',
+    component: () => import('@/views/system/projectOwnership/index'),
+    meta: { primaryOrMaintainerOnly: true }
   },
   {
     path: '/manager/dbPair',

@@ -26,6 +26,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectMapper;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectGroupMapper;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectDO;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectGroupDO;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
@@ -155,6 +161,23 @@ public class ReleaseSegmentPropagateTest {
     @Before
     public void setUp() {
         service = new ProdReleaseServiceImpl();
+        ReflectionTestUtils.setField(service, "dingBridgeOutboundService",
+            mock(com.clougence.clouddm.console.web.component.bridge.DingBridgeOutboundService.class));
+        ReflectionTestUtils.setField(service, "sqlUnitJobAdapter",
+            mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class));
+        ProjectOwnershipService ownershipService = new ProjectOwnershipService();
+        DmGovProjectMapper ownershipProjectMapper = mock(DmGovProjectMapper.class);
+        DmGovProjectGroupMapper ownershipGroupMapper = mock(DmGovProjectGroupMapper.class);
+        DmGovProjectDO ownershipProject = new DmGovProjectDO();
+        ownershipProject.setId(1L); ownershipProject.setName("灵启项目"); ownershipProject.setEnabled(true);
+        DmGovProjectGroupDO ownershipGroup = new DmGovProjectGroupDO();
+        ownershipGroup.setId(11L); ownershipGroup.setProjectId(1L); ownershipGroup.setName("产品线A"); ownershipGroup.setEnabled(true);
+        when(ownershipProjectMapper.selectById(1L)).thenReturn(ownershipProject);
+        when(ownershipGroupMapper.selectById(11L)).thenReturn(ownershipGroup);
+        ReflectionTestUtils.setField(ownershipService, "projectMapper", ownershipProjectMapper);
+        ReflectionTestUtils.setField(ownershipService, "groupMapper", ownershipGroupMapper);
+        ReflectionTestUtils.setField(service, "ownershipService", ownershipService);
+
 
         // DmTeamUtils static executionDal (bizId generators)
         ExecutionDal staticExecDal = mock(ExecutionDal.class);
@@ -171,6 +194,12 @@ public class ReleaseSegmentPropagateTest {
         prodReleaseDal = mock(ProdReleaseDal.class);
         releaseMapper = mock(DmProdReleaseMapper.class);
         stmtMapper = mock(DmProdReleaseStmtMapper.class);
+        when(stmtMapper.queryByIdForUpdate(anyLong())).thenAnswer(call -> stmtMapper.queryById(call.getArgument(0)));
+        when(stmtMapper.queryByReleaseIdForUpdate(anyLong())).thenAnswer(call -> stmtMapper.queryByReleaseId(call.getArgument(0)));
+        var authDal = mock(com.clougence.clouddm.platform.dal.access.AuthDal.class, RETURNS_DEEP_STUBS);
+        var operator = new com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO(); operator.setMaintainer(true);
+        when(authDal.userMapper().queryByUid(UID)).thenReturn(operator);
+        ReflectionTestUtils.setField(service, "authDal", authDal);
         schemaMapper = mock(DmProdReleaseStmtSchemaMapper.class);
         segmentMapper = mock(DmProdReleaseStmtSegmentMapper.class);
         when(prodReleaseDal.releaseMapper()).thenReturn(releaseMapper);
@@ -187,7 +216,9 @@ public class ReleaseSegmentPropagateTest {
 
         approvalDal = mock(ApprovalDal.class);
         approvalMapper = mock(DmApprovalMapper.class);
+        when(approvalMapper.selectByIdForUpdate(anyLong())).thenAnswer(invocation -> approvalMapper.queryById(invocation.getArgument(0)));
         when(approvalDal.approvalMapper()).thenReturn(approvalMapper);
+        when(approvalMapper.selectByIdForUpdate(anyLong())).thenAnswer(invocation -> approvalMapper.queryById(invocation.getArgument(0)));
 
         dbPairDal = mock(DbPairDal.class);
         pairMapper = mock(DmDbPairMapper.class);
@@ -340,38 +371,6 @@ public class ReleaseSegmentPropagateTest {
     // ==================== cascade deletes (four paths) ====================
 
     @Test
-    public void returnStmt_cascadeDeletesManifestByReleaseStmtId() {
-        long stmtId = 600L;
-        long releaseId = 610L;
-        DmProdReleaseStmtDO stmt = buildReleaseStmt(stmtId, releaseId, "FAILED");
-        when(stmtMapper.queryById(stmtId)).thenReturn(stmt);
-        DmProdReleaseDO release = buildRelease(releaseId, ProdReleaseStatus.EXECUTING);
-        when(releaseMapper.selectByIdForUpdate(releaseId)).thenReturn(release);
-        when(autoJobMapper.queryByDependOnReleaseStmtId(stmtId)).thenReturn(null);
-
-        DmApprovalDO sourceTicket = new DmApprovalDO();
-        sourceTicket.setId(100L);
-        sourceTicket.setOwnerUid(UID); // actor == owner → IM notify skipped
-        sourceTicket.setTicketStatus(ApprovalStatus.FINISHED);
-        when(approvalMapper.queryById(100L)).thenReturn(sourceTicket);
-        DmTicketDbStmtDO sourceStmt = new DmTicketDbStmtDO();
-        sourceStmt.setId(200L);
-        sourceStmt.setTicketId(100L);
-        when(ticketStmtMapper.queryById(200L)).thenReturn(sourceStmt);
-        when(stmtMapper.queryByReleaseId(releaseId)).thenReturn(Collections.emptyList());
-
-        ProdReleaseReturnStmtFO fo = new ProdReleaseReturnStmtFO();
-        fo.setStmtId(stmtId);
-        fo.setReason("fix SQL text");
-        service.returnStmt(PUID, UID, fo);
-
-        // twin of the schema-table orphan cleanup (Step 3)
-        verify(schemaMapper).deleteByReleaseStmtId(stmtId);
-        verify(segmentMapper).deleteByReleaseStmtId(stmtId);
-        verify(segmentMapper, never()).deleteByReleaseId(anyLong());
-    }
-
-    @Test
     public void returnRelease_cascadeDeletesManifestByReleaseId() {
         long releaseId = 500L;
         DmProdReleaseDO release = buildRelease(releaseId, ProdReleaseStatus.APPROVING);
@@ -394,7 +393,7 @@ public class ReleaseSegmentPropagateTest {
     @Test
     public void handleRejected_cascadeDeletesManifestByReleaseId() {
         long releaseId = 700L;
-        when(releaseMapper.queryById(releaseId))
+        when(releaseMapper.selectByIdForUpdate(releaseId))
             .thenReturn(buildRelease(releaseId, ProdReleaseStatus.APPROVING));
         when(releaseStateMachine.transit(eq(releaseId),
             eq(Set.of(ProdReleaseStatus.APPROVING, ProdReleaseStatus.APPROVED)),
@@ -410,7 +409,7 @@ public class ReleaseSegmentPropagateTest {
     @Test
     public void handleCancelled_cascadeDeletesManifestByReleaseId() {
         long releaseId = 701L;
-        when(releaseMapper.queryById(releaseId))
+        when(releaseMapper.selectByIdForUpdate(releaseId))
             .thenReturn(buildRelease(releaseId, ProdReleaseStatus.APPROVING));
         when(releaseStateMachine.transit(eq(releaseId),
             eq(Set.of(ProdReleaseStatus.APPROVING, ProdReleaseStatus.APPROVED)),
@@ -547,6 +546,7 @@ public class ReleaseSegmentPropagateTest {
         ticket.setBizId("biz-" + ticketId);
         ticket.setTicketStatus(ApprovalStatus.FINISHED);
         ticket.setPrimaryUid(PUID);
+        ticket.setProjectGroupId(11L);
         ticket.setOwnerUid(UID);
         ticket.setGmtCreate(new Date());
         ApprovalMO mo = new ApprovalMO();
@@ -572,7 +572,6 @@ public class ReleaseSegmentPropagateTest {
         pair.setProdDbName("prod_db_a");
         pair.setStatus("ENABLED");
         when(pairMapper.selectById(300L)).thenReturn(pair);
-        when(releaseMapper.countActiveByProdDb(11L, "prod_db_a")).thenReturn(0);
 
         when(releaseMapper.insert(any(DmProdReleaseDO.class))).thenAnswer(inv -> {
             inv.getArgument(0, DmProdReleaseDO.class).setId(600L);

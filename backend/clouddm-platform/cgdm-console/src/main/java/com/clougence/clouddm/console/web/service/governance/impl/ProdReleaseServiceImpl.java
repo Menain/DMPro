@@ -15,6 +15,7 @@
  */
 package com.clougence.clouddm.console.web.service.governance.impl;
 
+import com.clougence.clouddm.console.web.component.governance.ReleaseExecutionPolicy;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
@@ -68,7 +69,10 @@ import com.clougence.clouddm.platform.dal.access.ProdReleaseDal;
 import com.clougence.clouddm.platform.dal.access.TicketDbStmtDal;
 import com.clougence.clouddm.platform.dal.mapper.datasource.DmDsMapper;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz;
+import com.clougence.clouddm.platform.dal.model.approval.ApprovalStage;
+import com.clougence.clouddm.platform.dal.model.approval.ApprovalProcessStatus;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus;
+import com.clougence.clouddm.platform.dal.model.approval.ApprovalType;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
 import com.clougence.clouddm.platform.dal.model.approval.SqlContentType;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
@@ -86,6 +90,8 @@ import com.clougence.utils.JsonUtils;
 import com.clougence.utils.StringUtils;
 import com.clougence.utils.format.DateFormatType;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 
@@ -104,6 +110,13 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
     private static final String SYSTEM_OPERATOR      = "SYSTEM";
 
     @Resource
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter sqlUnitJobAdapter;
+    @Resource
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService sqlExecutionStates;
+    @Resource
+    private ProjectOwnershipService ownershipService;
+
+    @Resource
     private ProdReleaseDal          prodReleaseDal;
     @Resource
     private DbChangeEventDal      dbChangeEventDal;
@@ -111,6 +124,8 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
     private TicketDbStmtDal        ticketDbStmtDal;
     @Resource
     private ApprovalDal            approvalDal;
+    @Resource
+    private com.clougence.clouddm.platform.dal.access.AuthDal authDal;
     @Resource
     private DataSourceDal          dsDal;
     @Resource
@@ -149,11 +164,23 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
     @org.springframework.context.annotation.Lazy
     @Resource
     private com.clougence.clouddm.console.web.component.governance.ReleaseSegmentService releaseSegmentService;
+    @Resource
+    private com.clougence.clouddm.console.web.component.governance.ReleaseUnitRouteService releaseUnitRouteService;
     // @Lazy: DingTalk bridge outbound (task 10-09) — the bridge service lazy-reaches the alert/
     //   approval layers back; safe-side proxy injection (governance component iron rule).
     @org.springframework.context.annotation.Lazy
     @Resource
     private com.clougence.clouddm.console.web.component.bridge.DingBridgeOutboundService dingBridgeOutboundService;
+    @org.springframework.context.annotation.Lazy
+    @Resource
+    private com.clougence.clouddm.console.web.component.bridge.ReleasePublicLinkService releasePublicLinkService;
+
+    @Resource
+    private com.clougence.clouddm.console.web.component.governance.ReleaseRuleCheckService releaseRuleCheck;
+    @Resource
+    private com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService revisionConfigService;
+    @Resource
+    private com.clougence.clouddm.console.web.component.analysis.QueryAnalysisService revisionAnalysisService;
 
     // ==================== create (merge transaction) ====================
 
@@ -168,10 +195,14 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
     @Override
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public long createRelease(String puid, String uid, ProdReleaseCreateFO fo, boolean skipOutbound) {
+        log.info("[ProdRelease] requestId={}, stage=create_requested, puid={}, uid={}, sourceTicketIds={}, skipOutbound={}, publicTokenProvided={}",
+            org.slf4j.MDC.get("requestId"), puid, uid, fo.getTicketIds(), skipOutbound, StringUtils.isNotBlank(fo.getPublicLinkToken()));
         List<Long> ticketIds = fo.getTicketIds();
         if (ticketIds == null || ticketIds.isEmpty()) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_NO_TICKETS.name()));
         }
+        com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO applicant = null;
+        String changeDesc = StringUtils.trimToEmpty(fo.getChangeDesc());
 
         // Step 1: Validate each ticket's four conditions + tenant check, collect source stmts
         List<SourceStmtEntry> sourceEntries = collectSourceEntries(puid, ticketIds);
@@ -179,6 +210,8 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         // Step 2: Sort by source ticket gmt_create, then by stmt id (original order within ticket)
         sourceEntries.sort((a, b) -> {
             int cmp = a.ticketGmtCreate.compareTo(b.ticketGmtCreate);
+            if (cmp != 0) return cmp;
+            cmp = a.ticket.getId().compareTo(b.ticket.getId());
             if (cmp != 0) return cmp;
             return a.stmt.getId().compareTo(b.stmt.getId());
         });
@@ -250,13 +283,19 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         String title = StringUtils.isNotBlank(fo.getTitle()) ? fo.getTitle()
             : "Release " + releaseNo;
 
+        ProjectOwnershipVO ownership = ownershipService.resolve(sourceEntries.get(0).ticket.getProjectGroupId(), false);
         DmProdReleaseDO release = new DmProdReleaseDO();
+        copyReleaseOwnership(release, ownership);
         release.setReleaseNo(releaseNo);
         release.setTitle(title);
         release.setStatus(ProdReleaseStatus.APPROVING.name());
         release.setCreatorUid(uid);
         release.setPrimaryUid(puid);
         release.setGateResult(gateResultJson);
+        release.setExecutionMode(fo.getExecutionMode() == null
+            ? com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode.AUTO : fo.getExecutionMode());
+        release.setExecutionTicketOrder(JsonUtils.toJson(sourceEntries.stream()
+            .map(e -> e.ticket.getId()).distinct().toList()));
         prodReleaseDal.releaseMapper().insert(release);
 
         // Step 7: Insert stmt snapshots (UK uk_source_stmt is the concurrent-merge safety net)
@@ -277,7 +316,11 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
                 // manifest. plan_hash rides the stmt insert (same transaction); the rows go in
                 // right after (releaseStmtId known post-insert). WRITE-ONLY this milestone —
                 // no dispatch path reads the manifest yet, execution behavior byte-identical.
-                List<DmProdReleaseStmtSegmentDO> segmentRows = buildSegmentRows(release.getId(), be);
+                List<DmProdReleaseStmtSegmentDO> segmentRows = executesByUnit(be)
+                    ? java.util.Collections.emptyList() : buildSegmentRows(release.getId(), be);
+                if (executesByUnit(be)) {
+                    stmt.setExecutionModelVersion(2);
+                }
                 if (!segmentRows.isEmpty()) {
                     stmt.setPlanHash(ReleasePlanHashUtils.hash(segmentRows));
                 }
@@ -311,11 +354,21 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
 
         // Writeback releaseId/releaseNo into ticketInfo + aggregated risk level (design D2)
         DmApprovalDO ticket = approvalDal.approvalMapper().queryById(ticketResult.getTicketId());
+        if (!skipOutbound && ticket != null && ticket.getApproType() == ApprovalType.External) {
+            applicant = requireDingtalkApplicant(uid);
+            requireChangeDesc(changeDesc);
+        }
         if (ticket != null) {
             ApprovalMO writeMO = JsonUtils.toObj(ticket.getTicketInfo(), ApprovalMO.class);
             if (writeMO != null) {
                 writeMO.setReleaseId(release.getId());
                 writeMO.setReleaseNo(releaseNo);
+                writeMO.setReleaseChangeDesc(changeDesc);
+                ownershipService.assign(ticket, writeMO, ownership);
+                if (applicant != null) {
+                    writeMO.setReleaseDingtalkUserId(applicant.getDingtalkUserId());
+                    writeMO.setReleaseDingtalkDeptId(applicant.getDingtalkDeptId());
+                }
                 // Aggregate risk from source tickets: level = max(source levels), scope = merged
                 com.clougence.clouddm.console.web.component.governance.RiskAssessment aggregatedRisk
                     = aggregateSourceRiskLevels(puid, ticketIds);
@@ -329,6 +382,9 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
 
         // Step 9: Backfill release.approval_id
         prodReleaseDal.releaseMapper().updateApprovalId(release.getId(), ticketResult.getTicketId());
+        if (StringUtils.isNotBlank(fo.getPublicLinkToken())) {
+            releasePublicLinkService.bind(puid, fo.getPublicLinkToken(), release.getId());
+        }
 
         // createSqlTicket already ran createProcess for approBiz; a second call here would
         // insert duplicate APPROVAL/CONFIRM/EXECUTION process rows (initializeProcess is
@@ -341,49 +397,462 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         // afterCommit flows/create for the release approval ticket — service-layer single point,
         // so BOTH the console entry and the open /releases/create entry are covered. The trigger
         // internally guards External channel + kill switch + baseUrl (non-External = zero effect).
-        // Never blocks or rolls back the merge transaction.
+        // HTTP never occupies this transaction; durable-intent failure rolls it back.
         // M4b (2026-10-10, user ruling): skipOutbound=true — open entry only, path-1 bridge-originated
         // create where the DingTalk approval ALREADY completed inside the bridge's own flow —
         // suppresses this hook explicitly instead of relying on bridge-side dedup (orchestration
         // §5.8/§10.6/§11.1). Every step above is unaffected; the console 3-arg overload always
         // passes false (behavior bit-identical).
         if (!skipOutbound) {
-            try {
-                dingBridgeOutboundService.triggerCreateFlow(puid, ticketResult.getTicketId());
-            } catch (Throwable t) {
-                log.warn("[DingBridge] createRelease outbound trigger failed for release {}, degraded", release.getId(), t);
-            }
+            dingBridgeOutboundService.triggerCreateFlow(puid, ticketResult.getTicketId());
         } else {
-            log.info("[DingBridge] createRelease outbound skipped by caller (skipOutbound=true) for release {}", release.getId());
+            // The OpenAPI caller has already created the DingTalk approval. Persist STARTED
+            // immediately so details show 已发起 and the manual reissue guard rejects a second flow.
+            approvalDal.approvalMapper().markOutboundStarted(ticketResult.getTicketId());
+            log.info("[DingBridge] outbound already started by caller; marked approval {} STARTED for release {}",
+                ticketResult.getTicketId(), release.getId());
         }
 
+        log.info("[ProdRelease] requestId={}, stage=create_prepared, releaseId={}, approvalId={}, sourceTicketIds={}, outboundAlreadyStarted={}",
+            org.slf4j.MDC.get("requestId"), release.getId(), ticketResult.getTicketId(), ticketIds, skipOutbound);
         return release.getId();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void confirmRelease(String puid, String uid, long releaseId) {
+        DmProdReleaseDO release = requireRelease(puid, releaseId);
+        if (!ProdReleaseStatus.APPROVED.name().equals(release.getStatus()) || release.getApprovalId() == null) {
+            throw new ErrorMessageException("Release has not completed approval");
+        }
+        DmApprovalDO approval = approvalDal.approvalMapper().selectByIdForUpdate(release.getApprovalId());
+        if (approval == null || !puid.equals(approval.getPrimaryUid())) throw new ErrorMessageException("Approval not found");
+        if (approval.getTicketStatus() == ApprovalStatus.WAIT_EXEC) return;
+        if (approval.getTicketStatus() != ApprovalStatus.WAIT_CONFIRM) throw new ErrorMessageException("Approval cannot be confirmed");
+        approvalStateService.updateProcessStatus(approval.getId(), ApprovalStage.CONFIRM, ApprovalProcessStatus.FINISH,
+            JsonUtils.toJson(Map.of("execUserName", List.of(uid))));
+        approvalStateService.updateProcessStatus(approval.getId(), ApprovalStage.EXECUTION, ApprovalProcessStatus.INIT, null);
+        approvalStateService.initializeExecutionProgress(approval.getId());
+        approvalStateService.updateApprovalStatus(approval.getId(), ApprovalStatus.WAIT_EXEC, null);
+        appendReleaseEvent(releaseId, GovEventType.RELEASE_CONFIRMED, release.getStatus(), release.getStatus(), uid, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void executeApprovalCommand(String puid, String uid, long releaseId, long approvalId,
+            com.clougence.clouddm.console.web.component.approval.model.ExternalCommandMeta meta) {
+        DmProdReleaseDO release = requireRelease(puid, releaseId);
+        if (!java.util.Objects.equals(release.getApprovalId(), approvalId)) {
+            throw new ErrorMessageException("GOV_OPEN_RELEASE_BINDING_INVALID", "Approval is no longer bound to this release");
+        }
+        DmApprovalDO approval = approvalDal.approvalMapper().selectByIdForUpdate(approvalId);
+        if (approval == null || !puid.equals(approval.getPrimaryUid()) || approval.getApproType() != ApprovalType.External
+            || approval.getApproBiz() != ApprovalBiz.DM_PROD_RELEASE) {
+            throw new ErrorMessageException("GOV_OPEN_RELEASE_BINDING_INVALID", "Current External release approval is required");
+        }
+        ApprovalMO info = JsonUtils.toObj(approval.getTicketInfo(), ApprovalMO.class);
+        if (info == null || !java.util.Objects.equals(info.getReleaseId(), releaseId)) {
+            throw new ErrorMessageException("GOV_OPEN_RELEASE_BINDING_INVALID", "Approval release binding does not match");
+        }
+        if (StringUtils.isNotBlank(meta.getExternalFlowId()) && StringUtils.isNotBlank(approval.getApproIdentity())
+            && !meta.getExternalFlowId().equals(approval.getApproIdentity())) {
+            throw new ErrorMessageException("GOV_OPEN_COMMAND_FLOW_MISMATCH", "Execute command flow does not match the current approval");
+        }
+        if (meta.getExternalRound() != null && !meta.getExternalRound().equals(approval.getApprovalRound())) {
+            throw new ErrorMessageException("GOV_OPEN_COMMAND_ROUND_MISMATCH", "Execute command round does not match the current approval");
+        }
+        if (approval.getTicketStatus() == ApprovalStatus.WAIT_CONFIRM) confirmRelease(puid, uid, releaseId);
+        executeRelease(puid, uid, releaseId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void executeRelease(String puid, String uid, long releaseId) {
+        DmProdReleaseDO release = requireRelease(puid, releaseId);
+        if (ProdReleaseStatus.EXECUTING.name().equals(release.getStatus())) {
+            autoExecService.recoverReleaseCompletionIfDue(releaseId);
+            recoverStaleExecutingRelease(releaseId);
+            return;
+        }
+        if (!Set.of("APPROVED", "PAUSED", "PARTIAL_FAILED").contains(release.getStatus())) throw new ErrorMessageException("Release is not ready for execution");
+        if (release.getApprovalId() != null) {
+            DmApprovalDO approval = approvalDal.approvalMapper().selectByIdForUpdate(release.getApprovalId());
+            if (approval == null || !((Set.of(ApprovalStatus.WAIT_EXEC, ApprovalStatus.RUNNING).contains(approval.getTicketStatus())
+                || ("PAUSED".equals(release.getStatus()) && approval.getTicketStatus() == ApprovalStatus.EXEC_PAUSE))
+                || ("PARTIAL_FAILED".equals(release.getStatus()) && approval.getTicketStatus() == ApprovalStatus.EXEC_FAIL))) {
+                throw new ErrorMessageException("Approval confirmation is required before execution");
+            }
+        }
+        startExecution(releaseId, uid);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void forceRecoverRelease(String puid, String uid, long releaseId, String reason) {
+        DmProdReleaseDO release = requireRelease(puid, releaseId);
+        var operator = authDal.userMapper().queryByUid(uid);
+        if (!uid.equals(puid) && (operator == null || !operator.isMaintainer())) {
+            throw new ErrorMessageException("Only the primary account or a maintainer may recover a release");
+        }
+        if (!ProdReleaseStatus.EXECUTING.name().equals(release.getStatus())) {
+            throw new ErrorMessageException("Only an EXECUTING release can be recovered");
+        }
+        autoExecService.recoverReleaseCompletionIfDue(releaseId);
+        release = prodReleaseDal.releaseMapper().selectByIdForUpdate(releaseId);
+        if (release == null || !ProdReleaseStatus.EXECUTING.name().equals(release.getStatus())) return;
+        List<DmProdReleaseStmtDO> statements = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(releaseId);
+        String stopReason = StringUtils.defaultIfBlank(reason, "Administrator forced recovery from a stuck execution");
+        // Recovery is an explicit administrator stop: the button must void whatever still runs (a stuck
+        // gh-ost / batch task never expires on its own) and settle the unit results, otherwise the
+        // statement would keep a RUNNING unit and stay unreturnable.
+        for (DmProdReleaseStmtDO stmt : statements) {
+            if (EXEC_STATUS_SUCCESS.equals(stmt.getExecStatus())) continue;
+            if (EXEC_STATUS_EXECUTING.equals(stmt.getExecStatus())) {
+                settleStmtAsRecovered(stmt, uid, stopReason);
+            } else {
+                stopStmtExecutionByAdmin(stmt, uid, stopReason);
+            }
+        }
+        List<DmProdReleaseStmtDO> settled = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(releaseId);
+        if (settled.stream().allMatch(row -> EXEC_STATUS_SUCCESS.equals(row.getExecStatus()))) {
+            // Recovery found nothing left to fail: report the success the lost write-back hid.
+            aggregateIfAllTerminal(releaseId);
+            return;
+        }
+        if (!releaseStateMachine.transit(releaseId, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.PARTIAL_FAILED)) {
+            throw new ErrorMessageException("Release state changed");
+        }
+        appendReleaseEvent(releaseId, GovEventType.RELEASE_ADMIN_REPAIR, "EXECUTING", "PARTIAL_FAILED", uid,
+            JsonUtils.toJson(Map.of("action", "RELEASE_FORCE_RECOVER", "reason", stopReason, "manual", true)));
+        if (release.getApprovalId() != null && release.getApprovalId() > 0) {
+            var approval = approvalDal.approvalMapper().queryById(release.getApprovalId());
+            if (approval != null) approvalStateService.failExecution(approval.getBizId(), stopReason);
+        }
+    }
+
+    // ==================== administrator forced repair ====================
+
+    /** Releases an administrator may repair: approved and not yet terminal. */
+    /** Unit results the applicant may change or delete in a stopped release (UNKNOWN after checking the database). */
+    private static final Set<String> REVISABLE_UNIT_STATUSES = Set.of("FAILED", "ROLLED_BACK", "USER_ROLLED_BACK", "UNKNOWN");
+
+    private static final Set<String> ADMIN_REPAIRABLE = Set.of("APPROVED", "EXECUTING", "PAUSING", "PAUSED", "PARTIAL_FAILED", "REVISING");
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void adminRepairStmt(String puid, String uid, long stmtId, String action, String reason) {
+        DmProdReleaseStmtDO hint = prodReleaseDal.stmtMapper().queryById(stmtId);
+        if (hint == null) throw new ErrorMessageException("Release statement not found: " + stmtId);
+        DmProdReleaseDO release = requireAdminRepairable(puid, uid, hint.getReleaseId(), reason);
+        DmProdReleaseStmtDO stmt = prodReleaseDal.stmtMapper().queryByIdForUpdate(stmtId);
+        String from = stmt.getExecStatus();
+        if (EXEC_STATUS_SUCCESS.equals(from)) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_ADMIN_STMT_SUCCEEDED.name()));
+        }
+        switch (action) {
+            case "SUCCESS" -> settleStmtByAdmin(stmt, true, uid, reason);
+            case "FAILED" -> settleStmtByAdmin(stmt, false, uid, reason);
+            case "RETRY" -> resetStmtByAdmin(stmt, uid, reason);
+            default -> throw new ErrorMessageException("Unsupported repair action: " + action);
+        }
+        appendReleaseEvent(release.getId(), GovEventType.RELEASE_ADMIN_REPAIR, from,
+            "RETRY".equals(action) ? EXEC_STATUS_PENDING : action, uid,
+            JsonUtils.toJson(Map.of("action", "STMT_" + action, "stmtId", stmtId, "reason", reason)));
+        if ("RETRY".equals(action)) {
+            resumeReleaseByAdmin(release.getId(), uid);
+        } else {
+            settleReleaseByAdmin(release.getId(), stmt.getId(), "SUCCESS".equals(action), uid);
+        }
+    }
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void adminRetryRelease(String puid, String uid, long releaseId, String reason) {
+        DmProdReleaseDO release = requireAdminRepairable(puid, uid, releaseId, reason);
+        List<DmProdReleaseStmtDO> statements = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(releaseId);
+        for (DmProdReleaseStmtDO stmt : statements) {
+            if (!EXEC_STATUS_SUCCESS.equals(stmt.getExecStatus())) resetStmtByAdmin(stmt, uid, reason);
+        }
+        appendReleaseEvent(releaseId, GovEventType.RELEASE_ADMIN_REPAIR, release.getStatus(), ProdReleaseStatus.EXECUTING.name(), uid,
+            JsonUtils.toJson(Map.of("action", "RELEASE_RETRY", "reason", reason)));
+        resumeReleaseByAdmin(releaseId, uid);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void adminFinishRelease(String puid, String uid, long releaseId, String target, String reason) {
+        DmProdReleaseDO release = requireAdminRepairable(puid, uid, releaseId, reason);
+        List<DmProdReleaseStmtDO> statements = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(releaseId);
+        String from = release.getStatus();
+        if (ProdReleaseStatus.DONE.name().equals(target)) {
+            for (DmProdReleaseStmtDO stmt : statements) {
+                if (!EXEC_STATUS_SUCCESS.equals(stmt.getExecStatus())) settleStmtByAdmin(stmt, true, uid, reason);
+            }
+            appendReleaseEvent(releaseId, GovEventType.RELEASE_ADMIN_REPAIR, from, target, uid,
+                JsonUtils.toJson(Map.of("action", "RELEASE_FINISH", "target", target, "reason", reason)));
+            forceReleaseStatus(releaseId, from, ProdReleaseStatus.EXECUTING);
+            aggregateIfAllTerminal(releaseId);
+            return;
+        }
+        if (!ProdReleaseStatus.CANCELLED.name().equals(target)) throw new ErrorMessageException("Unsupported finish target: " + target);
+        for (DmProdReleaseStmtDO stmt : statements) stopStmtExecutionByAdmin(stmt, uid, reason);
+        List<Map<String, Object>> snapshot = statements.stream().map(stmt -> Map.<String, Object>of(
+            "stmtId", stmt.getId(), "sourceStmtId", stmt.getSourceStmtId(), "seq", stmt.getSeq(),
+            "execStatus", StringUtils.defaultString(stmt.getExecStatus()))).toList();
+        appendReleaseEvent(releaseId, GovEventType.RELEASE_ADMIN_REPAIR, from, target, uid,
+            JsonUtils.toJson(Map.of("action", "RELEASE_FINISH", "target", target, "reason", reason, "statements", snapshot)));
+        forceReleaseStatus(releaseId, from, ProdReleaseStatus.CANCELLED);
+        // Same orphan cleanup as an approval cancellation: the sources return to the merge pool. Units
+        // that already succeeded in production stay consumed by their PROD plan and never replay.
+        prodReleaseDal.stmtMapper().deleteByReleaseId(releaseId);
+        prodReleaseDal.schemaMapper().deleteByReleaseId(releaseId);
+        prodReleaseDal.segmentMapper().deleteByReleaseId(releaseId);
+        if (release.getApprovalId() != null && release.getApprovalId() > 0) {
+            DmApprovalDO approval = approvalDal.approvalMapper().queryById(release.getApprovalId());
+            if (approval != null) {
+                approvalStateService.cancelExecution(approval.getBizId());
+                approvalStateService.finalizeApproval(approval.getId(), ApprovalStatus.CANCELED, reason);
+            }
+            try {
+                dingBridgeOutboundService.notifyCancelFlow(puid, release.getApprovalId(),
+                    com.clougence.clouddm.console.web.component.bridge.DingBridgeOutboundService.REASON_LOCAL_CANCELED);
+            } catch (Throwable t) {
+                log.warn("[DingBridge] admin cancel notify failed for release {}, degraded", releaseId, t);
+            }
+        }
+    }
+
+    private DmProdReleaseDO requireAdminRepairable(String puid, String uid, long releaseId, String reason) {
+        DmProdReleaseDO release = requireRelease(puid, releaseId);
+        var operator = authDal.userMapper().queryByUid(uid);
+        if (!uid.equals(puid) && (operator == null || !operator.isMaintainer())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_ADMIN_ONLY.name()));
+        }
+        if (StringUtils.isBlank(reason)) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_ADMIN_REASON_REQUIRED.name()));
+        }
+        if (!ADMIN_REPAIRABLE.contains(release.getStatus())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_ADMIN_STATUS_INVALID.name(), release.getStatus()));
+        }
+        return release;
+    }
+
+    /** Force-voids whatever still runs for the statement; later worker / gh-ost reports find no live attempt or job. */
+    private void stopStmtExecutionByAdmin(DmProdReleaseStmtDO stmt, String uid, String reason) {
+        var plan = sqlUnitJobAdapter.forRelease(stmt);
+        if (plan != null) sqlExecutionStates.adminStopAttempt(plan.getId(), uid, reason);
+        releaseUnitRouteService.adminStop(stmt, reason);
+        var job = execDal.autoJobMapper().queryByDependOnReleaseStmtId(stmt.getId());
+        if (job != null) autoExecService.deleteJob(job.getBizId());
+    }
+
+    private void settleStmtByAdmin(DmProdReleaseStmtDO stmt, boolean applied, String uid, String reason) {
+        stopStmtExecutionByAdmin(stmt, uid, reason);
+        var plan = sqlUnitJobAdapter.forRelease(stmt);
+        if (plan != null) {
+            var settled = sqlExecutionStates.adminSettle(plan.getId(), applied ? "APPLIED" : "FAILED", reason, uid);
+            if (!applied && "SUCCESS".equals(settled.getStatus())) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_ADMIN_STMT_SUCCEEDED.name()));
+            }
+        }
+        releaseSegmentService.adminSettle(stmt, applied, reason);
+        prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), applied ? EXEC_STATUS_SUCCESS : EXEC_STATUS_FAILED,
+            applied ? null : reason);
+    }
+
+    /**
+     * Forced recovery of one statement: the execution is voided, then the durable unit results decide the
+     * outcome. A plan whose units all succeeded only missed its write-back, so it stays successful instead
+     * of being reported as a failure that never happened.
+     */
+    private void settleStmtAsRecovered(DmProdReleaseStmtDO stmt, String uid, String reason) {
+        stopStmtExecutionByAdmin(stmt, uid, reason);
+        var plan = sqlUnitJobAdapter.forRelease(stmt);
+        boolean applied = plan != null
+            && "SUCCESS".equals(sqlExecutionStates.adminSettle(plan.getId(), "FAILED", reason, uid).getStatus());
+        releaseSegmentService.adminSettle(stmt, applied, reason);
+        prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(),
+            applied ? EXEC_STATUS_SUCCESS : EXEC_STATUS_FAILED, applied ? null : reason);
+    }
+
+    private void resetStmtByAdmin(DmProdReleaseStmtDO stmt, String uid, String reason) {
+        stopStmtExecutionByAdmin(stmt, uid, reason);
+        var plan = sqlUnitJobAdapter.forRelease(stmt);
+        if (plan != null) sqlExecutionStates.adminSettle(plan.getId(), "RETRY", reason, uid);
+        releaseSegmentService.prepareRetry(stmt);
+        prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), EXEC_STATUS_PENDING, null);
+    }
+
+    /** Admin writes bypass the transition table on purpose; the row lock is already held by the caller. */
+    private void forceReleaseStatus(long releaseId, String from, ProdReleaseStatus to) {
+        if (to.name().equals(from)) return;
+        if (!releaseStateMachine.transit(releaseId, Set.of(ProdReleaseStatus.valueOf(from)), to)) {
+            throw new ErrorMessageException("Release state changed");
+        }
+    }
+
+    /** Puts the release back on the normal execution path from the reset statements. */
+    private void resumeReleaseByAdmin(long releaseId, String uid) {
+        DmProdReleaseDO release = prodReleaseDal.releaseMapper().selectByIdForUpdate(releaseId);
+        if (ProdReleaseStatus.EXECUTING.name().equals(release.getStatus())) {
+            autoExecService.redriveReleaseUnderLock(release);
+            return;
+        }
+        markApprovalReadyToExecute(release);
+        forceReleaseStatus(releaseId, release.getStatus(), ProdReleaseStatus.APPROVED);
+        startExecution(releaseId, uid);
+    }
+
+    /** Derives the release (and approval) status from the statements after a forced SUCCESS / FAILED. */
+    private void settleReleaseByAdmin(long releaseId, long stmtId, boolean success, String uid) {
+        DmProdReleaseDO release = prodReleaseDal.releaseMapper().selectByIdForUpdate(releaseId);
+        String status = release.getStatus();
+        if (Set.of("EXECUTING", "PAUSING").contains(status)) {
+            autoExecService.advanceReleaseChainUnderLock(release, prodReleaseDal.stmtMapper().queryById(stmtId), success, uid);
+            return;
+        }
+        List<DmProdReleaseStmtDO> all = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(releaseId);
+        if (all.stream().allMatch(row -> EXEC_STATUS_SUCCESS.equals(row.getExecStatus()))) {
+            forceReleaseStatus(releaseId, status, ProdReleaseStatus.EXECUTING);
+            aggregateIfAllTerminal(releaseId);
+            return;
+        }
+        boolean needsCorrection = all.stream().anyMatch(row -> Set.of(EXEC_STATUS_FAILED, "REVISION").contains(row.getExecStatus()));
+        if (needsCorrection) {
+            if (Set.of("PARTIAL_FAILED", "REVISING").contains(status)) return;
+            forceReleaseStatus(releaseId, status, ProdReleaseStatus.PARTIAL_FAILED);
+            if (release.getApprovalId() != null && release.getApprovalId() > 0) {
+                var approval = approvalDal.approvalMapper().queryById(release.getApprovalId());
+                if (approval != null) approvalStateService.failExecution(approval.getBizId(), "Administrator marked a release statement failed");
+            }
+            return;
+        }
+        // Only pending work remains after the last failure was cleared: continue from it.
+        if (Set.of("PARTIAL_FAILED", "REVISING").contains(status)) resumeReleaseByAdmin(releaseId, uid);
+    }
+
+    private void markApprovalReadyToExecute(DmProdReleaseDO release) {
+        if (release.getApprovalId() == null || release.getApprovalId() <= 0) return;
+        approvalStateService.updateApprovalStatus(release.getApprovalId(), ApprovalStatus.WAIT_EXEC, null);
+        approvalStateService.updateProcessStatus(release.getApprovalId(), ApprovalStage.EXECUTION, ApprovalProcessStatus.INIT, null);
+        approvalStateService.resetExecutionProgress(release.getApprovalId());
+    }
+
+    /**
+     * Repairs the inconsistent state left by the legacy release retry path: the release and
+     * statement were marked EXECUTING, while the durable execution plan/job had already reached
+     * a terminal state and its callback was lost. This is deliberately fail-closed and idempotent;
+     * live attempts are never changed.
+     */
+    private void recoverStaleExecutingRelease(long releaseId) {
+        DmProdReleaseDO release = prodReleaseDal.releaseMapper().selectByIdForUpdate(releaseId);
+        if (release == null || !ProdReleaseStatus.EXECUTING.name().equals(release.getStatus())) return;
+        List<DmProdReleaseStmtDO> statements = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(releaseId);
+        boolean changed = false;
+        for (DmProdReleaseStmtDO stmt : statements) {
+            if (!EXEC_STATUS_EXECUTING.equals(stmt.getExecStatus())) continue;
+            var plan = sqlUnitJobAdapter.forRelease(stmt);
+            if (plan != null) {
+                if (plan.getActiveAttemptId() != null) continue;
+                String status = sqlExecutionStates.view(plan).getStatus();
+                if ("SUCCESS".equals(status)) {
+                    prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), EXEC_STATUS_SUCCESS, null);
+                    changed = true;
+                } else if ("FAILED".equals(status)) {
+                    prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), EXEC_STATUS_FAILED,
+                        StringUtils.defaultString(stmt.getExecDetail(), "Execution plan finished with failure"));
+                    changed = true;
+                }
+                continue;
+            }
+            var job = execDal.autoJobMapper().queryByDependOnReleaseStmtId(stmt.getId());
+            if (job == null || !Set.of(
+                    com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FAILED,
+                    com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.TERMINATION,
+                    com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FINISH).contains(job.getStatus())) {
+                continue;
+            }
+            prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(),
+                com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FINISH.equals(job.getStatus())
+                    ? EXEC_STATUS_SUCCESS : EXEC_STATUS_FAILED,
+                "Recovered stale execution job: " + job.getStatus());
+            changed = true;
+        }
+        if (changed) aggregateIfAllTerminal(releaseId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void pauseRelease(String puid, String uid, long releaseId) {
+        DmProdReleaseDO release = requireRelease(puid, releaseId);
+        if (Set.of("PAUSING", "PAUSED").contains(release.getStatus())) return;
+        if (!releaseStateMachine.transit(releaseId, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.PAUSING)) {
+            throw new ErrorMessageException("Release is not executing");
+        }
+        release.setStatus("PAUSING");
+        appendReleaseEvent(releaseId, GovEventType.RELEASE_PAUSE_REQUESTED, "EXECUTING", "PAUSING", uid, null);
+        autoExecService.pauseReleaseJobsUnderLock(release);
+    }
+
+    private DmProdReleaseDO requireRelease(String puid, long releaseId) {
+        DmProdReleaseDO release = prodReleaseDal.releaseMapper().selectByIdForUpdate(releaseId);
+        if (release == null || !puid.equals(release.getPrimaryUid())) throw new ErrorMessageException("Release not found");
+        return release;
     }
 
     // ==================== startExecution ====================
 
+
     @Override
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public void startExecution(long releaseId, String uid) {
-        DmProdReleaseDO release = prodReleaseDal.releaseMapper().queryById(releaseId);
+        DmProdReleaseDO release = prodReleaseDal.releaseMapper().selectByIdForUpdate(releaseId);
         if (release == null) {
             throw new ErrorMessageException("Release not found: " + releaseId);
         }
 
-        // Transit APPROVED → EXECUTING
-        boolean ok = releaseStateMachine.transit(releaseId,
-            Set.of(ProdReleaseStatus.APPROVED), ProdReleaseStatus.EXECUTING);
+        boolean retry = ProdReleaseStatus.PARTIAL_FAILED.name().equals(release.getStatus());
+        log.info("[ProdRelease] requestId={}, stage=execution_requested, releaseId={}, uid={}, status={}, retry={}",
+            org.slf4j.MDC.get("requestId"), releaseId, uid, release.getStatus(), retry);
+        if (ReleaseExecutionPolicy.perTicket(release)) {
+            var ticketStmts = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(releaseId);
+            Long activeTicketId = ReleaseExecutionPolicy.nextTicket(release, ticketStmts);
+            if (activeTicketId != null) {
+                prodReleaseDal.releaseMapper().updateActiveTicketId(releaseId, activeTicketId);
+                release.setActiveTicketId(activeTicketId);
+                log.info("[ProdRelease] stage=ticket_execution_confirmed, releaseId={}, sourceTicketId={}", releaseId, activeTicketId);
+            }
+        }
+        if (retry) prepareFailedReleaseRetry(release);
+        Set<ProdReleaseStatus> from = Set.of(ProdReleaseStatus.APPROVED, ProdReleaseStatus.PAUSED);
+        if (retry) from = Set.of(ProdReleaseStatus.PARTIAL_FAILED);
+        boolean ok = releaseStateMachine.transit(releaseId, from, ProdReleaseStatus.EXECUTING);
         if (!ok) {
             throw new ErrorMessageException("Release is not in APPROVED state, current: " + release.getStatus());
         }
 
         // Append event
         appendReleaseEvent(releaseId, GovEventType.RELEASE_EXEC_STARTED,
-            ProdReleaseStatus.APPROVED.name(), ProdReleaseStatus.EXECUTING.name(), uid, null);
+            release.getStatus(), ProdReleaseStatus.EXECUTING.name(), uid, null);
+
+        if (release.getApprovalId() != null && release.getApprovalId() > 0) {
+            var approval = approvalDal.approvalMapper().selectByIdForUpdate(release.getApprovalId());
+            if (approval == null || !((Set.of(ApprovalStatus.WAIT_EXEC, ApprovalStatus.RUNNING).contains(approval.getTicketStatus())
+                || ("PAUSED".equals(release.getStatus()) && approval.getTicketStatus() == ApprovalStatus.EXEC_PAUSE))
+                || (retry && approval.getTicketStatus() == ApprovalStatus.EXEC_FAIL))) {
+                throw new ErrorMessageException("Approval confirmation is required before execution");
+            }
+            if ("PAUSED".equals(release.getStatus())) {
+                approvalStateService.updateProcessStatus(approval.getId(), ApprovalStage.EXECUTION, ApprovalProcessStatus.INIT, null);
+            }
+            approvalStateService.updateApprovalStatus(approval.getId(), ApprovalStatus.RUNNING, null);
+            approvalStateService.markExecutionDispatched(approval.getBizId());
+        }
 
         // Get all stmts, group by (prodDsId, prodDbName)
         List<DmProdReleaseStmtDO> stmts = prodReleaseDal.stmtMapper().queryByReleaseId(releaseId);
         Map<String, List<DmProdReleaseStmtDO>> byDb = stmts.stream()
+            .filter(stmt -> ReleaseExecutionPolicy.allows(release, stmt))
             .collect(Collectors.groupingBy(s -> s.getProdDsId() + "|" + s.getProdDbName()));
 
         // For each prod DB group, find the first PENDING stmt (smallest seq), build job
@@ -392,9 +861,12 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         for (Map.Entry<String, List<DmProdReleaseStmtDO>> entry : byDb.entrySet()) {
             DmProdReleaseStmtDO first = prodReleaseDal.stmtMapper().firstPendingStmt(
                 releaseId, entry.getValue().get(0).getProdDsId(), entry.getValue().get(0).getProdDbName());
-            if (first == null) {
+            if (first == null || !ReleaseExecutionPolicy.allows(release, first)) {
                 continue; // no PENDING stmts for this DB
             }
+
+            if (entry.getValue().stream().anyMatch(row -> row.getSeq() < first.getSeq()
+                && !EXEC_STATUS_SUCCESS.equals(row.getExecStatus()))) continue;
 
             // Gate: re-hash and compare (anti-drift, design §4)
             String recomputed = GovSqlHashUtils.hash(first.getSqlContent());
@@ -416,22 +888,31 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
                 continue;
             }
 
-            // Gate: schema precondition check (design §6; ADR-011 fail-closed — deny unless a
-            // governed override is consumed; hash drift above stays NOT overridable)
-            PrecheckConclusion precheckResult = releaseSchemaPrecheckService.precheck(first);
-            if (!passSchemaGate(releaseId, first, uid,
+            // Gate: schema precondition check + schema drift diff (design §6; ADR-011 fail-closed —
+            // deny unless a governed override is consumed). Unit-managed statements skip both: each
+            // unit passes the security rules right before it runs and a schema problem surfaces as a
+            // revisable failed unit instead of a statement-level denial.
+            boolean unitManaged = sqlUnitJobAdapter.isUnitManagedRelease(first);
+            if (!unitManaged && !passSchemaGate(releaseId, first, uid,
                 com.clougence.clouddm.console.web.component.governance.SchemaGateOverrideService.GATE_PRECHECK,
-                precheckResult)) {
+                releaseSchemaPrecheckService.precheck(first))) {
+                continue;
+            }
+            if (!unitManaged && !passSchemaGate(releaseId, first, uid,
+                com.clougence.clouddm.console.web.component.governance.SchemaGateOverrideService.GATE_DIFF,
+                releaseSchemaDiffService.diff(first))) {
                 continue;
             }
 
-            // Gate: schema drift diff (sub-task A — order: hash → B precheck → A diff)
-            PrecheckConclusion diffResult = releaseSchemaDiffService.diff(first);
-            if (!passSchemaGate(releaseId, first, uid,
-                com.clougence.clouddm.console.web.component.governance.SchemaGateOverrideService.GATE_DIFF,
-                diffResult)) {
-                continue;
+            var priorPlan = sqlUnitJobAdapter.forRelease(first);
+            if (priorPlan != null && priorPlan.getActiveAttemptId() == null) {
+                var execution = sqlExecutionStates.view(priorPlan);
+                if (execution.getUnits().stream().allMatch(unit -> Set.of("SUCCESS", "SKIPPED_VERIFIED").contains(unit.getStatus()))) {
+                    prodReleaseDal.stmtMapper().updateExecStatus(first.getId(), EXEC_STATUS_SUCCESS, null);
+                    continue;
+                }
             }
+            if (autoExecService.resumePausedReleaseStmt(first, uid)) continue;
 
             // Create job for this stmt. ADR-013 M2: createReleaseStmtJob is segment-aware — a
             // manifest-carrying stmt is fully dispatched by the orchestrator (returns false, NO
@@ -450,36 +931,99 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         // Aggregation check: hash-drift-caused FAILED stmts may leave all stmts terminal
         // with no running jobs (design §4: "绝不执行" — release must not stay stuck in EXECUTING).
         aggregateIfAllTerminal(releaseId);
+        if (ReleaseExecutionPolicy.perTicket(release)) autoExecService.recoverReleaseCompletionIfDue(releaseId);
+    }
+
+    /** Retry keeps SQL and revision intact; the unit adapter never dispatches successful units. */
+    private void prepareFailedReleaseRetry(DmProdReleaseDO release) {
+        var stmts = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(release.getId());
+        if (stmts.isEmpty()) throw new ErrorMessageException("Release has no statements");
+        for (var stmt : stmts) {
+            if (!Set.of(EXEC_STATUS_FAILED, EXEC_STATUS_PENDING, EXEC_STATUS_SUCCESS).contains(stmt.getExecStatus())) {
+                throw new ErrorMessageException("Wait until release execution has stopped; returned SQL must be revised first");
+            }
+            var plan = sqlUnitJobAdapter.forRelease(stmt);
+            if (plan != null) {
+                var view = sqlExecutionStates.view(plan);
+                if (plan.getActiveAttemptId() != null || "UNKNOWN".equals(plan.getStatus())
+                    || view.getUnits().stream().anyMatch(unit -> Set.of("UNKNOWN", "RUNNING").contains(unit.getStatus()))) {
+                    throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+                }
+            }
+            var job = execDal.autoJobMapper().queryByDependOnReleaseStmtId(stmt.getId());
+            if (plan == null && job != null && (job.getStatus() == com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.TERMINATION
+                || execDal.autoTaskMapper().queryOneByJobIdAndStatus(job.getId(),
+                    com.clougence.clouddm.platform.dal.model.execution.AutoExecTaskStatus.EXECUTING) != null
+                || execDal.autoTaskMapper().queryOneByJobIdAndStatus(job.getId(),
+                    com.clougence.clouddm.platform.dal.model.execution.AutoExecTaskStatus.WAIT_CONFIRM) != null)) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+            }
+            if (job != null && !Set.of(
+                    com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FAILED,
+                    com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.TERMINATION,
+                    com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FINISH).contains(job.getStatus())) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_STMT_JOB_ACTIVE.name()));
+            }
+        }
+        for (var stmt : stmts) {
+            if (!EXEC_STATUS_FAILED.equals(stmt.getExecStatus())) continue;
+            releaseSegmentService.prepareRetry(stmt);
+            prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), EXEC_STATUS_PENDING, null);
+        }
+        if (release.getApprovalId() != null) {
+            approvalStateService.updateProcessStatus(release.getApprovalId(), ApprovalStage.EXECUTION, ApprovalProcessStatus.INIT, null);
+            approvalStateService.resetExecutionProgress(release.getApprovalId());
+            approvalStateService.updateApprovalStatus(release.getApprovalId(), ApprovalStatus.WAIT_EXEC, null);
+        }
     }
 
     private void aggregateIfAllTerminal(long releaseId) {
-        List<DmProdReleaseStmtDO> allStmts = prodReleaseDal.stmtMapper().queryByReleaseId(releaseId);
-        if (allStmts == null || allStmts.isEmpty()) {
-            return; // no stmts — nothing to aggregate (guards vacuous all-terminal, the
-                    // handleReleaseJobCompletion empty-list pin mirrored on the console side)
-        }
-        boolean allTerminal = allStmts.stream().allMatch(s ->
-            EXEC_STATUS_SUCCESS.equals(s.getExecStatus()) || EXEC_STATUS_FAILED.equals(s.getExecStatus()));
-        if (allTerminal) {
-            boolean anyFailed = allStmts.stream().anyMatch(s -> EXEC_STATUS_FAILED.equals(s.getExecStatus()));
-            if (anyFailed) {
-                releaseStateMachine.transit(releaseId,
-                    Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.PARTIAL_FAILED);
-                appendReleaseEvent(releaseId, GovEventType.RELEASE_STMT_FAILED,
-                    ProdReleaseStatus.EXECUTING.name(), ProdReleaseStatus.PARTIAL_FAILED.name(), null, null);
-                // Update approval ticket
-                DmProdReleaseDO release = prodReleaseDal.releaseMapper().queryById(releaseId);
-                if (release != null && release.getApprovalId() != null) {
-                    approvalStateService.failExecution(
-                        approvalDal.approvalMapper().queryById(release.getApprovalId()).getBizId(),
-                        "Hash drift or execution failure detected");
+        List<DmProdReleaseStmtDO> allStmts = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(releaseId);
+        if (allStmts == null || allStmts.isEmpty()
+            || allStmts.stream().anyMatch(stmt -> EXEC_STATUS_EXECUTING.equals(stmt.getExecStatus()))) return;
+        boolean failed = allStmts.stream().anyMatch(stmt -> EXEC_STATUS_FAILED.equals(stmt.getExecStatus()));
+        boolean done = allStmts.stream().allMatch(stmt -> EXEC_STATUS_SUCCESS.equals(stmt.getExecStatus()));
+        if (!failed && !done) {
+            DmProdReleaseDO current = prodReleaseDal.releaseMapper().selectByIdForUpdate(releaseId);
+            if (current != null && ReleaseExecutionPolicy.activeTicketComplete(current, allStmts)
+                && releaseStateMachine.transit(releaseId, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.PAUSED)) {
+                appendReleaseEvent(releaseId, GovEventType.RELEASE_PAUSED, "EXECUTING", "PAUSED", null,
+                    JsonUtils.toJson(Map.of("reason", "TICKET_CONFIRMATION_REQUIRED", "sourceTicketId", current.getActiveTicketId())));
+                if (current.getApprovalId() != null) {
+                    approvalStateService.updateProcessStatus(current.getApprovalId(), ApprovalStage.EXECUTION, ApprovalProcessStatus.PAUSE, null);
+                    approvalStateService.updateApprovalStatus(current.getApprovalId(), ApprovalStatus.EXEC_PAUSE, null);
                 }
-            } else {
-                releaseStateMachine.transit(releaseId,
-                    Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.DONE);
-                appendReleaseEvent(releaseId, GovEventType.RELEASE_DONE,
-                    ProdReleaseStatus.EXECUTING.name(), ProdReleaseStatus.DONE.name(), null, null);
             }
+            return;
+        }
+        ProdReleaseStatus target = failed ? ProdReleaseStatus.PARTIAL_FAILED : ProdReleaseStatus.DONE;
+        if (!releaseStateMachine.transit(releaseId, Set.of(ProdReleaseStatus.EXECUTING), target)) return;
+        appendReleaseEvent(releaseId, failed ? GovEventType.RELEASE_STMT_FAILED : GovEventType.RELEASE_DONE,
+            ProdReleaseStatus.EXECUTING.name(), target.name(), null, null);
+        if (done) {
+            // Deleting the last failed unit can complete a release without another worker callback.
+            // Preserve the VIA_RELEASE source-ticket completion contract in this path as well.
+            for (Long ticketId : allStmts.stream().map(DmProdReleaseStmtDO::getSourceTicketId)
+                    .filter(java.util.Objects::nonNull).distinct().toList()) {
+                var source = approvalDal.approvalMapper().queryById(ticketId);
+                if (source == null || source.getTicketStatus() != ApprovalStatus.WAIT_RELEASE) continue;
+                var info = JsonUtils.toObj(source.getTicketInfo(), ApprovalMO.class);
+                if (info != null && TICKET_TYPE_PROD_DML.equals(info.getTicketType())
+                    && "VIA_RELEASE".equals(info.getApprovalMode())) {
+                    approvalStateService.updateApprovalStatus(ticketId, ApprovalStatus.FINISHED, null);
+                    DmDbChangeEventDO event = new DmDbChangeEventDO();
+                    event.setTicketId(ticketId); event.setEventType(GovEventType.TICKET_VIA_RELEASE_DONE.name());
+                    event.setFromStatus(ApprovalStatus.WAIT_RELEASE.name()); event.setToStatus(ApprovalStatus.FINISHED.name());
+                    event.setOperatorUid("SYSTEM"); event.setEventData(JsonUtils.toJson(Map.of("releaseId", releaseId)));
+                    dbChangeEventDal.eventMapper().insert(event);
+                }
+            }
+        }
+        DmProdReleaseDO release = prodReleaseDal.releaseMapper().queryById(releaseId);
+        if (release != null && release.getApprovalId() != null && release.getApprovalId() > 0) {
+            var approval = approvalDal.approvalMapper().queryById(release.getApprovalId());
+            if (failed) approvalStateService.failExecution(approval.getBizId(), "One or more release statements failed execution");
+            else approvalStateService.completeExecution(approval.getBizId());
         }
     }
 
@@ -493,9 +1037,19 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             throw new ErrorMessageException("Release statement not found: " + stmtId);
         }
 
-        DmProdReleaseDO release = prodReleaseDal.releaseMapper().queryById(stmt.getReleaseId());
+        DmProdReleaseDO release = prodReleaseDal.releaseMapper().selectByIdForUpdate(stmt.getReleaseId());
         if (release == null || !puid.equals(release.getPrimaryUid())) {
             throw new ErrorMessageException("Release not found: " + stmt.getReleaseId());
+        }
+
+        stmt = prodReleaseDal.stmtMapper().queryByIdForUpdate(stmtId);
+        if (stmt == null) throw new ErrorMessageException("Release statement not found: " + stmtId);
+        if (ReleaseExecutionPolicy.perTicket(release)) {
+            throw new ErrorMessageException("Use the release execute endpoint to confirm or retry the current ticket");
+        }
+
+        if (sqlUnitJobAdapter.forRelease(stmt) != null) {
+            throw new ErrorMessageException("Use release revision and the release execute endpoint");
         }
 
         // Check resAuth on prod DS
@@ -558,21 +1112,18 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             return;
         }
 
-        // Gate: schema precondition check (design §6; ADR-011 fail-closed — a retry re-runs the
-        // gate unconditionally, so legacy PARTIAL_FAILED releases meet the new rules: deliberate
-        // friction, recovery = fix infrastructure + retry once, or a governed override)
-        PrecheckConclusion precheckResult = releaseSchemaPrecheckService.precheck(stmt);
-        if (!passSchemaGate(stmt.getReleaseId(), stmt, uid,
+        // Gate: schema precondition check + schema drift diff (design §6; ADR-011 fail-closed — a
+        // retry re-runs the gates unconditionally, so legacy PARTIAL_FAILED releases meet the new
+        // rules). Unit-managed statements skip both, same as startExecution.
+        boolean unitManaged = sqlUnitJobAdapter.isUnitManagedRelease(stmt);
+        if (!unitManaged && !passSchemaGate(stmt.getReleaseId(), stmt, uid,
             com.clougence.clouddm.console.web.component.governance.SchemaGateOverrideService.GATE_PRECHECK,
-            precheckResult)) {
+            releaseSchemaPrecheckService.precheck(stmt))) {
             return;
         }
-
-        // Gate: schema drift diff (sub-task A — order: hash → B precheck → A diff)
-        PrecheckConclusion diffResult = releaseSchemaDiffService.diff(stmt);
-        if (!passSchemaGate(stmt.getReleaseId(), stmt, uid,
+        if (!unitManaged && !passSchemaGate(stmt.getReleaseId(), stmt, uid,
             com.clougence.clouddm.console.web.component.governance.SchemaGateOverrideService.GATE_DIFF,
-            diffResult)) {
+            releaseSchemaDiffService.diff(stmt))) {
             return;
         }
 
@@ -623,6 +1174,9 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             throw new ErrorMessageException("Release not found: " + stmt.getReleaseId());
         }
 
+        stmt = prodReleaseDal.stmtMapper().queryByIdForUpdate(stmtId);
+        if (stmt == null) throw new ErrorMessageException("Release statement not found: " + stmtId);
+
         // Guard 1: stmt.exec_status must be FAILED only (SUCCESS/EXECUTING/PENDING all rejected)
         if (!EXEC_STATUS_FAILED.equals(stmt.getExecStatus())) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(
@@ -631,86 +1185,192 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
 
         // Guard 2: release must be EXECUTING or PARTIAL_FAILED (mirrors retryReleaseStmt entry)
         if (!ProdReleaseStatus.EXECUTING.name().equals(release.getStatus())
-            && !ProdReleaseStatus.PARTIAL_FAILED.name().equals(release.getStatus())) {
+            && !ProdReleaseStatus.PARTIAL_FAILED.name().equals(release.getStatus())
+            && !ProdReleaseStatus.REVISING.name().equals(release.getStatus())) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(
                 I18nDmMsgKeys.GOV_RELEASE_NOT_RETRYABLE.name(), release.getStatus()));
         }
 
-        // Guard 3: no active job for this stmt
+        // Guard 3: no active job for this stmt. FINISH counts as settled here (Guard 1 already proved the
+        // stmt FAILED): a routed unit's driving job is finished by launchUnderLock BEFORE the gh-ost / batch
+        // task starts, so a FAILED stmt with a FINISH job is the normal shape of the routed chain. Anything
+        // still live is caught below by the plan checks (active attempt / RUNNING unit).
         var existingJob = execDal.autoJobMapper().queryByDependOnReleaseStmtId(stmt.getId());
         if (existingJob != null
             && existingJob.getStatus() != com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FAILED
-            && existingJob.getStatus() != com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.TERMINATION) {
+            && existingJob.getStatus() != com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.TERMINATION
+            && existingJob.getStatus() != com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FINISH) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(
                 I18nDmMsgKeys.GOV_RELEASE_STMT_JOB_ACTIVE.name()));
         }
 
-        // Step 1: delete residual FAILED job (prevent dangling depend_on_release_stmt_id reference)
-        if (existingJob != null) {
-            autoExecService.deleteJob(existingJob.getBizId());
+        var durablePlan = sqlUnitJobAdapter.forRelease(stmt);
+        // A stopped UNKNOWN unit is revisable: the applicant checks the database, then changes or deletes it.
+        if (durablePlan != null && (durablePlan.getActiveAttemptId() != null
+            || sqlExecutionStates.view(durablePlan).getUnits().stream().anyMatch(unit -> "RUNNING".equals(unit.getStatus())))) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
         }
 
-        // Step 2: delete the release stmt row (frees uk_source_stmt + uk_execution_key)
-        prodReleaseDal.stmtMapper().deleteByStmtId(stmtId);
-
-        // Step 3: delete release_stmt_schema rows for this stmt (orphan cleanup)
-        prodReleaseDal.schemaMapper().deleteByReleaseStmtId(stmtId);
-        // ADR-013 M1: delete the stmt's frozen segment manifest (same orphan-cleanup contract)
-        prodReleaseDal.segmentMapper().deleteByReleaseStmtId(stmtId);
-
-        // Step 4: source ticket side — set group FAILED + ticket REVISION (idempotent for multi-stmt returns)
-        DmTicketDbStmtDO sourceStmt = ticketDbStmtDal.stmtMapper().queryById(stmt.getSourceStmtId());
-        if (sourceStmt != null) {
-            // Set group exec_status -> FAILED with return detail
-            String execDetail = "Returned from release " + release.getReleaseNo()
-                + (fo.getReason() != null ? ": " + fo.getReason() : "");
-            ticketDbStmtDal.stmtMapper().updateExecStatus(sourceStmt.getId(), EXEC_STATUS_FAILED, execDetail);
-
-            // Set source ticket to REVISION (if not already — idempotent for multi-stmt same-ticket returns)
-            DmApprovalDO sourceTicket = approvalDal.approvalMapper().queryById(sourceStmt.getTicketId());
-            if (sourceTicket != null && sourceTicket.getTicketStatus() != ApprovalStatus.REVISION) {
-                // Source ticket was FINISHED (PRE_DDL, merged after pre-env exec) or WAIT_RELEASE
-                // (PROD_DML VIA_RELEASE, merged from the pool) — both transition to REVISION.
-                approvalStateService.updateApprovalStatus(
-                    sourceTicket.getId(), ApprovalStatus.REVISION, "Release stmt returned for revision");
+        if (durablePlan != null) {
+            if (sqlExecutionStates.view(durablePlan).getUnits().stream().noneMatch(unit ->
+                REVISABLE_UNIT_STATUSES.contains(unit.getStatus()))) {
+                throw new ErrorMessageException("No failed production execution units to revise");
             }
-        }
-
-        // Step 5: event RELEASE_STMT_RETURNED (real uid, NOT SYSTEM — NOT NULL contract)
-        appendReleaseEvent(release.getId(), GovEventType.RELEASE_STMT_RETURNED,
-            null, null, uid, JsonUtils.toJson(Map.of(
-                "stmtId", stmtId,
-                "sourceTicketId", stmt.getSourceTicketId(),
-                "sourceStmtId", stmt.getSourceStmtId(),
-                "executionKey", stmt.getExecutionKey() != null ? stmt.getExecutionKey() : "",
-                "reason", fo.getReason() != null ? fo.getReason() : "")));
-
-        // Step 6: trigger aggregation check — if all remaining stmts are terminal, complete the release.
-        // (remaining all SUCCESS -> DONE is correct: the returned stmt goes back to the ticket side
-        // and will be re-merged into a new release; R#8.)
-        // If the release was PARTIAL_FAILED, transit back to EXECUTING first so that
-        // aggregateIfAllTerminal (which only transits from EXECUTING) can fire correctly.
-        // This mirrors the retryReleaseStmt entry pattern (L484-486).
-        if (ProdReleaseStatus.PARTIAL_FAILED.name().equals(release.getStatus())) {
-            releaseStateMachine.transit(release.getId(),
-                Set.of(ProdReleaseStatus.PARTIAL_FAILED), ProdReleaseStatus.EXECUTING);
-        }
-        aggregateIfAllTerminal(release.getId());
-
-        // Step 7: IM notify source ticket applicant (operator != applicant when DBA returns).
-        // Deep link points to the source ticket (applicant edits SQL on the ticket page, not the release page).
-        if (sourceStmt != null) {
-            DmApprovalDO sourceTicket = approvalDal.approvalMapper().queryById(sourceStmt.getTicketId());
-            if (sourceTicket != null && !uid.equals(sourceTicket.getOwnerUid())) {
-                govReturnNotifyService.notifyReturn(
-                    puid, uid, sourceTicket.getOwnerUid(),
-                    sourceTicket.getId(), sourceTicket.getTicketTitle(),
-                    fo.getReason(), "RELEASE");
+            DmApprovalDO source = approvalDal.approvalMapper().queryById(stmt.getSourceTicketId());
+            if (source == null || !puid.equals(source.getPrimaryUid()) || !(uid.equals(source.getOwnerUid()) || uid.equals(release.getCreatorUid()))) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_NOT_OWNER.name()));
             }
+            List<DmProdReleaseStmtDO> all = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(release.getId());
+            if (!Set.of("PARTIAL_FAILED", "REVISING").contains(release.getStatus())
+                || all.stream().anyMatch(row -> "EXECUTING".equals(row.getExecStatus())
+                    || (sqlUnitJobAdapter.forRelease(row) != null && sqlUnitJobAdapter.forRelease(row).getActiveAttemptId() != null))) {
+                throw new ErrorMessageException("Wait until all release execution has stopped");
+            }
+            if ("PARTIAL_FAILED".equals(release.getStatus())) {
+                if (!releaseStateMachine.transit(release.getId(), Set.of(ProdReleaseStatus.PARTIAL_FAILED), ProdReleaseStatus.REVISING)) {
+                    throw new ErrorMessageException("Release state changed");
+                }
+            }
+            prodReleaseDal.stmtMapper().updateExecStatus(stmtId, "REVISION", fo.getReason());
+            appendReleaseEvent(release.getId(), GovEventType.RELEASE_STMT_RETURNED,
+                release.getStatus(), "REVISING", uid, JsonUtils.toJson(Map.of(
+                    "stmtId", stmtId, "sourceTicketId", stmt.getSourceTicketId(),
+                    "reason", StringUtils.defaultString(fo.getReason(), ""), "retainedInRelease", true)));
+            return;
         }
+
+        // A statement without a unit plan has nothing that can be corrected inside the release, and
+        // the source ticket is never reopened from here: an executed PRE ticket stays locked.
+        throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_STMT_RETURN_UNSUPPORTED.name()));
     }
 
     // ==================== returnRelease (R2: release-level return) ====================
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
+    public void reviseReleaseStmt(String puid, String uid,
+            com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReviseStmtFO fo) {
+        DmProdReleaseStmtDO hint = prodReleaseDal.stmtMapper().queryById(fo.getStmtId());
+        if (hint == null) throw new ErrorMessageException("Release statement not found");
+        DmProdReleaseDO release = prodReleaseDal.releaseMapper().selectByIdForUpdate(hint.getReleaseId());
+        if (release == null || !puid.equals(release.getPrimaryUid())) {
+            throw new ErrorMessageException("Release not found");
+        }
+        List<DmProdReleaseStmtDO> lockedStatements = prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(release.getId());
+        DmProdReleaseStmtDO stmt = prodReleaseDal.stmtMapper().queryByIdForUpdate(fo.getStmtId());
+        if (stmt == null) throw new ErrorMessageException("Release statement not found");
+        DmApprovalDO source = approvalDal.approvalMapper().queryById(stmt.getSourceTicketId());
+        if (source == null || !puid.equals(source.getPrimaryUid()) || !(uid.equals(source.getOwnerUid()) || uid.equals(release.getCreatorUid()))) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_NOT_OWNER.name()));
+        }
+        if (!Set.of("REVISING").contains(release.getStatus()) || !"REVISION".equals(stmt.getExecStatus())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+        }
+        if (lockedStatements.stream().anyMatch(row -> "EXECUTING".equals(row.getExecStatus())
+            || (sqlUnitJobAdapter.forRelease(row) != null && sqlUnitJobAdapter.forRelease(row).getActiveAttemptId() != null))) {
+            throw new ErrorMessageException("Wait until all release execution has stopped");
+        }
+        var plan = sqlUnitJobAdapter.forRelease(stmt);
+        if (plan == null || plan.getActiveAttemptId() != null
+            || !java.util.Objects.equals(plan.getFullSql(), stmt.getSqlContent())
+            || !GovSqlHashUtils.hash(stmt.getSqlContent()).equals(stmt.getHash()) || !passPlanGate(release.getId(), stmt, uid)) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+        }
+        // FINISH is settled: launchUnderLock ends the driving job before the routed task starts, and the
+        // release-wide EXECUTING/active-attempt/RUNNING-unit checks above already prove execution stopped.
+        var job = execDal.autoJobMapper().queryByDependOnReleaseStmtId(stmt.getId());
+        if (job != null && job.getStatus() != com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FAILED
+            && job.getStatus() != com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.TERMINATION
+            && job.getStatus() != com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FINISH) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_STMT_JOB_ACTIVE.name()));
+        }
+        var executionView = sqlExecutionStates.view(plan);
+        boolean unsafeUnit = executionView.getUnits().stream().anyMatch(unit -> "RUNNING".equals(unit.getStatus()));
+        if (unsafeUnit || !sqlUnitJobAdapter.isUnitRelease(stmt)
+            || !prodReleaseDal.segmentMapper().queryByReleaseStmtId(stmt.getId()).isEmpty()) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+        }
+        Map<String, com.clougence.clouddm.sdk.execute.unit.SqlExecutionUnit> changes = new LinkedHashMap<>();
+        List<String> changedSql = new ArrayList<>();
+        for (var change : fo.getUnitChanges()) {
+            if (changes.containsKey(change.getUnitId()) || executionView.getUnits().stream().noneMatch(unit ->
+                change.getUnitId().equals(unit.getUnit().getUnitId())
+                && REVISABLE_UNIT_STATUSES.contains(unit.getStatus()))) {
+                throw new ErrorMessageException("Only failed execution units may be changed or deleted");
+            }
+            if (change.isDelete()) {
+                changes.put(change.getUnitId(), null);
+            } else {
+                if (StringUtils.isBlank(change.getSql())) throw new ErrorMessageException("Replacement SQL is required");
+                var parsed = sqlUnitJobAdapter.parse(stmt.getProdDsId(), change.getSql());
+                if (parsed.getUnits().size() != 1) throw new ErrorMessageException("Each replacement must be one execution unit");
+                changes.put(change.getUnitId(), parsed.getUnits().get(0));
+                changedSql.add(change.getSql());
+            }
+        }
+        // An unknown unit left untouched would block every later dispatch.
+        if (executionView.getUnits().stream().anyMatch(unit -> "UNKNOWN".equals(unit.getStatus())
+            && !changes.containsKey(unit.getUnit().getUnitId()))) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+        }
+        String replacementSql = changedSql.stream().map(String::trim)
+            .map(sql -> sql.endsWith(";") ? sql : sql + "\n;").collect(Collectors.joining("\n"));
+        // No per-database DM_DAUTH_TICKET (处理工单) check here: correcting one's own returned statement is an
+        // applicant action, the same submit ≠ process split as ticket resubmit and release create (R1). The
+        // endpoint's RDP_WORKER_ORDER_REQUEST label plus the owner/creator guard above are the gate; the
+        // production execution itself stays behind the release approval and the executor's processing rights.
+        var config = revisionConfigService.fetchDsConfigFromExists(stmt.getProdDsId());
+        ApprovalMO sourceInfo = JsonUtils.toObj(source.getTicketInfo(), ApprovalMO.class);
+        if (sourceInfo != null && TICKET_TYPE_PROD_DML.equals(sourceInfo.getTicketType())) {
+            try (var reader = new java.io.StringReader(replacementSql);
+                 var scripts = revisionAnalysisService.analysisSplitStream(config, reader, List.of(), 1, 0)) {
+                if (scripts.anyMatch(script -> script.getType() != null && script.getType().stream().anyMatch(
+                    com.clougence.clouddm.console.web.component.governance.impl.GovStmtSplitServiceImpl::isDdlType))) {
+                    throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_TYPE_MISMATCH.name(),
+                        stmt.getProdDbName(), "DDL", "DML"));
+                }
+            }
+        }
+        if (!changedSql.isEmpty()) {
+            String denial = releaseRuleCheck.check(stmt.getProdDsId(), stmt.getProdDbName(), uid, replacementSql);
+            if (denial != null) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()) + ": " + denial);
+            }
+        }
+        var revised = sqlExecutionStates.reviseFailedUnits(plan.getId(), fo.getExpectedRevision(), changes, fo.getReason(), uid);
+        // Update only the production snapshot; the PRE source remains evidence of the original verification.
+        stmt.setSqlContent(revised.getFullSql());
+        stmt.setHash(revised.getSqlHash());
+        DmProdReleaseStmtDO update = new DmProdReleaseStmtDO();
+        update.setId(stmt.getId());
+        update.setSeq(stmt.getSeq());
+        update.setSqlContent(stmt.getSqlContent());
+        update.setHash(stmt.getHash());
+        prodReleaseDal.stmtMapper().updateById(update);
+        var revisedView = sqlExecutionStates.view(revised);
+        boolean remainingFailures = revisedView.getUnits().stream()
+            .anyMatch(unit -> Set.of("FAILED", "ROLLED_BACK", "USER_ROLLED_BACK").contains(unit.getStatus()));
+        boolean finished = revisedView.getUnits().stream()
+            .allMatch(unit -> Set.of("SUCCESS", "SKIPPED_VERIFIED").contains(unit.getStatus()));
+        prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), remainingFailures ? "REVISION" : (finished ? EXEC_STATUS_SUCCESS : EXEC_STATUS_PENDING), null);
+        stmt.setExecStatus(remainingFailures ? "REVISION" : (finished ? EXEC_STATUS_SUCCESS : EXEC_STATUS_PENDING));
+        boolean moreCorrections = remainingFailures || prodReleaseDal.stmtMapper().queryByReleaseIdForUpdate(release.getId()).stream()
+            .anyMatch(row -> !row.getId().equals(stmt.getId()) && Set.of("FAILED", "REVISION").contains(row.getExecStatus()));
+        if (!moreCorrections) {
+            if (!releaseStateMachine.transit(release.getId(), Set.of(ProdReleaseStatus.REVISING), ProdReleaseStatus.APPROVED)) {
+                throw new ErrorMessageException("Release state changed");
+            }
+            if (release.getApprovalId() != null) {
+                approvalStateService.updateApprovalStatus(release.getApprovalId(), ApprovalStatus.WAIT_EXEC, null);
+                approvalStateService.updateProcessStatus(release.getApprovalId(), ApprovalStage.EXECUTION, ApprovalProcessStatus.INIT, null);
+                approvalStateService.resetExecutionProgress(release.getApprovalId());
+            }
+        }
+        appendReleaseEvent(release.getId(), GovEventType.RELEASE_REVISION_SUBMITTED,
+            release.getStatus(), moreCorrections ? "REVISING" : "APPROVED", uid, JsonUtils.toJson(Map.of(
+                "stmtId", stmt.getId(), "planId", revised.getId(), "revision", revised.getRevision(),
+                "reason", fo.getReason(), "approvalRetained", true)));
+    }
 
     @Override
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
@@ -727,6 +1387,11 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             && !ProdReleaseStatus.APPROVED.name().equals(currentStatus)) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(
                 I18nDmMsgKeys.GOV_RELEASE_RETURN_INVALID_STATUS.name(), currentStatus));
+        }
+
+        if (dbChangeEventDal.eventMapper().hasReleaseExecutionHistory(releaseId)) {
+            throw new ErrorMessageException("GOV_OPEN_RELEASE_TERMINATION_INVALID",
+                "Release " + releaseId + " has execution history; returning it cannot release its sources");
         }
 
         // Step 3: Transit to RETURNED (must happen BEFORE cancelling the approval flow,
@@ -839,6 +1504,8 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             throw new ErrorMessageException(DmI18nUtils.getMessage(
                 I18nDmMsgKeys.GOV_RELEASE_RESUBMIT_INVALID_STATUS.name(), currentStatus));
         }
+        com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO applicant = null;
+        String changeDesc = StringUtils.trimToEmpty(fo.getChangeDesc());
 
         // Step 3: Parse gate_result snapshot → original source ticket IDs (ordered, unique).
         //   Used only for audit diff (added/removed) — NOT as a candidate constraint.
@@ -856,10 +1523,18 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
 
         // Step 4: Re-run collectSourceEntries on the final full list (fails on invalidated/usurped)
         List<SourceStmtEntry> sourceEntries = collectSourceEntries(puid, finalTicketIds);
+        ProjectOwnershipVO ownership = ownershipService.resolve(sourceEntries.get(0).ticket.getProjectGroupId(), false);
+        copyReleaseOwnership(release, ownership);
+        DmProdReleaseDO ownershipUpdate = new DmProdReleaseDO();
+        ownershipUpdate.setId(releaseId);
+        copyReleaseOwnership(ownershipUpdate, ownership);
+        prodReleaseDal.releaseMapper().updateById(ownershipUpdate);
 
         // Step 5: Sort + assign seq per (prodDsId, prodDbName) group — same as createRelease
         sourceEntries.sort((a, b) -> {
             int cmp = a.ticketGmtCreate.compareTo(b.ticketGmtCreate);
+            if (cmp != 0) return cmp;
+            cmp = a.ticket.getId().compareTo(b.ticket.getId());
             if (cmp != 0) return cmp;
             return a.stmt.getId().compareTo(b.stmt.getId());
         });
@@ -875,6 +1550,12 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             String executionKey = GovSqlHashUtils.hash(se.stmt.getId() + "|" + se.pair.getProdDsId() + "|" + se.pair.getProdDbName());
             buildEntries.add(new StmtBuildEntry(se, seq, hash, executionKey));
         }
+
+        DmProdReleaseDO executionOrderUpdate = new DmProdReleaseDO();
+        executionOrderUpdate.setId(releaseId);
+        executionOrderUpdate.setExecutionTicketOrder(JsonUtils.toJson(sourceEntries.stream()
+            .map(e -> e.ticket.getId()).distinct().toList()));
+        prodReleaseDal.releaseMapper().updateById(executionOrderUpdate);
 
         // Step 6: Rewrite gate_result (new validatedAt/counts/stmts snapshot)
         Map<String, Object> gateResult = new LinkedHashMap<>();
@@ -941,7 +1622,11 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
                 // been recomputed by the ticket-side resubmit (authoritative precheck re-run).
                 // Same transaction window as the stmt re-insert, BEFORE createSqlTicket (the
                 // C5 approval-round reset rides that call — ordering per design D2).
-                List<DmProdReleaseStmtSegmentDO> segmentRows = buildSegmentRows(releaseId, be);
+                List<DmProdReleaseStmtSegmentDO> segmentRows = executesByUnit(be)
+                    ? java.util.Collections.emptyList() : buildSegmentRows(releaseId, be);
+                if (executesByUnit(be)) {
+                    stmt.setExecutionModelVersion(2);
+                }
                 if (!segmentRows.isEmpty()) {
                     stmt.setPlanHash(ReleasePlanHashUtils.hash(segmentRows));
                 }
@@ -978,11 +1663,21 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
 
         // Writeback releaseId/releaseNo into ticketInfo + aggregated risk level (design D2: resubmit 重算)
         DmApprovalDO ticket = approvalDal.approvalMapper().queryById(ticketResult.getTicketId());
+        if (ticket != null && ticket.getApproType() == ApprovalType.External) {
+            applicant = requireDingtalkApplicant(release.getCreatorUid());
+            requireChangeDesc(changeDesc);
+        }
         if (ticket != null) {
             ApprovalMO writeMO = JsonUtils.toObj(ticket.getTicketInfo(), ApprovalMO.class);
             if (writeMO != null) {
                 writeMO.setReleaseId(releaseId);
                 writeMO.setReleaseNo(releaseNo);
+                writeMO.setReleaseChangeDesc(changeDesc);
+                ownershipService.assign(ticket, writeMO, ownership);
+                if (applicant != null) {
+                    writeMO.setReleaseDingtalkUserId(applicant.getDingtalkUserId());
+                    writeMO.setReleaseDingtalkDeptId(applicant.getDingtalkDeptId());
+                }
                 // Re-aggregate risk from final source ticket list
                 com.clougence.clouddm.console.web.component.governance.RiskAssessment aggregatedRisk
                     = aggregateSourceRiskLevels(puid, finalTicketIds);
@@ -1024,12 +1719,8 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         // round-2 flowId can never be blocked by the "write only when empty" guard), then register
         // the afterCommit flows/create re-trigger (External + kill-switch guards live inside).
         // The old instance was already closed by the RETURNED-time cancel notification.
-        try {
-            dingBridgeOutboundService.resetForNewApprovalRound(ticketResult.getTicketId());
-            dingBridgeOutboundService.triggerCreateFlow(puid, ticketResult.getTicketId());
-        } catch (Throwable t) {
-            log.warn("[DingBridge] resubmitRelease outbound re-trigger failed for release {}, degraded", releaseId, t);
-        }
+        dingBridgeOutboundService.resetForNewApprovalRound(ticketResult.getTicketId());
+        dingBridgeOutboundService.triggerCreateFlow(puid, ticketResult.getTicketId());
 
         // Step 10: Transit RETURNED → APPROVING
         boolean ok = releaseStateMachine.transit(releaseId,
@@ -1077,9 +1768,10 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             throw new ErrorMessageException("Release not found: " + releaseId);
         }
 
-        // Permission — creator, primary account, or maintainer only
-        if (!uid.equals(release.getCreatorUid()) && !uid.equals(puid) && !isMaintainer) {
-            throw new ErrorMessageException("Release not found: " + releaseId);
+        // Applicants manage termination through DingTalk; keep this legacy endpoint for administrators.
+        if (!uid.equals(puid) && !isMaintainer) {
+            throw new ErrorMessageException("GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY", DmI18nUtils.getMessage(
+                com.clougence.clouddm.console.web.global.i18n.I18nRdpMsgKeys.GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY));
         }
 
         String currentStatus = release.getStatus();
@@ -1130,8 +1822,14 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
     @Override
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public void handleRejected(long releaseId) {
-        DmProdReleaseDO release = prodReleaseDal.releaseMapper().queryById(releaseId);
+        DmProdReleaseDO release = prodReleaseDal.releaseMapper().selectByIdForUpdate(releaseId);
         if (release == null) return;
+
+        if (Set.of("APPROVING", "APPROVED").contains(release.getStatus())
+            && dbChangeEventDal.eventMapper().hasReleaseExecutionHistory(releaseId)) {
+            throw new ErrorMessageException("GOV_OPEN_RELEASE_TERMINATION_INVALID",
+                "Release " + releaseId + " has execution history; approval termination cannot release its sources");
+        }
 
         // Transit to REJECTED (only from APPROVING/APPROVED)
         boolean ok = releaseStateMachine.transit(releaseId,
@@ -1156,8 +1854,14 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
     @Override
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public void handleCancelled(long releaseId) {
-        DmProdReleaseDO release = prodReleaseDal.releaseMapper().queryById(releaseId);
+        DmProdReleaseDO release = prodReleaseDal.releaseMapper().selectByIdForUpdate(releaseId);
         if (release == null) return;
+
+        if (Set.of("APPROVING", "APPROVED").contains(release.getStatus())
+            && dbChangeEventDal.eventMapper().hasReleaseExecutionHistory(releaseId)) {
+            throw new ErrorMessageException("GOV_OPEN_RELEASE_TERMINATION_INVALID",
+                "Release " + releaseId + " has execution history; approval termination cannot release its sources");
+        }
 
         // Transit to CANCELLED (only from APPROVING/APPROVED)
         boolean ok = releaseStateMachine.transit(releaseId,
@@ -1221,15 +1925,37 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         ProdReleaseDetailVO vo = new ProdReleaseDetailVO();
         vo.setId(release.getId());
         vo.setReleaseNo(release.getReleaseNo());
+        vo.setProjectId(release.getProjectId());
+        vo.setProjectName(release.getProjectName());
+        vo.setProjectGroupId(release.getProjectGroupId());
+        vo.setProjectGroupName(release.getProjectGroupName());
         vo.setTitle(release.getTitle());
         vo.setStatus(release.getStatus());
+        vo.setExecutionMode(ReleaseExecutionPolicy.mode(release));
+        vo.setExecutionTicketOrder(ReleaseExecutionPolicy.ticketOrder(release));
+        vo.setActiveTicketId(release.getActiveTicketId());
         vo.setApprovalId(release.getApprovalId());
         vo.setCreatorUid(release.getCreatorUid());
+        var creator = authDal.userMapper().queryByUid(release.getCreatorUid());
+        if (creator != null) vo.setCreatorDisplayName(creator.getUsername());
         vo.setGmtCreate(DateFormatType.s_yyyyMMdd_HHmmss.format(release.getGmtCreate()));
         vo.setGateResult(release.getGateResult());
 
         // Stmts grouped by (prodDsId, prodDbName)
         List<DmProdReleaseStmtDO> stmts = prodReleaseDal.stmtMapper().queryByReleaseId(releaseId);
+        long successCount = stmts.stream().filter(s -> EXEC_STATUS_SUCCESS.equals(s.getExecStatus())).count();
+        vo.setExecuteStatus(successCount + "/" + stmts.size());
+        int unitSuccess = 0;
+        int unitTotal = 0;
+        for (DmProdReleaseStmtDO stmt : stmts) {
+            var unitPlan = sqlUnitJobAdapter.forRelease(stmt);
+            if (unitPlan != null) {
+                var units = sqlExecutionStates.view(unitPlan);
+                unitSuccess += units.getSuccessfulUnits();
+                unitTotal += units.getTotalUnits();
+            }
+        }
+        if (unitTotal > 0) vo.setExecutionUnitProgress(unitSuccess + "/" + unitTotal);
         // C8 M5.4 (O-C7-6b): ONE by-release manifest read + in-memory groupBy replaces the
         // per-stmt queryByReleaseStmtId N+1 (the (release_stmt_id, seg_idx) ordering keeps each
         // group in the exact per-stmt order the loop consumed before)
@@ -1259,8 +1985,16 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             se.setSourceTicketId(s.getSourceTicketId());
             se.setSourceStmtId(s.getSourceStmtId());
             se.setSourceTicketType(resolveSourceTicketType(s.getSourceTicketId(), sourceTicketTypeCache));
+            DmApprovalDO sourceTicket = approvalDal.approvalMapper().queryById(s.getSourceTicketId());
+            if (sourceTicket != null && puid.equals(sourceTicket.getPrimaryUid())) se.setSourceOwnerUid(sourceTicket.getOwnerUid());
             se.setExecStatus(s.getExecStatus());
             se.setExecDetail(s.getExecDetail());
+            var unitPlan = sqlUnitJobAdapter.forRelease(s);
+            if (unitPlan != null) {
+                se.setExecution(sqlExecutionStates.view(unitPlan));
+            } else if (!manifestByStmt.containsKey(s.getId()) && sqlUnitJobAdapter.isUnitRelease(s)) {
+                se.setExecution(previewUnits(s));
+            }
             se.setGmtCreate(DateFormatType.s_yyyyMMdd_HHmmss.format(s.getGmtCreate()));
             // ADR-013 M3 (design D10): frozen-plan review surface — plan_hash pin + the manifest
             // rows (plan + runtime face). A null-plan legacy stmt keeps both null (byte-identical
@@ -1307,6 +2041,61 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             eventEntries.add(ee);
         }
         vo.setEvents(eventEntries);
+
+        Set<Long> includedTicketIds = new java.util.LinkedHashSet<>(parseGateResultTicketIds(release.getGateResult()));
+        for (DmProdReleaseStmtDO stmt : stmts) {
+            if (stmt.getSourceTicketId() != null && stmt.getSourceTicketId() > 0) {
+                includedTicketIds.add(stmt.getSourceTicketId());
+            }
+        }
+        List<ProdReleaseDetailVO.SourceTicketEntry> includedTickets = new ArrayList<>();
+        for (Long ticketId : includedTicketIds) {
+            ProdReleaseDetailVO.SourceTicketEntry entry = new ProdReleaseDetailVO.SourceTicketEntry();
+            entry.setTicketId(ticketId);
+            DmApprovalDO source = approvalDal.approvalMapper().queryById(ticketId);
+            if (source != null && puid.equals(source.getPrimaryUid())) {
+                entry.setTicketTitle(source.getTicketTitle());
+                entry.setTicketStatus(source.getTicketStatus() != null ? source.getTicketStatus().name() : null);
+                ApprovalMO sourceInfo = JsonUtils.toObj(source.getTicketInfo(), ApprovalMO.class);
+                entry.setTicketType(sourceInfo != null ? sourceInfo.getTicketType() : null);
+                List<DmTicketDbStmtDO> sourceGroups = ticketDbStmtDal.stmtMapper().queryByTicketId(ticketId);
+                boolean productionSqlUnchanged = stmts.stream().filter(s -> ticketId.equals(s.getSourceTicketId()))
+                    .allMatch(s -> sourceGroups.stream().anyMatch(g -> g.getId().equals(s.getSourceStmtId())
+                        && GovSqlHashUtils.hash(g.getSqlContent()).equals(s.getHash())));
+                entry.setPreEnvironmentVerified(productionSqlUnchanged && TICKET_TYPE_PRE_DDL.equals(entry.getTicketType())
+                    && source.getTicketStatus() == ApprovalStatus.FINISHED && !sourceGroups.isEmpty()
+                    && sourceGroups.stream().allMatch(g -> EXEC_STATUS_SUCCESS.equals(g.getExecStatus())));
+                int unitCount = 0;
+                boolean completeUnitCount = !sourceGroups.isEmpty();
+                List<DmProdReleaseStmtDO> ticketSnapshots = stmts.stream()
+                    .filter(row -> ticketId.equals(row.getSourceTicketId())).toList();
+                List<com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO> countPlans = new ArrayList<>();
+                if (!ticketSnapshots.isEmpty()) {
+                    for (var snapshot : ticketSnapshots) {
+                        var countPlan = sqlUnitJobAdapter.forRelease(snapshot);
+                        if (countPlan == null) {
+                            var sourceGroup = sourceGroups.stream().filter(g -> g.getId().equals(snapshot.getSourceStmtId())).findFirst().orElse(null);
+                            if (sourceGroup != null) countPlan = sqlUnitJobAdapter.forGroup(sourceGroup);
+                        }
+                        countPlans.add(countPlan);
+                    }
+                } else {
+                    for (var sourceGroup : sourceGroups) countPlans.add(sqlUnitJobAdapter.forGroup(sourceGroup));
+                }
+                for (var sourcePlan : countPlans) {
+                    if (sourcePlan == null) {
+                        completeUnitCount = false;
+                        break;
+                    }
+                    var definition = JsonUtils.toObj(sourcePlan.getPlanJson(),
+                        com.clougence.clouddm.sdk.execute.unit.SqlExecutionUnitPlan.class);
+                    unitCount += definition.getUnits().size();
+                }
+                if (completeUnitCount) entry.setExecutionUnitCount(unitCount);
+            }
+            includedTickets.add(entry);
+        }
+        vo.setIncludedTickets(includedTickets);
 
         // RETURNED-only extension: returnReason + sourceTickets dry-run (read-only, zero writes)
         if (ProdReleaseStatus.RETURNED.name().equals(release.getStatus())) {
@@ -1366,12 +2155,11 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         String ticketType = mo != null ? mo.getTicketType() : null;
         String approvalMode = mo != null ? mo.getApprovalMode() : null;
         boolean branchA = TICKET_TYPE_PRE_DDL.equals(ticketType);
-        boolean branchB = TICKET_TYPE_PROD_DML.equals(ticketType)
-            && APPROVAL_MODE_VIA_RELEASE.equals(approvalMode);
+        boolean branchB = TICKET_TYPE_PROD_DML.equals(ticketType);
 
         if (!branchA && !branchB) {
             if (TICKET_TYPE_PROD_DML.equals(ticketType)) {
-                return "Ticket is not a VIA_RELEASE PROD_DML ticket (DIRECT not mergeable)";
+                return "Ticket is not a production DML ticket eligible for release merge";
             }
             return "Ticket is not PRE_DDL type";
         }
@@ -1395,16 +2183,6 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             DmProdReleaseStmtDO existing = prodReleaseDal.stmtMapper().queryBySourceStmtId(stmt.getId());
             if (existing != null) {
                 return "Statement group for " + stmt.getDbName() + " is already merged into release " + existing.getReleaseId();
-            }
-        }
-        // Library-level lock check
-        for (DmTicketDbStmtDO stmt : stmts) {
-            DmDbPairDO pair = dbPairDal.pairMapper().selectById(stmt.getPairId());
-            if (pair == null) continue;
-            int activeCount = prodReleaseDal.releaseMapper().countActiveByProdDb(
-                pair.getProdDsId(), pair.getProdDbName());
-            if (activeCount > 0) {
-                return "Production database " + pair.getProdDbName() + " is locked by an active release";
             }
         }
         return null; // available
@@ -1526,6 +2304,21 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
      * Aggregates risk levels from source tickets for release-level assessment (design D2).
      * Level = max(source levels); ImpactScope merged (stmtCount/rows summed, tables merged).
      */
+    private com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO requireDingtalkApplicant(String uid) {
+        com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO user = authDal.userMapper().queryByUid(uid);
+        if (user == null || StringUtils.isBlank(user.getDingtalkUserId())
+            || StringUtils.isBlank(user.getDingtalkDeptId())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_DING_IDENTITY_REQUIRED.name()));
+        }
+        return user;
+    }
+
+    private void requireChangeDesc(String changeDesc) {
+        if (StringUtils.isBlank(changeDesc) || changeDesc.length() > 2048) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_CHANGE_DESC_REQUIRED.name()));
+        }
+    }
+
     private com.clougence.clouddm.console.web.component.governance.RiskAssessment aggregateSourceRiskLevels(
         String puid, List<Long> sourceTicketIds) {
         java.util.List<com.clougence.clouddm.console.web.component.governance.RiskAssessment> sourceAssessments
@@ -1544,24 +2337,36 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
                     = com.clougence.clouddm.console.web.component.governance.RiskLevel.valueOf(srcMo.getRiskLevel());
                 com.clougence.clouddm.console.web.component.governance.ImpactScope srcScope = null;
                 if (com.clougence.utils.StringUtils.isNotBlank(srcMo.getImpactScope())) {
-                    srcScope = JsonUtils.toObj(srcMo.getImpactScope(),
-                        com.clougence.clouddm.console.web.component.governance.ImpactScope.class);
+                    try {
+                        srcScope = JsonUtils.toObj(srcMo.getImpactScope(),
+                            com.clougence.clouddm.console.web.component.governance.ImpactScope.class);
+                    } catch (Exception e) {
+                        log.warn("[ProdRelease] Invalid impact scope for source ticket {} — risk level retained", ticketId);
+                    }
                 }
                 sourceAssessments.add(
                     com.clougence.clouddm.console.web.component.governance.RiskAssessment.of(
                         srcLevel, srcScope != null ? srcScope : new com.clougence.clouddm.console.web.component.governance.ImpactScope(),
                         srcMo.getImpactScopeText() != null ? srcMo.getImpactScopeText() : ""));
             } catch (Exception e) {
-                // skip unreadable ticket
+                // A missing/invalid source level contributes LOW and cannot raise the maximum.
             }
         }
         return riskAssessmentService.aggregate(sourceAssessments);
     }
 
+    private void copyReleaseOwnership(DmProdReleaseDO release, ProjectOwnershipVO ownership) {
+        release.setProjectId(ownership.getProjectId());
+        release.setProjectName(ownership.getProjectName());
+        release.setProjectGroupId(ownership.getProjectGroupId());
+        release.setProjectGroupName(ownership.getProjectGroupName());
+    }
+
     private List<SourceStmtEntry> collectSourceEntries(String puid, List<Long> ticketIds) {
         List<SourceStmtEntry> sourceEntries = new ArrayList<>();
-        for (Long ticketId : ticketIds) {
-            DmApprovalDO ticket = approvalDal.approvalMapper().queryById(ticketId);
+        Long projectGroupId = null;
+        for (Long ticketId : ticketIds.stream().distinct().sorted().collect(Collectors.toList())) {
+            DmApprovalDO ticket = approvalDal.approvalMapper().selectByIdForUpdate(ticketId);
             if (ticket == null) {
                 throw new ErrorMessageException(DmI18nUtils.getMessage(
                     I18nDmMsgKeys.GOV_RELEASE_TICKET_NOT_FOUND.name(), ticketId));
@@ -1572,19 +2377,25 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
                     I18nDmMsgKeys.GOV_RELEASE_TICKET_TENANT_MISMATCH.name(), ticketId));
             }
 
+            ProjectOwnershipVO ownership = ownershipService.resolve(ticket.getProjectGroupId(), false);
+            if (projectGroupId == null) projectGroupId = ownership.getProjectGroupId();
+            else if (!projectGroupId.equals(ownership.getProjectGroupId())) {
+                throw ProjectOwnershipService.error("OWNERSHIP_CROSS_GROUP");
+            }
+
             // Determine admission branch from ticketInfo
             ApprovalMO mo = JsonUtils.toObj(ticket.getTicketInfo(), ApprovalMO.class);
             String ticketType = mo != null ? mo.getTicketType() : null;
             String approvalMode = mo != null ? mo.getApprovalMode() : null;
             boolean branchA = TICKET_TYPE_PRE_DDL.equals(ticketType);
-            boolean branchB = TICKET_TYPE_PROD_DML.equals(ticketType)
-                && APPROVAL_MODE_VIA_RELEASE.equals(approvalMode);
+            boolean branchB = TICKET_TYPE_PROD_DML.equals(ticketType);
 
             if (!branchA && !branchB) {
                 if (TICKET_TYPE_PROD_DML.equals(ticketType)) {
                     // PROD_DML but not VIA_RELEASE → DIRECT, not mergeable
                     throw new ErrorMessageException(DmI18nUtils.getMessage(
-                        I18nDmMsgKeys.GOV_RELEASE_TICKET_NOT_VIA_RELEASE.name(), ticketId));
+                        I18nDmMsgKeys.GOV_RELEASE_TICKET_NOT_WAIT_RELEASE.name(), ticketId,
+                        ticket.getTicketStatus() != null ? ticket.getTicketStatus().name() : "null"));
                 }
                 throw new ErrorMessageException(DmI18nUtils.getMessage(
                     I18nDmMsgKeys.GOV_RELEASE_TICKET_NOT_PRE_DDL.name(), ticketId));
@@ -1629,14 +2440,6 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
                 if (pair == null || !STATUS_ENABLED.equals(pair.getStatus())) {
                     throw new ErrorMessageException(DmI18nUtils.getMessage(
                         I18nDmMsgKeys.GOV_RELEASE_PAIR_NOT_FOUND.name(), stmt.getPairId()));
-                }
-
-                // Library-level lock check (service-layer, design §6)
-                int activeCount = prodReleaseDal.releaseMapper().countActiveByProdDb(
-                    pair.getProdDsId(), pair.getProdDbName());
-                if (activeCount > 0) {
-                    throw new ErrorMessageException(DmI18nUtils.getMessage(
-                        I18nDmMsgKeys.GOV_RELEASE_DB_LOCKED.name(), pair.getProdDbName()));
                 }
 
                 SourceStmtEntry entry = new SourceStmtEntry(stmt, pair, ticket, ticket.getGmtCreate());
@@ -1716,6 +2519,27 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
      * {@code estimatedRows} (routing signal) — only one is ever set per segment by
      * construction, so the single rows_estimated column carries both unambiguously.
      */
+    /**
+     * Unit-model release statements carry no frozen gh-ost / DML batch manifest: each ALTER / UPDATE / DELETE
+     * unit is routed against production right before it runs. A routed legacy source joins the unit model when
+     * the production datasource can plan its units; anything the planner rejects keeps the frozen manifest.
+     */
+    private boolean executesByUnit(StmtBuildEntry be) {
+        if (be.unitExecution != null) return be.unitExecution;
+        var source = be.source.stmt;
+        boolean unit = Integer.valueOf(2).equals(source.getExecutionModelVersion());
+        if (!unit && TicketSegment.hasRoutedSegment(TicketSegment.parsePlan(source.getPrecheckResult()))) {
+            long dsId = be.source.pair.getProdDsId();
+            try {
+                unit = sqlUnitJobAdapter.supports(dsId) && !sqlUnitJobAdapter.parse(dsId, source.getSqlContent()).getUnits().isEmpty();
+            } catch (RuntimeException e) {
+                log.info("[ProdRelease] stage=unit_model_skipped, sourceStmtId={}, reason={}", source.getId(), e.getMessage());
+            }
+        }
+        be.unitExecution = unit;
+        return unit;
+    }
+
     private List<DmProdReleaseStmtSegmentDO> buildSegmentRows(long releaseId, StmtBuildEntry be) {
         List<TicketSegment> plan = TicketSegment.parsePlan(be.source.stmt.getPrecheckResult());
         if (!TicketSegment.hasRoutedSegment(plan)) {
@@ -1806,6 +2630,16 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             }
         }
         return shared;
+    }
+
+    /** Undispatched statements still list their units as pending; an unparsable text keeps the plain SQL view. */
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionViewVO previewUnits(DmProdReleaseStmtDO stmt) {
+        try {
+            return sqlUnitJobAdapter.previewRelease(stmt);
+        } catch (ErrorMessageException e) {
+            log.warn("[ProdRelease] stage=unit_preview_unavailable, stmtId={}, reason={}", stmt.getId(), e.getMessage());
+            return null;
+        }
     }
 
     private String generateReleaseNo() {
@@ -1997,6 +2831,8 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         final int seq;
         final String hash;
         final String executionKey;
+        /** Cached {@code executesByUnit} decision (the planner reads the production datasource config). */
+        Boolean unitExecution;
 
         StmtBuildEntry(SourceStmtEntry source, int seq, String hash, String executionKey) {
             this.source = source;

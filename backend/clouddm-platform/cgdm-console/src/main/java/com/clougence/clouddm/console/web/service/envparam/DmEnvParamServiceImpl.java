@@ -149,6 +149,7 @@ public class DmEnvParamServiceImpl implements DmEnvParamService {
             vo.setChangeTicketInfo(innerTicket());
             vo.setAuthTicketInfo(innerTicket());
             vo.setAllowAllStatements(false);
+            vo.setAllowCreateSchema(false);
 
             for (DmSysEnvParamDO paramDO : paramList) {
                 if (envDO.getId() != paramDO.getEnvId()) {
@@ -177,6 +178,10 @@ public class DmEnvParamServiceImpl implements DmEnvParamService {
 
                 if (paramDO.getConfigKey().equals(EnvParamKeys.DM_ALLOW_ALL_STATEMENTS)) {
                     vo.setAllowAllStatements(StringUtils.equalsIgnoreCase("true", paramDO.getConfigValue()));
+                }
+
+                if (paramDO.getConfigKey().equals(EnvParamKeys.ALLOW_CREATE_SCHEMA)) {
+                    vo.setAllowCreateSchema(StringUtils.equalsIgnoreCase("true", paramDO.getConfigValue()));
                 }
 
             }
@@ -302,7 +307,8 @@ public class DmEnvParamServiceImpl implements DmEnvParamService {
             .build();
 
         DmApprovalTemplateDO templateDO = this.approvalDal.templateMapper().queryByUidAndTemId(ownerUid, ticketMO.getTemplateId());
-        if (templateDO == null && !ApprovalType.Internal.name().equals(providerCode)) {
+        if (templateDO == null && !ApprovalType.Internal.name().equals(providerCode)
+            && !ApprovalType.External.name().equals(providerCode)) {
             tVO.setDelete(true);
         }
         return tVO;

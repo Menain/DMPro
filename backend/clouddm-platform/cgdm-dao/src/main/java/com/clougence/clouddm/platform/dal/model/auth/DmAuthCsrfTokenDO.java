@@ -35,4 +35,5 @@ public class DmAuthCsrfTokenDO {
 
     /** Raw dingtalk_dept_names claim value, same carry-through semantics as {@link #deptIds}. */
     private String deptNames;
+    private String dingtalkUserId;
 }

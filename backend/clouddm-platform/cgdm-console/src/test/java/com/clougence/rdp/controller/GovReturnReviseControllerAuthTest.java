@@ -30,6 +30,27 @@ import com.clougence.clouddm.console.web.global.jwtsession.RequestAuth;
 public class GovReturnReviseControllerAuthTest {
 
     @Test
+    public void submissionEndpointsRequireOnlyRequestRole() throws Exception {
+        for (String name : new String[] { "check", "submit", "retryChecks" }) {
+            Method method = java.util.Arrays.stream(GovTicketV2Controller.class.getDeclaredMethods())
+                .filter(m -> m.getName().equals(name)).findFirst().orElseThrow();
+            RequestAuth auth = method.getAnnotation(RequestAuth.class);
+            assertNotNull(auth);
+            assertEquals(RequestAuth.AuthStrategy.RefRoleSet, auth.strategy());
+            assertArrayEquals(new String[] { "RDP_WORKER_ORDER_REQUEST" }, auth.value());
+        }
+    }
+
+    @Test
+    public void executionRetryStillRequiresPrimaryOrMaintainer() throws Exception {
+        Method method = GovTicketV2Controller.class.getDeclaredMethod("retryGroup",
+            com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2GroupIdFO.class,
+            jakarta.servlet.http.HttpServletRequest.class);
+        assertEquals(RequestAuth.AuthStrategy.RefPrimaryOrMaintainer,
+            method.getAnnotation(RequestAuth.class).strategy());
+    }
+
+    @Test
     public void returnTicket_hasRdpWorkerOrderRequestAuth() throws Exception {
         Method method = GovTicketV2Controller.class.getDeclaredMethod("returnTicket",
             com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2ReturnTicketFO.class,
@@ -54,13 +75,13 @@ public class GovReturnReviseControllerAuthTest {
     }
 
     @Test
-    public void returnStmt_hasRefPrimaryOrMaintainerAuth() throws Exception {
+    public void returnStmt_delegatesModelSpecificPermissionToService() throws Exception {
         Method method = GovReleaseController.class.getDeclaredMethod("returnStmt",
             com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReturnStmtFO.class,
             jakarta.servlet.http.HttpServletRequest.class);
         RequestAuth auth = method.getAnnotation(RequestAuth.class);
         assertNotNull("returnStmt must have @RequestAuth", auth);
-        assertEquals("returnStmt must use RefPrimaryOrMaintainer strategy",
-            RequestAuth.AuthStrategy.RefPrimaryOrMaintainer, auth.strategy());
+        assertEquals("model2 source-owner/release-creator and legacy maintainer checks run in service",
+            RequestAuth.AuthStrategy.RefAnyOnes, auth.strategy());
     }
 }

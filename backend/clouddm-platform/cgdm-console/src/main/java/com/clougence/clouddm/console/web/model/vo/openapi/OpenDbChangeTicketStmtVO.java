@@ -38,6 +38,7 @@ public class OpenDbChangeTicketStmtVO {
     @Getter
     @Setter
     public static class Group {
+        private com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionViewVO execution;
 
         private long   groupId;
         private long   pairId;

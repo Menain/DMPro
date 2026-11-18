@@ -124,6 +124,150 @@ public class ExternalCommandTest {
         ReflectionTestUtils.setField(service, "txManager", mock(PlatformTransactionManager.class));
     }
 
+    private com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO release;
+    private com.clougence.clouddm.platform.dal.access.ProdReleaseDal releaseDal;
+
+    private DmApprovalDO releaseFixture(ApprovalStatus ticketStatus) {
+        DmApprovalDO ticket = buildExternalTicket(ticketStatus);
+        ticket.setApproBiz(ApprovalBiz.DM_PROD_RELEASE);
+        ticket.setApproIdentity("ding-flow-current");
+        ticket.setApprovalRound(3);
+        var info = new com.clougence.clouddm.console.web.component.approval.model.ApprovalMO();
+        info.setReleaseId(700L);
+        ticket.setTicketInfo(JsonUtils.toJson(info));
+        release = new com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO();
+        release.setId(700L); release.setApprovalId(TICKET_ID); release.setPrimaryUid(PUID);
+        release.setStatus(ticketStatus == ApprovalStatus.WAIT_APPROVAL ? "APPROVING" : "APPROVED");
+        releaseDal = mock(com.clougence.clouddm.platform.dal.access.ProdReleaseDal.class, RETURNS_DEEP_STUBS);
+        when(releaseDal.releaseMapper().selectByIdForUpdate(700L)).thenReturn(release);
+        when(releaseDal.releaseMapper().queryById(700L)).thenReturn(release);
+        when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
+        when(approvalMapper.selectByIdForUpdate(TICKET_ID)).thenReturn(ticket);
+        ReflectionTestUtils.setField(service, "prodReleaseDal", releaseDal);
+        // Exercise the real release callback and source cleanup, not a no-op handler.
+        var releaseService = new com.clougence.clouddm.console.web.service.governance.impl.ProdReleaseServiceImpl();
+        var machine = mock(com.clougence.clouddm.console.web.component.governance.ProdReleaseStateMachine.class);
+        when(machine.transit(eq(700L), anySet(), any())).thenAnswer(call -> {
+            release.setStatus(((com.clougence.clouddm.platform.dal.model.prodrelease.ProdReleaseStatus) call.getArgument(2)).name());
+            return true;
+        });
+        ReflectionTestUtils.setField(releaseService, "prodReleaseDal", releaseDal);
+        ReflectionTestUtils.setField(releaseService, "releaseStateMachine", machine);
+        ReflectionTestUtils.setField(releaseService, "dbChangeEventDal", dbChangeEventDal);
+        var handler = new com.clougence.clouddm.console.web.component.approval.handler.ProdReleaseApprovalHandler();
+        ReflectionTestUtils.setField(handler, "approvalDal", approvalDal);
+        ReflectionTestUtils.setField(handler, "prodReleaseService", releaseService);
+        ((Map<ApprovalBiz, ApprovalHandler>) ReflectionTestUtils.getField(service, "approvalHandlers"))
+            .put(ApprovalBiz.DM_PROD_RELEASE, handler);
+        return ticket;
+    }
+
+    private ExternalCommandMeta currentReleaseMeta() {
+        return new ExternalCommandMeta(OPERATOR, "ops", "DingTalk terminal event", "ding-flow-current", 3);
+    }
+
+    @Test
+    public void releaseRejectBeforeExecutionSupportsAllApprovalStagesAndReleasesSources() {
+        for (ApprovalStatus stage : new ApprovalStatus[]{ApprovalStatus.WAIT_APPROVAL, ApprovalStatus.WAIT_CONFIRM, ApprovalStatus.WAIT_EXEC}) {
+            setUp();
+            releaseFixture(stage);
+            service.applyExternalApprovalResult(PUID, TICKET_ID, ApprovalInstanceStatus.REFUSE, currentReleaseMeta());
+            verify(approvalStateService).updateApprovalStatus(TICKET_ID, ApprovalStatus.REJECTED, null);
+            assertEquals("REJECTED", release.getStatus());
+            verify(releaseDal.stmtMapper()).deleteByReleaseId(700L);
+            verify(releaseDal.schemaMapper()).deleteByReleaseId(700L);
+            verify(releaseDal.segmentMapper()).deleteByReleaseId(700L);
+            verify(eventMapper).insert(argThat((DmDbChangeEventDO event) -> "EXTERNAL_REJECTED".equals(event.getEventType())
+                && stage.name().equals(event.getFromStatus()) && OPERATOR.equals(event.getOperatorUid())));
+            var order = inOrder(releaseDal.releaseMapper(), approvalMapper, approvalStateService);
+            order.verify(releaseDal.releaseMapper()).selectByIdForUpdate(700L);
+            order.verify(approvalMapper).selectByIdForUpdate(TICKET_ID);
+            order.verify(approvalStateService).updateApprovalStatus(TICKET_ID, ApprovalStatus.REJECTED, null);
+        }
+    }
+
+    @Test
+    public void releaseCancelAfterApproveOrConfirmClosesTicketAndReleasesSources() {
+        for (ApprovalStatus stage : new ApprovalStatus[]{ApprovalStatus.WAIT_APPROVAL, ApprovalStatus.WAIT_CONFIRM, ApprovalStatus.WAIT_EXEC}) {
+            setUp();
+            releaseFixture(stage);
+            service.applyExternalApprovalResult(PUID, TICKET_ID, ApprovalInstanceStatus.TERMINATED, currentReleaseMeta());
+            assertEquals("CANCELLED", release.getStatus());
+            verify(approvalStateService).updateApprovalStatus(TICKET_ID, ApprovalStatus.CANCELED, null);
+            verify(releaseDal.stmtMapper()).deleteByReleaseId(700L);
+            verify(releaseDal.schemaMapper()).deleteByReleaseId(700L);
+            verify(releaseDal.segmentMapper()).deleteByReleaseId(700L);
+        }
+    }
+
+    @Test
+    public void releaseTerminationNeverReleasesExecutedOrRevisedSources() {
+        for (String state : new String[]{"EXECUTING", "DONE", "PARTIAL_FAILED", "REVISING", "PAUSED", "APPROVED"}) {
+            setUp();
+            releaseFixture(ApprovalStatus.WAIT_EXEC);
+            release.setStatus(state);
+            when(eventMapper.hasReleaseExecutionHistory(700L)).thenReturn(true);
+            try {
+                service.applyExternalApprovalResult(PUID, TICKET_ID, ApprovalInstanceStatus.TERMINATED, currentReleaseMeta());
+                fail("Executed release was cancelled: " + state);
+            } catch (ErrorMessageException expected) {
+                assertEquals("GOV_OPEN_RELEASE_TERMINATION_INVALID", expected.getErrorCode());
+                assertNotNull(expected.getErrorMessage());
+                assertNotEquals("[null]", expected.getErrorMessage());
+            }
+            verifyNoInteractions(approvalStateService);
+            verify(releaseDal.stmtMapper(), never()).deleteByReleaseId(anyLong());
+        }
+    }
+
+    @Test
+    public void releaseTerminationRejectsStaleMissingFlowRoundAndWrongApprovalBinding() {
+        for (ExternalCommandMeta meta : new ExternalCommandMeta[]{
+            new ExternalCommandMeta(OPERATOR, null, null, "old-flow", 3),
+            new ExternalCommandMeta(OPERATOR, null, null, "ding-flow-current", 2),
+            new ExternalCommandMeta(OPERATOR, null, null, null, 3),
+            new ExternalCommandMeta(OPERATOR, null, null, "ding-flow-current", null)}) {
+            setUp(); releaseFixture(ApprovalStatus.WAIT_CONFIRM);
+            try { service.applyExternalApprovalResult(PUID, TICKET_ID, ApprovalInstanceStatus.REFUSE, meta); fail("Stale/missing binding accepted"); }
+            catch (ErrorMessageException expected) { assertNotNull(expected.getErrorCode()); }
+            verifyNoInteractions(approvalStateService);
+            verify(releaseDal.stmtMapper(), never()).deleteByReleaseId(anyLong());
+        }
+        setUp(); releaseFixture(ApprovalStatus.WAIT_CONFIRM); release.setApprovalId(999L);
+        try { service.applyExternalApprovalResult(PUID, TICKET_ID, ApprovalInstanceStatus.REFUSE, currentReleaseMeta()); fail("Old approval accepted"); }
+        catch (ErrorMessageException expected) { assertEquals("GOV_OPEN_RELEASE_BINDING_INVALID", expected.getErrorCode()); }
+        verifyNoInteractions(approvalStateService);
+    }
+
+    @Test
+    public void releaseTerminalReplayIsIdempotentOnlyForMatchingCurrentBindingAndBothTerminalStates() {
+        for (boolean reject : new boolean[]{false, true}) {
+            setUp();
+            DmApprovalDO ticket = releaseFixture(reject ? ApprovalStatus.REJECTED : ApprovalStatus.CANCELED);
+            release.setStatus(reject ? "REJECTED" : "CANCELLED");
+            ApprovalInstanceStatus target = reject ? ApprovalInstanceStatus.REFUSE : ApprovalInstanceStatus.TERMINATED;
+            service.applyExternalApprovalResult(PUID, TICKET_ID, target, currentReleaseMeta());
+            verifyNoInteractions(approvalStateService);
+            verify(eventMapper, never()).insert(any(DmDbChangeEventDO.class));
+            ticket.setApprovalRound(4);
+            try { service.applyExternalApprovalResult(PUID, TICKET_ID, target, currentReleaseMeta()); fail("Stale terminal replay accepted"); }
+            catch (ErrorMessageException expected) { assertEquals("GOV_OPEN_COMMAND_ROUND_MISMATCH", expected.getErrorCode()); }
+        }
+    }
+
+    @Test
+    public void releaseTenantMismatchAndMissingReleaseTransitionNeverReportSuccess() {
+        releaseFixture(ApprovalStatus.WAIT_CONFIRM);
+        try { service.applyExternalApprovalResult("other-tenant", TICKET_ID, ApprovalInstanceStatus.TERMINATED, currentReleaseMeta()); fail("Cross-tenant accepted"); }
+        catch (ErrorMessageException expected) { assertEquals("GOV_OPEN_RELEASE_BINDING_INVALID", expected.getErrorCode()); }
+        verifyNoInteractions(approvalStateService);
+        // A callback that fails to move the release must roll back rather than acknowledge the bridge.
+        Map<ApprovalBiz, ApprovalHandler> handlers = (Map<ApprovalBiz, ApprovalHandler>) ReflectionTestUtils.getField(service, "approvalHandlers");
+        handlers.put(ApprovalBiz.DM_PROD_RELEASE, mock(ApprovalHandler.class));
+        try { service.applyExternalApprovalResult(PUID, TICKET_ID, ApprovalInstanceStatus.TERMINATED, currentReleaseMeta()); fail("Unchanged release acknowledged"); }
+        catch (ErrorMessageException expected) { assertEquals("GOV_OPEN_RELEASE_TERMINATION_INVALID", expected.getErrorCode()); }
+    }
+
     // ==================== T4: Three-state command migration ====================
 
     @Test
@@ -212,6 +356,36 @@ public class ExternalCommandTest {
             eq(TICKET_ID), eq(ApprovalStage.APPROVAL), actIdCaptor.capture(),
             eq("External Approval"), anyInt(), anyString(), anyString());
         assertTrue("activityId must start with ext-", actIdCaptor.getValue().startsWith("ext-"));
+    }
+
+    @Test
+    public void commandActivitiesUseArrayContextAndCanBeReadByTicketDetail() {
+        for (ApprovalInstanceStatus result : new ApprovalInstanceStatus[] {
+                ApprovalInstanceStatus.COMPLETED, ApprovalInstanceStatus.REFUSE, ApprovalInstanceStatus.TERMINATED }) {
+            setUp();
+            when(approvalMapper.selectByIdForUpdate(TICKET_ID)).thenReturn(buildExternalTicket(ApprovalStatus.WAIT_APPROVAL));
+            service.applyExternalApprovalResult(TICKET_ID, result, new ExternalCommandMeta(OPERATOR, "carol", "review comment", null));
+
+            ArgumentCaptor<String> context = ArgumentCaptor.forClass(String.class);
+            ArgumentCaptor<String> status = ArgumentCaptor.forClass(String.class);
+            verify(approvalStateService).initializeActivity(eq(TICKET_ID), eq(ApprovalStage.APPROVAL),
+                anyString(), eq("External Approval"), eq(0), status.capture(), context.capture());
+            assertTrue(context.getValue().startsWith("["));
+            var tasks = JsonUtils.toListUseType(context.getValue(), com.clougence.clouddm.sdk.service.approval.ApprovalActivity.class);
+            assertEquals(1, tasks.size());
+            assertEquals(status.getValue(), tasks.get(0).getStatus().name());
+            assertEquals("review comment", tasks.get(0).getRemark());
+            assertNotNull(tasks.get(0).getFinishTime());
+
+            var row = new com.clougence.clouddm.platform.dal.model.approval.DmApprovalProcessActivityDO();
+            row.setContext(context.getValue());
+            row.setActivityTitle("External Approval");
+            row.setTaskStatus(status.getValue());
+            var visible = com.clougence.clouddm.console.web.util.RdpConvertUtils.convertToTicketActivityVO(ApprovalProcessStatus.FINISH, row);
+            assertEquals(1, visible.size());
+            assertEquals(status.getValue(), visible.get(0).getActivityStatus().name());
+            assertEquals(Collections.singletonList("carol"), visible.get(0).getApprovalUserList());
+        }
     }
 
     @Test

@@ -15,7 +15,6 @@
  */
 package com.clougence.clouddm.console.web.model.fo.dbpair;
 
-import java.util.List;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -43,5 +42,8 @@ public class DbPairCreateFO {
     @Size(max = 512)
     private String remark;
 
-    private List<Long> serviceIds;
+    @NotNull
+    private Long projectId;
+
+    private Long projectGroupId;
 }

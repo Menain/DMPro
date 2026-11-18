@@ -28,5 +28,8 @@ public interface DmDbChangeEventMapper extends BaseMapper<DmDbChangeEventDO> {
 
     List<DmDbChangeEventDO> queryByPromotionId(Long promotionId);
 
+    /** Header must be locked: an earlier execution event survives failed-unit revision. */
+    boolean hasReleaseExecutionHistory(Long releaseId);
+
     List<DmDbChangeEventDO> queryByReleaseId(Long releaseId);
 }

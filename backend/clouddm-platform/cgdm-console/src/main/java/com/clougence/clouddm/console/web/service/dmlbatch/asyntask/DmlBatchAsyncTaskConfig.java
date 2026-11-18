@@ -54,6 +54,10 @@ public class DmlBatchAsyncTaskConfig {
     private Long                        groupId;
     /** the 1-based segIdx of the DML_BATCH segment this task executes (CAS + taskId cross-check key). */
     private Integer                     segmentIndex;
+    /** release-unit binding (mutually exclusive with ticketId/groupId): the production execution unit this task runs. */
+    private Long                        releaseStmtId;
+    private Long                        releaseId;
+    private String                      unitId;
 
     // ---- launch freeze (written once at dispatch) ----
     /** the session owner = audit subject = the ticket SUBMITTER (R19; ghost owner discipline). */

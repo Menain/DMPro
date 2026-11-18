@@ -29,10 +29,25 @@ import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2GroupVO;
 import com.clougence.clouddm.console.web.service.ghost.GhostService;
 import com.clougence.clouddm.console.web.service.ghost.asyntask.GhostAsyncTaskConfig;
 import com.clougence.clouddm.platform.dal.access.ApprovalDal;
+import com.clougence.clouddm.platform.dal.access.ExecutionDal;
+import com.clougence.clouddm.platform.dal.access.MonitorDal;
+import com.clougence.clouddm.platform.dal.access.ProdReleaseDal;
 import com.clougence.clouddm.platform.dal.access.TicketDbStmtDal;
 import com.clougence.clouddm.platform.dal.mapper.approval.DmApprovalMapper;
 import com.clougence.clouddm.platform.dal.mapper.govticket.DmTicketDbStmtMapper;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
+import com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz;
+import com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus;
+import com.clougence.clouddm.platform.dal.model.execution.AutoExecTaskStatus;
+import com.clougence.clouddm.platform.dal.model.execution.DmExecAutoJobDO;
+import com.clougence.clouddm.platform.dal.model.execution.DmExecAutoTaskDO;
+import com.clougence.clouddm.platform.dal.model.monitor.DmMonBizLogDO;
+import com.clougence.clouddm.platform.dal.model.monitor.LogDependBizType;
+import com.clougence.clouddm.platform.dal.model.monitor.Loglevel;
+import com.clougence.clouddm.console.web.component.auth.DmAuthServiceForBiz;
+import com.clougence.clouddm.console.web.util.DsResPathObj;
+import com.clougence.clouddm.sdk.security.auth.AuthKind;
+import com.clougence.clouddm.sdk.security.auth.def.SecDataAuthLabel;
 import com.clougence.clouddm.platform.dal.model.execution.AsyncTaskStatus;
 import com.clougence.clouddm.platform.dal.model.execution.DmExecAsyncTaskDO;
 import com.clougence.clouddm.platform.dal.model.govticket.DmTicketDbStmtDO;
@@ -52,6 +67,10 @@ public class GhostGroupListTest {
     private ApprovalDal            approvalDal;
     private DmApprovalMapper       approvalMapper;
     private GhostService           ghostService;
+    private ExecutionDal executionDal;
+    private MonitorDal monitorDal;
+    private ProdReleaseDal prodReleaseDal;
+    private DmAuthServiceForBiz authService;
 
     private static final String PUID            = "puid-001";
     private static final String UID             = "uid-001";
@@ -78,11 +97,36 @@ public class GhostGroupListTest {
         ReflectionTestUtils.setField(service, "ticketDbStmtDal", ticketDbStmtDal);
         ReflectionTestUtils.setField(service, "approvalDal", approvalDal);
         ReflectionTestUtils.setField(service, "ghostService", ghostService);
+        executionDal = mock(ExecutionDal.class, RETURNS_DEEP_STUBS);
+        monitorDal = mock(MonitorDal.class, RETURNS_DEEP_STUBS);
+        prodReleaseDal = mock(ProdReleaseDal.class, RETURNS_DEEP_STUBS);
+        authService = mock(DmAuthServiceForBiz.class);
+        ReflectionTestUtils.setField(service, "execDal", executionDal);
+        ReflectionTestUtils.setField(service, "monitorDal", monitorDal);
+        ReflectionTestUtils.setField(service, "prodReleaseDal", prodReleaseDal);
+        ReflectionTestUtils.setField(service, "dmAuthServiceForBiz", authService);
 
         // default fixture: two groups, the FIRST one ghost-routed (positional flags contract)
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket(List.of(true, false)));
         when(stmtMapper.queryByTicketId(TICKET_ID))
             .thenReturn(List.of(group(GHOST_GROUP_ID), group(PLAIN_GROUP_ID)));
+    }
+
+    @Test
+    public void groupListCarriesModelVersionEvenWhenExecutionPlanIsUnavailable() {
+        DmTicketDbStmtDO current = group(PLAIN_GROUP_ID);
+        current.setExecutionModelVersion(2);
+        when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket(null));
+        when(stmtMapper.queryByTicketId(TICKET_ID)).thenReturn(List.of(current));
+        var states = mock(com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService.class);
+        var adapter = mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class);
+        ReflectionTestUtils.setField(service, "sqlExecutionStates", states);
+        ReflectionTestUtils.setField(service, "sqlUnitJobAdapter", adapter);
+        GovTicketV2GroupVO vo = service.groupList(PUID, UID, TICKET_ID).get(0);
+        assertEquals(Integer.valueOf(2), vo.getExecutionModelVersion());
+        assertNull(vo.getExecution());
+        current.setExecutionModelVersion(null);
+        assertNull(service.groupList(PUID, UID, TICKET_ID).get(0).getExecutionModelVersion());
     }
 
     // ==================== ghost group WITH a dispatched task ====================
@@ -362,6 +406,73 @@ public class GhostGroupListTest {
         // alignment intact: the stock-shaped statement keeps its own position and main type
         assertEquals(Integer.valueOf(1), views.get(1).getIndex());
         assertEquals("UPDATE", views.get(1).getType());
+    }
+
+    @Test
+    public void failedGroup_projectsExactSqlAndLatestSanitizedError() {
+        DmApprovalDO ticket = ticket(List.of(false));
+        ticket.setApproBiz(ApprovalBiz.DM_CHANGE);
+        ticket.setTicketStatus(ApprovalStatus.EXEC_FAIL);
+        when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
+        DmTicketDbStmtDO failedGroup = group(PLAIN_GROUP_ID);
+        failedGroup.setExecStatus("FAILED");
+        when(stmtMapper.queryByTicketId(TICKET_ID)).thenReturn(List.of(failedGroup));
+        DmExecAutoJobDO job = new DmExecAutoJobDO();
+        job.setId(600L);
+        when(executionDal.autoJobMapper().queryByDependOnGroupId(PLAIN_GROUP_ID)).thenReturn(job);
+        DmExecAutoTaskDO failedTask = new DmExecAutoTaskDO();
+        failedTask.setId(601L);
+        failedTask.setBizId("failed-task");
+        failedTask.setExecOrder(3);
+        failedTask.setExecSql("ALTER TABLE t ADD COLUMN a INT");
+        when(executionDal.autoTaskMapper().queryListByJobId(600L, AutoExecTaskStatus.FAILED)).thenReturn(List.of(failedTask));
+        DmMonBizLogDO oldError = new DmMonBizLogDO(Loglevel.ERROR, "old attempt", LogDependBizType.AUTO_EXEC_TASK, "failed-task");
+        oldError.setId(1L);
+        DmMonBizLogDO latestError = new DmMonBizLogDO(Loglevel.ERROR, "Duplicate entry 'private-value' for key 'idx'",
+            LogDependBizType.AUTO_EXEC_TASK, "failed-task");
+        latestError.setId(2L);
+        DmMonBizLogDO info = new DmMonBizLogDO(Loglevel.INFO, "ignored", LogDependBizType.AUTO_EXEC_TASK, "failed-task");
+        info.setId(3L);
+        when(monitorDal.bizLogMapper().queryListByBizIdAndType("failed-task", LogDependBizType.AUTO_EXEC_TASK))
+            .thenReturn(List.of(latestError, info, oldError));
+
+        GovTicketV2GroupVO vo = service.groupList(PUID, UID, TICKET_ID).get(0);
+
+        assertTrue(vo.isCanReturnForRevision());
+        assertEquals(1, vo.getSqlFailures().size());
+        assertEquals(Integer.valueOf(3), vo.getSqlFailures().get(0).getExecuteOrder());
+        assertEquals(failedTask.getExecSql(), vo.getSqlFailures().get(0).getExecSql());
+        assertEquals("Duplicate entry '***' for key 'idx'", vo.getSqlFailures().get(0).getErrorMessage());
+    }
+
+    @Test
+    public void failedGroup_returnVisibilityMirrorsOwnerPrimaryProxyAndMergeGuards() {
+        DmApprovalDO ticket = ticket(List.of(false));
+        ticket.setApproBiz(ApprovalBiz.DM_CHANGE);
+        ticket.setTicketStatus(ApprovalStatus.EXEC_FAIL);
+        when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
+        DmTicketDbStmtDO failed = group(PLAIN_GROUP_ID);
+        failed.setExecStatus("FAILED");
+        when(stmtMapper.queryByTicketId(TICKET_ID)).thenReturn(List.of(failed));
+        when(executionDal.autoJobMapper().queryByDependOnGroupId(PLAIN_GROUP_ID)).thenReturn(null);
+
+        assertTrue(service.groupList(PUID, UID, TICKET_ID).get(0).isCanReturnForRevision());
+        assertTrue(service.groupList(PUID, PUID, TICKET_ID).get(0).isCanReturnForRevision());
+        assertFalse(service.groupList(PUID, "stranger", TICKET_ID).get(0).isCanReturnForRevision());
+        ticket.setBindDsId(20L);
+        when(authService.checkResAuthWithoutError(eq(PUID), eq("dba"), eq(20L), any(DsResPathObj.class),
+            eq(SecDataAuthLabel.DM_DAUTH_TICKET), eq(AuthKind.DataSource))).thenReturn(true);
+        assertTrue(service.groupList(PUID, "dba", TICKET_ID).get(0).isCanReturnForRevision());
+        when(prodReleaseDal.stmtMapper().countBySourceStmtIds(List.of(PLAIN_GROUP_ID))).thenReturn(1);
+        assertFalse(service.groupList(PUID, UID, TICKET_ID).get(0).isCanReturnForRevision());
+        when(prodReleaseDal.stmtMapper().countBySourceStmtIds(List.of(PLAIN_GROUP_ID))).thenReturn(0);
+        ticket.setTicketStatus(ApprovalStatus.FINISHED);
+        assertFalse(service.groupList(PUID, UID, TICKET_ID).get(0).isCanReturnForRevision());
+        ticket.setTicketStatus(ApprovalStatus.WAIT_EXEC);
+        assertTrue(service.groupList(PUID, UID, TICKET_ID).get(0).isCanReturnForRevision());
+        failed.setExecStatus("SUCCESS");
+        assertFalse(service.groupList(PUID, UID, TICKET_ID).get(0).isCanReturnForRevision());
+        assertTrue(service.groupList(PUID, UID, TICKET_ID).get(0).getSqlFailures().isEmpty());
     }
 
     // ==================== fixtures ====================

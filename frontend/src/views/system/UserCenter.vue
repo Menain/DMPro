@@ -137,7 +137,7 @@
               }}
             </p>
           </div>
-          <div v-if="userInfo.accountType === 'PRIMARY_ACCOUNT'" class="profile-security-block">
+          <div v-if="canReadAkSk" class="profile-security-block">
             <h3 class="profile-section-title">
               {{ $t('aksk-guan-li') }}
             </h3>
@@ -145,7 +145,7 @@
               <Button style="font-size: 14px; margin-right: 16px" @click="handleShowFetchAKSK">
                 {{ $t('huo-qu-aksk') }}
               </Button>
-              <Button type="error" ghost style="font-size: 14px; margin-right: 16px" @click="handleShowResetAKSK">
+              <Button v-if="canResetAkSk" type="error" ghost style="font-size: 14px; margin-right: 16px" @click="handleShowResetAKSK">
                 {{ $t('chong-zhi-aksk') }}
               </Button>
             </div>
@@ -342,7 +342,13 @@ export default {
       ];
     },
     ...mapGetters(['isInternalUser']),
-    ...mapState(['userInfo']),
+    ...mapState(['userInfo', 'myAuth']),
+    canReadAkSk() {
+      return this.userInfo.accountType === 'PRIMARY_ACCOUNT' || this.myAuth.includes('RDP_PRI_USER_AK_SK_R');
+    },
+    canResetAkSk() {
+      return this.userInfo.accountType === 'PRIMARY_ACCOUNT' || this.myAuth.includes('RDP_PRI_USER_AK_SK_W');
+    },
     mfaInvalid() {
       return this.userInfo.useMfa && this.userInfo.mfaStatus !== 'ACTIVE';
     },

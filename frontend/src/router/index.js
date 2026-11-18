@@ -54,6 +54,16 @@ const routes = [
     component: () => import(/* webpackChunkName: "login" */ '@/views/login/index')
   },
   {
+    path: '/public/tickets',
+    name: 'PublicTicketSelection',
+    component: () => import(/* webpackChunkName: "db-change-public" */ '@/views/dbChange/publicTicketSelection')
+  },
+  {
+    path: '/public/release/:releaseId?',
+    name: 'PublicReleaseDetail',
+    component: () => import(/* webpackChunkName: "db-change-public" */ '@/views/dbChange/publicReleaseDetail')
+  },
+  {
     path: '/',
     name: 'Home',
     component: () => import(/* webpackChunkName: "login" */ '@/views/home/index'),
@@ -292,6 +302,14 @@ router.beforeEach(async (to, from, next) => {
     }
   }
 
+  if (
+    to.matched.some((record) => record.meta.primaryOrMaintainerOnly) &&
+    store.state.userInfo?.accountType !== 'PRIMARY_ACCOUNT' &&
+    store.state.userInfo?.isMaintainer !== true
+  ) {
+    next({ path: store.state.defaultRedirectUrl || '/sql', replace: true });
+    return;
+  }
   next();
 });
 

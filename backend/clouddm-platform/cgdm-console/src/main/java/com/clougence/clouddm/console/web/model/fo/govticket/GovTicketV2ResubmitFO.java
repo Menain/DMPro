@@ -33,9 +33,9 @@ public class GovTicketV2ResubmitFO {
     @NotNull
     private Long ticketId;
 
-    /** Modified SQL per group (only FAILED groups are eligible; SUCCESS groups in the
-     *  request are rejected). pair_id/ds_id/db_name are NOT included — the pair set is
-     *  frozen during REVISION. */
+    /** Initial precheck groups may be edited or deleted before execution. During REVISION,
+     *  only failed execution boundaries may be revised and the database pair set stays frozen.
+     *  pair_id/ds_id/db_name are never supplied by the caller. */
     @NotEmpty
     @Valid
     private List<GroupInput> groups;
@@ -53,7 +53,13 @@ public class GovTicketV2ResubmitFO {
     public static class GroupInput {
         @NotNull
         private Long groupId;
-        @NotNull
         private String sqlContent;
+        /** Only initial precheck failures without an execution model can be removed. */
+        private boolean deleted;
+        private Integer expectedRevision;
+        private String resumeFromUnitId;
+        private String replacementSql;
+        /** Optional row boundaries; every row must parse into exactly one complete execution unit. */
+        private List<String> replacementUnits;
     }
 }

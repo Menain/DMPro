@@ -10,8 +10,17 @@ const DEFAULT_VERTICAL_PADDING = 25;
 
 export default {
   name: 'ReadOnlyEditor',
+  emits: ['reach-bottom', 'viewport-line-count-change', 'update:text'],
   props: {
     maxHeight: Number,
+    autoHeight: {
+      type: Boolean,
+      default: false
+    },
+    readOnly: {
+      type: Boolean,
+      default: true
+    },
     text: {
       type: String,
       default: ''
@@ -51,9 +60,12 @@ export default {
   },
   watch: {
     text(newVal, oldVal) {
-      if (newVal && newVal !== oldVal) {
+      if (newVal !== oldVal && (newVal || '') !== this.monacoEditor?.getValue()) {
         this.createEditor();
       }
+    },
+    readOnly(readOnly) {
+      this.monacoEditor?.updateOptions({ readOnly, domReadOnly: readOnly, contextmenu: !readOnly });
     },
     dsType() {
       this.applyLanguage();
@@ -68,7 +80,10 @@ export default {
   data() {
     return {
       monacoEditor: null,
-      viewportHeight: 0
+      viewportHeight: 0,
+      editorInitializing: false,
+      editorUnmounted: false,
+      syncingText: false
     };
   },
   mounted() {
@@ -84,7 +99,7 @@ export default {
     ...mapState(['dmGlobalSetting', 'globalDsSetting']),
     height() {
       let targetHeight;
-      if (!this.maxHeight) {
+      if (!this.maxHeight || this.autoHeight) {
         const arr = this.text ? this.text.split('\n') : '';
         targetHeight = arr.length * DEFAULT_LINE_HEIGHT + DEFAULT_VERTICAL_PADDING;
         if (arr.length > 25) {
@@ -95,6 +110,9 @@ export default {
         }
       } else {
         targetHeight = this.maxHeight;
+      }
+      if (this.autoHeight && this.maxHeight) {
+        targetHeight = Math.min(targetHeight, this.maxHeight);
       }
       if (this.fitViewport && this.viewportHeight) {
         if (this.virtualScrollMode) {
@@ -110,25 +128,40 @@ export default {
   },
   methods: {
     async createEditor() {
-      if (this.text) {
+      const content = this.text || '';
+      if (content || !this.readOnly || this.monacoEditor) {
         if (this.monacoEditor) {
           const viewState = this.monacoEditor.saveViewState();
-          this.monacoEditor.getModel().setValue(this.text);
+          this.syncingText = true;
+          try {
+            this.monacoEditor.getModel().setValue(content);
+          } finally {
+            this.syncingText = false;
+          }
           if (viewState) {
             this.monacoEditor.restoreViewState(viewState);
           }
           this.applyLanguage();
         } else {
-          const language = await this.resolveLanguage();
+          if (this.editorInitializing || this.editorUnmounted) return;
+          this.editorInitializing = true;
+          let language;
+          try {
+            language = await this.resolveLanguage();
+          } finally {
+            this.editorInitializing = false;
+          }
+          if (this.editorUnmounted) return;
           this.monacoEditor = markRaw(
             monaco.editor.create(this.$refs.readOnlyEditor, {
-              value: this.text, // The editor 's value
+              // Props can change while language configuration is loading.
+              value: this.text || '',
               language,
               ...SQL_EDITOR_TYPOGRAPHY,
               scrollBeyondLastLine: false,
-              readOnly: true,
-              domReadOnly: true,
-              contextmenu: false,
+              readOnly: this.readOnly,
+              domReadOnly: this.readOnly,
+              contextmenu: !this.readOnly,
               theme: 'vs', // Editor theme: vs, hc-black, or vs-dark; more options in the official docs.
               padding: {
                 top: this.contentPadding,
@@ -142,7 +175,7 @@ export default {
                 ...SQL_EDITOR_SCROLLBAR,
                 vertical: this.virtualScrollMode ? 'hidden' : 'auto',
                 handleMouseWheel: !this.virtualScrollMode,
-                alwaysConsumeMouseWheel: !this.virtualScrollMode
+                alwaysConsumeMouseWheel: !this.virtualScrollMode && !this.autoHeight
               },
               overviewRulerLanes: 0,
               hideCursorInOverviewRuler: true,
@@ -150,6 +183,11 @@ export default {
               autoIndent: true // Auto Indent
             })
           );
+          this.monacoEditor.onDidChangeModelContent(() => {
+            if (!this.readOnly && !this.syncingText) {
+              this.$emit('update:text', this.monacoEditor.getValue());
+            }
+          });
           this.monacoEditor.onDidScrollChange((event) => {
             if (!event.scrollTopChanged) {
               return;
@@ -199,7 +237,7 @@ export default {
           ...SQL_EDITOR_SCROLLBAR,
           vertical: virtualScrollMode ? 'hidden' : 'auto',
           handleMouseWheel: !virtualScrollMode,
-          alwaysConsumeMouseWheel: !virtualScrollMode
+          alwaysConsumeMouseWheel: !virtualScrollMode && !this.autoHeight
         }
       });
     },
@@ -235,6 +273,7 @@ export default {
     }
   },
   beforeUnmount() {
+    this.editorUnmounted = true;
     if (this.fitViewport) {
       window.removeEventListener('resize', this.updateViewportHeight);
     }

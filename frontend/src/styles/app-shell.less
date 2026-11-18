@@ -1024,7 +1024,7 @@
 
 // ─── Global primary actions (emerald) ───────────────────────────────────────
 
-.ivu-btn-primary:not([disabled]),
+.ivu-btn-primary:not([disabled]):not(.ivu-btn-ghost),
 .ant-btn-primary:not([disabled]) {
   background: var(--primary-color) !important;
   border-color: var(--primary-color) !important;
@@ -1068,4 +1068,72 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+}
+
+// Shared inset for detail pages, matching the ticket detail workspace.
+.page-shell__body--detail {
+  box-sizing: border-box;
+  padding: 16px 24px 24px;
+  scrollbar-gutter: stable;
+
+  @media (max-width: 1079px) {
+    padding: 12px 16px 20px;
+  }
+
+  @media (max-width: 767px) {
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+}
+
+// ─── Detail pages: bottom-right floating action ───────────────────────────────
+// SQL / 执行明细可能非常长的详情页，刷新入口固定在卡片右下角，不随 page-shell__body 滚动。
+// 用绝对定位而非 fixed 全屏底栏：只占按钮自身尺寸，不压侧栏（见 skill §2）。
+.page-shell--has-fab {
+  position: relative;
+
+  // 悬浮按钮会压住内容末尾，滚动区底部留出按钮高度
+  > .page-shell__body--detail {
+    padding-bottom: 72px;
+
+    @media (max-width: 767px) {
+      padding-bottom: 64px;
+    }
+  }
+}
+
+.page-shell__fab {
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  .page-shell__fab-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 32px;
+    padding: 0 16px;
+    border: 1px solid var(--border-primary);
+    border-radius: 6px;
+    background: var(--bg-card);
+    box-shadow: var(--shadow-md);
+    color: var(--text-primary);
+    font-size: 13px;
+
+    &:hover,
+    &:focus {
+      border-color: var(--primary-color);
+      color: var(--primary-color);
+      background: var(--bg-card);
+    }
+  }
+
+  @media (max-width: 767px) {
+    right: 16px;
+    bottom: 16px;
+  }
 }

@@ -112,6 +112,7 @@ public class GovOpenApiServiceImplTest {
     @Before
     public void setUp() {
         service = new GovOpenApiServiceImpl();
+        ReflectionTestUtils.setField(service, "ownershipService", new com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService());
 
         dbPairDal = mock(DbPairDal.class);
         pairMapper = mock(DmDbPairMapper.class);
@@ -520,7 +521,7 @@ public class GovOpenApiServiceImplTest {
         service.approveTicket(PUID, UID, fo);
 
         ArgumentCaptor<ExternalCommandMeta> metaCaptor = ArgumentCaptor.forClass(ExternalCommandMeta.class);
-        verify(approvalProviderService).applyExternalApprovalResult(eq(100L), eq(ApprovalInstanceStatus.COMPLETED), metaCaptor.capture());
+        verify(approvalProviderService).applyExternalApprovalResult(eq(PUID), eq(100L), eq(ApprovalInstanceStatus.COMPLETED), metaCaptor.capture());
         ExternalCommandMeta meta = metaCaptor.getValue();
         assertEquals(UID, meta.getOperatorUid());
         assertEquals("alice", meta.getApprover());
@@ -541,7 +542,7 @@ public class GovOpenApiServiceImplTest {
         service.approveTicket(PUID, UID, fo);
 
         ArgumentCaptor<ExternalCommandMeta> metaCaptor = ArgumentCaptor.forClass(ExternalCommandMeta.class);
-        verify(approvalProviderService).applyExternalApprovalResult(eq(100L), eq(ApprovalInstanceStatus.COMPLETED), metaCaptor.capture());
+        verify(approvalProviderService).applyExternalApprovalResult(eq(PUID), eq(100L), eq(ApprovalInstanceStatus.COMPLETED), metaCaptor.capture());
         assertNull(metaCaptor.getValue().getExternalRound());
     }
 
@@ -556,7 +557,7 @@ public class GovOpenApiServiceImplTest {
 
         service.rejectTicket(PUID, UID, fo);
 
-        verify(approvalProviderService).applyExternalApprovalResult(eq(100L), eq(ApprovalInstanceStatus.REFUSE), any(ExternalCommandMeta.class));
+        verify(approvalProviderService).applyExternalApprovalResult(eq(PUID), eq(100L), eq(ApprovalInstanceStatus.REFUSE), any(ExternalCommandMeta.class));
     }
 
     @Test
@@ -569,7 +570,7 @@ public class GovOpenApiServiceImplTest {
 
         service.cancelTicket(PUID, UID, fo);
 
-        verify(approvalProviderService).applyExternalApprovalResult(eq(100L), eq(ApprovalInstanceStatus.TERMINATED), any(ExternalCommandMeta.class));
+        verify(approvalProviderService).applyExternalApprovalResult(eq(PUID), eq(100L), eq(ApprovalInstanceStatus.TERMINATED), any(ExternalCommandMeta.class));
     }
 
     // ==================== Command guards: cross-tenant not-found (T5) ====================
@@ -588,7 +589,7 @@ public class GovOpenApiServiceImplTest {
         } catch (ErrorMessageException ex) {
             // ok — not-found semantics
         }
-        verify(approvalProviderService, never()).applyExternalApprovalResult(anyLong(), any(), any());
+        verify(approvalProviderService, never()).applyExternalApprovalResult(anyString(), anyLong(), any(), any());
     }
 
     @Test
@@ -604,7 +605,7 @@ public class GovOpenApiServiceImplTest {
         } catch (ErrorMessageException ex) {
             // ok
         }
-        verify(approvalProviderService, never()).applyExternalApprovalResult(anyLong(), any(), any());
+        verify(approvalProviderService, never()).applyExternalApprovalResult(anyString(), anyLong(), any(), any());
     }
 
     // ==================== Command: return (T6) ====================
@@ -712,23 +713,12 @@ public class GovOpenApiServiceImplTest {
     public void executeTicket_prodReleaseTicket_startExecutionBranch() {
         DmApprovalDO ticket = buildExternalTicket(200L, PUID, ApprovalStatus.WAIT_CONFIRM);
         ticket.setApproBiz(ApprovalBiz.DM_PROD_RELEASE);
+        var info = new ApprovalMO(); info.setReleaseId(300L); ticket.setTicketInfo(JsonUtils.toJson(info));
         when(approvalMapper.queryById(200L)).thenReturn(ticket);
-
-        // No SUBMIT event needed — release tickets default to DML
-        when(eventMapper.queryByTicketId(200L)).thenReturn(Collections.emptyList());
-
-        DbChangeTicketCommandFO fo = new DbChangeTicketCommandFO();
-        fo.setTicketId(200L);
-
+        DbChangeTicketCommandFO fo = new DbChangeTicketCommandFO(); fo.setTicketId(200L);
         service.executeTicket(PUID, UID, fo);
-
-        // Verify confirmTicketBySystem was called (release branch is inside prepareExecJobAsSystemAsync)
-        verify(approvalControlService).confirmTicketBySystem(eq(200L), any(DmAutoExecConfigFO.class));
-        // SYSTEM_CONFIRM event appended with approBiz=DM_PROD_RELEASE
-        ArgumentCaptor<DmDbChangeEventDO> eventCaptor = ArgumentCaptor.forClass(DmDbChangeEventDO.class);
-        verify(eventMapper).insert(eventCaptor.capture());
-        Map<String, Object> data = JsonUtils.toObj(eventCaptor.getValue().getEventData(), Map.class);
-        assertEquals("DM_PROD_RELEASE", data.get("approBiz"));
+        verify(prodReleaseService).executeApprovalCommand(eq(PUID), eq(UID), eq(300L), eq(200L), any(ExternalCommandMeta.class));
+        verify(approvalControlService, never()).confirmTicketBySystem(anyLong(), any());
     }
 
     @Test
@@ -804,18 +794,20 @@ public class GovOpenApiServiceImplTest {
         DbChangeReleaseCreateFO fo = new DbChangeReleaseCreateFO();
         fo.setTicketIds(List.of(100L));
         fo.setSkipOutbound(true);
+        fo.setPublicLinkToken("aB1234567890cDef");
 
         OpenDbChangeReleaseCreateVO vo = service.createRelease(PUID, UID, fo);
 
         assertEquals(Long.valueOf(600L), vo.getReleaseId());
         verify(prodReleaseService).createRelease(eq(PUID), eq(UID), any(ProdReleaseCreateFO.class), eq(true));
+        verify(prodReleaseService).createRelease(eq(PUID), eq(UID), argThat(create ->
+            "aB1234567890cDef".equals(create.getPublicLinkToken()) && List.of(100L).equals(create.getTicketIds())), eq(true));
     }
 
     @Test
-    public void createRelease_skipOutboundAbsentOrFalse_passesFalse() {
-        // null (absent — callers that don't know the flag) and explicit false both map to false:
-        // open create keeps firing outbound as before (console entry never exposes the flag).
-        when(prodReleaseService.createRelease(eq(PUID), eq(UID), any(ProdReleaseCreateFO.class), eq(false)))
+    public void createRelease_openApiAlwaysUsesAlreadyStartedOutboundSemantics() {
+        // All open API release creation is post-DingTalk: the approval already exists.
+        when(prodReleaseService.createRelease(eq(PUID), eq(UID), any(ProdReleaseCreateFO.class), eq(true)))
             .thenReturn(600L);
 
         DbChangeReleaseCreateFO absent = new DbChangeReleaseCreateFO();
@@ -828,9 +820,9 @@ public class GovOpenApiServiceImplTest {
         service.createRelease(PUID, UID, explicitFalse);
 
         verify(prodReleaseService, times(2))
-            .createRelease(eq(PUID), eq(UID), any(ProdReleaseCreateFO.class), eq(false));
+            .createRelease(eq(PUID), eq(UID), any(ProdReleaseCreateFO.class), eq(true));
         verify(prodReleaseService, never())
-            .createRelease(anyString(), anyString(), any(ProdReleaseCreateFO.class), eq(true));
+            .createRelease(anyString(), anyString(), any(ProdReleaseCreateFO.class), eq(false));
     }
 
     // ==================== Helpers ====================

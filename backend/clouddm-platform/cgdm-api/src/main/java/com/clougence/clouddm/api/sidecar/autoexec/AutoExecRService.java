@@ -24,4 +24,6 @@ public interface AutoExecRService {
     void dispatchJob(RSocketSendDTO dto, AutoExecJobDTO job);
 
     void pauseJob(RSocketSendDTO dto, Long jobId);
+
+    void pauseReleaseJob(RSocketSendDTO dto, Long jobId);
 }

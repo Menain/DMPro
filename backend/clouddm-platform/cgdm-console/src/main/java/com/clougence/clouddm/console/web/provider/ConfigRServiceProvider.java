@@ -67,10 +67,25 @@ public class ConfigRServiceProvider extends AbstractBasicProvider implements Con
     private ConsoleConfigService consoleConfigService;
     @Resource
     private SshConfigService     sshConfigService;
+    @Resource
+    private com.clougence.clouddm.platform.dal.access.SystemDal systemDal;
 
     @Override
     public List<ConfigData> fetchSettings(List<String> names) {
-        return this.consoleConfigService.fetchSettings(names);
+        List<ConfigData> configs = new java.util.ArrayList<>(this.consoleConfigService.fetchSettings(names));
+        var defaults = Map.of(
+            com.clougence.clouddm.api.sidecar.status.SqlExecutionStatsDTO.CONFIG_NAME, "2",
+            com.clougence.clouddm.api.sidecar.status.SqlExecutionStatsDTO.QUEUE_CONFIG_NAME, "200");
+        for (var entry : defaults.entrySet()) {
+            String name = entry.getKey();
+            if (!names.contains(name)) continue;
+            configs.removeIf(config -> name.equals(config.getConfigName()));
+            ConfigData config = new ConfigData();
+            config.setConfigName(name);
+            config.setConfigValue(systemDal.fetchSystemConf(name, String.class, entry.getValue()));
+            configs.add(config);
+        }
+        return configs;
     }
 
     @Override

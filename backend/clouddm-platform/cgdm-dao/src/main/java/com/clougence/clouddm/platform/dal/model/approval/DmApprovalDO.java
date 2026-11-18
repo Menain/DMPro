@@ -74,6 +74,7 @@ public class DmApprovalDO {
     private Long                  expectedAffectedRows;
     private String                rollBackSql;
     private String                ticketInfo;
+    private Long                  projectGroupId;
 
     // C10 recovery-type grading (task 10-14-recovery-type-grading; migration V202610140001,
     // additive nullable — stock rows NULL, read-time derived, never backfilled). The ticket-level
@@ -103,6 +104,7 @@ public class DmApprovalDO {
     // field like the outbound four: MyBatis-Plus default NOT_NULL strategy keeps null out of
     // INSERT/UPDATE sets, so the DB default always materializes the round.
     private Integer               approvalRound;
+    private Date                  publicLinkExpiresAt;
 
     public boolean hasFeature(ApprovalFeature feature) {
         return CollectionUtils.isNotEmpty(this.features) && this.features.contains(feature);

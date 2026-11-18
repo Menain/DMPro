@@ -106,4 +106,14 @@ public interface DmlBatchService {
      * as the authority, substring over-inclusion harmless.
      */
     DmExecAsyncTaskDO findTaskForTicketGroup(long ticketId, long groupId, Integer segmentIndex);
+
+    /**
+     * Release execution unit routed to batches at production run time. Same task body as the ticket
+     * form; the terminal writeback goes to the release unit instead of a ticket segment.
+     *
+     * @return the submitted task's row id
+     */
+    Long submitForReleaseUnit(com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO stmt, String unitId,
+                              String ownerUid, String sql, String tableName, TicketSegment.BatchKey batchKey,
+                              Long estimatedRows, Boolean idempotent);
 }

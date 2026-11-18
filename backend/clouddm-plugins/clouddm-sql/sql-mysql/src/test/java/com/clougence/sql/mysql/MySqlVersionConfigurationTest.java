@@ -10,6 +10,9 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.clougence.clouddm.base.metadata.ds.DataSourceType;
+import com.clougence.clouddm.sdk.execute.unit.SqlExecutionPlanException;
+import com.clougence.clouddm.sdk.execute.unit.SqlExecutionUnitPlan;
+import com.clougence.clouddm.sdk.sql.parser.SplitAnalysisSpi;
 import com.clougence.clouddm.sdk.service.execute.MetaCol;
 import com.clougence.clouddm.sdk.service.execute.MetaObj;
 import com.clougence.clouddm.sdk.service.execute.MetaService;
@@ -160,6 +163,91 @@ public class MySqlVersionConfigurationTest {
         Assertions.assertThrows(AntlerSyntaxException.class, () -> {
             engine.rewriteSpi(knownEmpty).rewriteLimit(null, sql, rewriteContext);
         });
+    }
+
+    @Test
+    public void executionPlanSeparatesStatementsAndCompleteTransactions() {
+        SqlExecutionUnitPlan plan = executionPlan("UPDATE a SET n=1; START TRANSACTION; UPDATE b SET n=2; DELETE FROM c; COMMIT; "
+            + "DELETE FROM d; BEGIN WORK; INSERT INTO e VALUES (1); ROLLBACK WORK;");
+        Assertions.assertEquals(2, plan.getModelVersion());
+        Assertions.assertEquals(List.of("STATEMENT", "TRANSACTION", "STATEMENT", "TRANSACTION"),
+            plan.getUnits().stream().map(unit -> unit.getKind()).toList());
+        Assertions.assertEquals(List.of(1, 2, 3, 4), plan.getUnits().stream().map(unit -> unit.getUnitOrder()).toList());
+        Assertions.assertEquals(4, plan.getUnits().get(1).getStatements().size());
+        Assertions.assertEquals("BEGIN", plan.getUnits().get(1).getStatements().get(0).getControl());
+        Assertions.assertEquals("COMMIT", plan.getUnits().get(1).getStatements().get(3).getControl());
+        Assertions.assertEquals("ROLLBACK", plan.getUnits().get(3).getStatements().get(2).getControl());
+        Assertions.assertEquals(9, plan.getUnits().get(3).getStatements().get(2).getStatementOrder());
+        Assertions.assertTrue(plan.getUnits().stream().allMatch(unit -> unit.getUnitId() == null));
+    }
+
+    @Test
+    public void executionPlanDoesNotTreatStringsCommentsOrIdentifiersAsBoundaries() {
+        SqlExecutionUnitPlan plan = executionPlan("/* BEGIN; */ INSERT INTO t(v) VALUES ('COMMIT; BEGIN');\n"
+            + "-- ROLLBACK;\nUPDATE t SET v='START TRANSACTION' WHERE `begin`=1;");
+        Assertions.assertEquals(2, plan.getUnits().size());
+        Assertions.assertTrue(plan.getUnits().stream().allMatch(unit -> "STATEMENT".equals(unit.getKind())));
+        Assertions.assertTrue(plan.getUnits().get(0).getStatements().get(0).getSql().contains("'COMMIT; BEGIN'"));
+        Assertions.assertTrue(plan.getUnits().get(1).getStatements().get(0).getBodyStartCodeLine() >= 2);
+    }
+
+    @Test
+    public void executionPlanRejectsBrokenTransactionBoundaries() {
+        Assertions.assertEquals("NESTED_TRANSACTION", Assertions.assertThrows(SqlExecutionPlanException.class,
+            () -> executionPlan("BEGIN; UPDATE t SET n=1; START TRANSACTION; COMMIT;")).getReason());
+        SqlExecutionPlanException unclosed = Assertions.assertThrows(SqlExecutionPlanException.class,
+            () -> executionPlan("UPDATE t SET n=0;\nBEGIN; UPDATE t SET n=1;"));
+        Assertions.assertEquals("UNCLOSED_TRANSACTION", unclosed.getReason());
+        Assertions.assertEquals(2, unclosed.getStatementOrder());
+        Assertions.assertTrue(unclosed.getLine() >= 2);
+        Assertions.assertEquals("ORPHAN_TRANSACTION_END", Assertions.assertThrows(SqlExecutionPlanException.class,
+            () -> executionPlan("COMMIT;")).getReason());
+        Assertions.assertEquals("ORPHAN_TRANSACTION_END", Assertions.assertThrows(SqlExecutionPlanException.class,
+            () -> executionPlan("ROLLBACK;")).getReason());
+    }
+
+    @Test
+    public void executionPlanRejectsExtendedTransactionControl() {
+        for (String sql : List.of("BEGIN; COMMIT AND CHAIN;", "BEGIN; ROLLBACK TO SAVEPOINT point1;",
+            "SAVEPOINT point1;", "XA START 'one';", "START TRANSACTION READ ONLY;")) {
+            Assertions.assertEquals("UNSUPPORTED_TRANSACTION_CONTROL", Assertions.assertThrows(SqlExecutionPlanException.class,
+                () -> executionPlan(sql), sql).getReason());
+        }
+    }
+
+    @Test
+    public void executionPlanRejectsImplicitCommitAndSessionDependencies() {
+        Assertions.assertEquals("TRANSACTION_NON_DML", Assertions.assertThrows(SqlExecutionPlanException.class,
+            () -> executionPlan("BEGIN; ALTER TABLE t ADD COLUMN c INT; COMMIT;")).getReason());
+        for (String sql : List.of("SET autocommit=0;", "SET @v=1;", "USE app;", "CREATE TEMPORARY TABLE tmp (id INT);",
+            "SELECT @v;", "SELECT GET_LOCK('resource', 1);", "LOCK TABLES t WRITE;",
+            "SELECT LAST_INSERT_ID();", "SELECT ROW_COUNT();", "DROP TEMPORARY TABLE tmp;")) {
+            Assertions.assertEquals("SESSION_DEPENDENCY", Assertions.assertThrows(SqlExecutionPlanException.class,
+                () -> executionPlan(sql), sql).getReason());
+        }
+        Assertions.assertEquals(2, executionPlan("CREATE TABLE t (id INT); ALTER TABLE t ADD COLUMN c INT;").getUnits().size());
+    }
+
+    @Test
+    public void executionPlanRejectsProcedureBodiesRatherThanInferringTransactions() {
+        Assertions.assertThrows(SqlExecutionPlanException.class,
+            () -> executionPlan("CREATE PROCEDURE p() BEGIN UPDATE t SET n=1; END;"));
+        Assertions.assertThrows(SqlExecutionPlanException.class, () -> executionPlan("CALL p();"));
+    }
+
+    @Test
+    public void executionUnitCapabilityIsExplicitAndKeepsSplitSpiFunctional() {
+        SplitAnalysisSpi unsupported = (reader, args, line, column) -> Stream.empty();
+        Assertions.assertFalse(unsupported.supportsExecutionUnits());
+        Assertions.assertThrows(UnsupportedOperationException.class, () -> unsupported.planExecutionUnits(List.of()));
+        Assertions.assertTrue(new MySqlEngineSpi(null).splitAnalysisSpi(SqlParserParameters.empty()).supportsExecutionUnits());
+    }
+
+    private static SqlExecutionUnitPlan executionPlan(String sql) {
+        SplitAnalysisSpi spi = new MySqlEngineSpi(null).splitAnalysisSpi(parserParameters(""));
+        try (StringReader reader = new StringReader(sql); var scripts = spi.splitScriptStream(reader, List.of(), 1, 0)) {
+            return spi.planExecutionUnits(scripts.toList());
+        }
     }
 
     private static SqlParserParameters parserParameters(String sqlMode) {

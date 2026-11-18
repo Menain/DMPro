@@ -26,6 +26,7 @@ import lombok.Setter;
 @Setter
 public class AutoExecJobDTO {
 
+    private boolean                 releaseJob;
     private Long                    jobId;
     private Long                    dsId;
     private SessionContextDTO       contextDTO;

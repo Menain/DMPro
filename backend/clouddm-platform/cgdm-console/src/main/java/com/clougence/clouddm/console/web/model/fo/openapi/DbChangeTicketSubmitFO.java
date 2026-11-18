@@ -33,11 +33,16 @@ import lombok.Setter;
  * The caller's puid (from AK/SK) must match the resolved user's primaryUid.
  * <p>
  * The remaining fields are the GovTicketV2SubmitFO open subset: ticketType, approvalMode,
- * groups (pairId + sqlContent), ticketTitle, description, serviceId.
+ * groups (pairId + sqlContent), ticketTitle, description, projectGroupId.
  */
 @Getter
 @Setter
 public class DbChangeTicketSubmitFO {
+    @jakarta.validation.constraints.NotNull
+    private Long projectGroupId;
+    /** Optional client-generated key reused when retrying the same submission. */
+    private String submissionKey;
+
 
     @McpField(value = DmMcpI18nKey.F_OWNER_ACCOUNT_DESC, required = true)
     @NotBlank(message = "ownerAccount is required")
@@ -46,9 +51,6 @@ public class DbChangeTicketSubmitFO {
     @McpField(value = DmMcpI18nKey.F_TICKET_TYPE_DESC, required = true)
     @NotBlank(message = "ticketType is required")
     private String ticketType;   // PRE_DDL | PROD_DML
-
-    @McpField(value = DmMcpI18nKey.F_SERVICE_ID_DESC, required = false)
-    private Long serviceId;
 
     @McpField(value = DmMcpI18nKey.F_GROUPS_DESC, required = true)
     @NotEmpty(message = "groups must not be empty")

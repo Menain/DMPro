@@ -88,6 +88,9 @@ export default {
         return 'ticket';
       }
       if (path.indexOf('/ticket') > -1) {
+        if (this.$route.query.from === 'ledger') {
+          return 'dbChange/ledger';
+        }
         return 'ticket';
       }
       if (path.indexOf('/dbChange/ledger') === 0) {
@@ -147,12 +150,16 @@ export default {
       if (path.indexOf('/system/ghost') === 0) {
         return '/system/ghost';
       }
+      if (path.indexOf('/system/sqlExecution') === 0) {
+        return '/system/sqlExecution';
+      }
       if (path.indexOf('/manager/role') === 0 || path.indexOf('/system/role') > -1) {
         return '/manager/role';
       }
       if (path.indexOf('/manager/permGroup') === 0) {
         return '/manager/permGroup';
       }
+      if (path.indexOf('/manager/projectOwnership') === 0) return '/manager/projectOwnership';
       if (path.indexOf('/manager/dbPair') === 0) {
         return '/manager/dbPair';
       }

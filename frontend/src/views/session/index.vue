@@ -1,44 +1,41 @@
 <template>
   <div class="page-shell session-manage">
-    <div class="page-shell__body">
-      <section class="page-section">
-        <div class="session-toolbar">
-          <div class="session-toolbar__filters">
-            <Select
-              v-model="selectedDsId"
-              filterable
-              clearable
-              :placeholder="$t('hui-hua-xuan-shi-shi-li')"
-              style="width: 240px"
-              @on-change="handleDsChange"
-            >
-              <Option v-for="inst in instanceList" :key="inst.dsId" :value="inst.dsId" :label="inst.dsName">
-                {{ inst.dsName }}
-              </Option>
-            </Select>
-            <Select v-model="userFilter" filterable clearable :placeholder="$t('hui-hua-guo-lv-yong-hu')" style="width: 160px">
-              <Option v-for="opt in userOptions" :key="opt.value" :value="opt.value" :label="opt.label">{{ opt.label }}</Option>
-            </Select>
-            <Select v-model="dbFilter" filterable clearable :placeholder="$t('hui-hua-guo-lv-ku-ming')" style="width: 160px">
-              <Option v-for="opt in dbOptions" :key="opt.value" :value="opt.value" :label="opt.label">{{ opt.label }}</Option>
-            </Select>
-            <Select v-model="commandFilter" filterable clearable :placeholder="$t('hui-hua-guo-lv-ming-ling')" style="width: 160px">
-              <Option v-for="opt in commandOptions" :key="opt.value" :value="opt.value" :label="opt.label">{{ opt.label }}</Option>
-            </Select>
-            <InputNumber v-model="minTimeFilter" :min="0" :placeholder="$t('hui-hua-zui-xiao-shi-chang')" style="width: 140px" />
-          </div>
-          <div class="session-toolbar__actions">
-            <span class="session-toolbar__auto-refresh">
-              <i-switch v-model="autoRefresh" size="small" @on-change="handleAutoRefreshChange" />
-              <span class="session-toolbar__auto-refresh-label">{{ $t('hui-hua-zi-dong-shua-xin') }}</span>
-            </span>
-            <Button type="primary" ghost :disabled="!selectedDsId" :loading="listLoading" @click="loadSessions()">
-              <CustomIcon type="icon-v2-Refresh" />
-              {{ $t('shua-xin') }}
-            </Button>
-          </div>
-        </div>
+    <TableListLayout :show-footer="filteredSessions.length > 0">
+      <template #left>
+        <Select
+          v-model="selectedDsId"
+          filterable
+          clearable
+          :placeholder="$t('hui-hua-xuan-shi-shi-li')"
+          style="width: 240px"
+          @on-change="handleDsChange"
+        >
+          <Option v-for="inst in instanceList" :key="inst.dsId" :value="inst.dsId" :label="inst.dsName">
+            {{ inst.dsName }}
+          </Option>
+        </Select>
+        <Select v-model="userFilter" filterable clearable :placeholder="$t('hui-hua-guo-lv-yong-hu')" style="width: 160px">
+          <Option v-for="opt in userOptions" :key="opt.value" :value="opt.value" :label="opt.label">{{ opt.label }}</Option>
+        </Select>
+        <Select v-model="dbFilter" filterable clearable :placeholder="$t('hui-hua-guo-lv-ku-ming')" style="width: 160px">
+          <Option v-for="opt in dbOptions" :key="opt.value" :value="opt.value" :label="opt.label">{{ opt.label }}</Option>
+        </Select>
+        <Select v-model="commandFilter" filterable clearable :placeholder="$t('hui-hua-guo-lv-ming-ling')" style="width: 160px">
+          <Option v-for="opt in commandOptions" :key="opt.value" :value="opt.value" :label="opt.label">{{ opt.label }}</Option>
+        </Select>
+        <InputNumber v-model="minTimeFilter" :min="0" :placeholder="$t('hui-hua-zui-xiao-shi-chang')" style="width: 140px" />
+      </template>
+      <template #right>
+        <span class="session-toolbar__auto-refresh">
+          <i-switch v-model="autoRefresh" size="small" @on-change="handleAutoRefreshChange" />
+          <span class="session-toolbar__auto-refresh-label">{{ $t('hui-hua-zi-dong-shua-xin') }}</span>
+        </span>
+        <Button type="primary" ghost :disabled="!selectedDsId" :loading="listLoading" @click="loadSessions()">
+          {{ $t('shua-xin') }}
+        </Button>
+      </template>
 
+      <template #summary>
         <div v-if="instanceList.length === 0 && !instanceLoading" class="session-empty-hint">
           {{ $t('hui-hua-shi-li-kong-ti-shi') }}
         </div>
@@ -58,64 +55,57 @@
 
         <!-- Already-translated backend text (PG account lacking pg_monitor); MySQL family is always null. -->
         <Alert v-if="privilegeHint" type="warning" class="session-privilege-hint">{{ privilegeHint }}</Alert>
-
-        <div class="table-container">
-          <Table
-            size="small"
-            border
-            stripe
-            :loading="listLoading"
-            :columns="tableColumns"
-            :data="pagedSessions"
-            row-key="id"
-            @on-sort-change="handleSortChange"
-          >
-            <template #info="{ row }">
-              <span v-if="!row.info">-</span>
-              <span
-                v-else-if="isLongInfo(row.info)"
-                class="session-sql-cell"
-                @mouseenter="openSqlPop(row.info, $event)"
-                @mouseleave="closeSqlPopSoon"
-              >
-                {{ row.info }}
+      </template>
+      <template #table>
+        <Table
+          size="small"
+          border
+          :loading="listLoading"
+          :columns="tableColumns"
+          :data="pagedSessions"
+          row-key="id"
+          @on-sort-change="handleSortChange"
+        >
+          <template #info="{ row }">
+            <span v-if="!row.info">-</span>
+            <span v-else-if="isLongInfo(row.info)" class="session-sql-cell" @mouseenter="openSqlPop(row.info, $event)" @mouseleave="closeSqlPopSoon">
+              {{ row.info }}
+            </span>
+            <span v-else class="session-sql-plain" :title="row.info">{{ row.info }}</span>
+          </template>
+          <template #action="{ row }">
+            <template v-if="canKill">
+              <Button v-if="row.killable" type="error" size="small" ghost @click="handleKill(row)">
+                {{ $t('zhong-zhi') }}
+              </Button>
+              <span v-else class="session-kill-protected" :title="protectedText(row.protectedReason)">
+                <Button type="error" size="small" ghost disabled>{{ $t('zhong-zhi') }}</Button>
               </span>
-              <span v-else class="session-sql-plain" :title="row.info">{{ row.info }}</span>
             </template>
-            <template #action="{ row }">
-              <template v-if="canKill">
-                <Button v-if="row.killable" type="error" size="small" ghost @click="handleKill(row)">
-                  {{ $t('zhong-zhi') }}
-                </Button>
-                <span v-else class="session-kill-protected" :title="protectedText(row.protectedReason)">
-                  <Button type="error" size="small" ghost disabled>{{ $t('zhong-zhi') }}</Button>
-                </span>
-              </template>
-              <span v-else>-</span>
-            </template>
-          </Table>
-        </div>
-
-        <div v-if="filteredSessions.length > 0" class="session-footer">
-          <Page
-            :total="filteredSessions.length"
-            :page-size="pageSize"
-            :model-value="currentPage"
-            show-total
-            show-sizer
-            show-elevator
-            :page-size-opts="[20, 50, 100, 500]"
-            @on-change="handlePageChange"
-            @on-page-size-change="handlePageSizeChange"
-          />
-        </div>
-      </section>
-    </div>
+            <span v-else>-</span>
+          </template>
+        </Table>
+      </template>
+      <template #page>
+        <Page
+          :total="filteredSessions.length"
+          :page-size="pageSize"
+          :model-value="currentPage"
+          show-total
+          show-sizer
+          show-elevator
+          :page-size-opts="[20, 50, 100, 500]"
+          @on-change="handlePageChange"
+          @on-page-size-change="handlePageSizeChange"
+        />
+      </template>
+    </TableListLayout>
     <sql-hover-popover ref="sqlPop" />
   </div>
 </template>
 
 <script>
+import TableListLayout from '@/layout/TableListLayout';
 import { mapState } from 'vuex';
 import copyMixin from '@/mixins/copyMixin';
 import SqlHoverPopover from '@/components/widgets/SqlHoverPopover.vue';
@@ -180,7 +170,7 @@ function buildFilterOptions(rows, field) {
 
 export default {
   name: 'SessionManage',
-  components: { SqlHoverPopover },
+  components: { SqlHoverPopover, TableListLayout },
   mixins: [copyMixin],
   data() {
     return {
@@ -470,25 +460,6 @@ export default {
 </script>
 
 <style lang="less" scoped>
-.session-toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.session-toolbar__filters {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.session-toolbar__actions {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
 .session-toolbar__auto-refresh {
   display: inline-flex;
   align-items: center;
@@ -525,6 +496,7 @@ export default {
 }
 .session-stats__ip-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
 }
@@ -552,11 +524,6 @@ export default {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.session-footer {
-  margin-top: 16px;
-  display: flex;
-  justify-content: flex-end;
 }
 // Disabled buttons swallow hover events — let the Poptip wrapper receive them instead.
 .session-kill-protected {

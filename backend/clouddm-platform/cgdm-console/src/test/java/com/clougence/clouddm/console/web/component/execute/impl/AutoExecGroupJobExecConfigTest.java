@@ -23,6 +23,8 @@ import java.util.EnumSet;
 import java.util.List;
 
 import org.junit.Before;
+import com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter;
+
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -82,9 +84,13 @@ public class AutoExecGroupJobExecConfigTest {
     private static final String DB         = "prod_db";
     private static final String JOB_BIZ_ID = "job-biz-1";
 
+    private SqlUnitJobAdapter sqlUnitJobAdapter;
+
     @Before
     public void setUp() {
         autoExecService = new AutoExecServiceImpl();
+        sqlUnitJobAdapter = mock(SqlUnitJobAdapter.class);
+        ReflectionTestUtils.setField(autoExecService, "sqlUnitJobAdapter", sqlUnitJobAdapter);
 
         // DmTeamUtils static executionDal (biz-id generators) — recipe from AutoExecSegmentAwareJobTest
         ExecutionDal staticExecDal = mock(ExecutionDal.class);
@@ -135,6 +141,17 @@ public class AutoExecGroupJobExecConfigTest {
         ReflectionTestUtils.setField(autoExecService, "analysisService", analysisService);
         ReflectionTestUtils.setField(autoExecService, "txManager",
             mock(org.springframework.transaction.PlatformTransactionManager.class));
+    }
+
+    @Test
+    public void model2DelegatesWithoutCreatingDisposableStatementTasks() {
+        DmTicketDbStmtDO group = group();
+        group.setExecutionModelVersion(2);
+        autoExecService.createGroupJob(group, JOB_BIZ_ID, true, ErrorStrategy.NONE, "zh-CN", "user");
+        ArgumentCaptor<DmExecAutoJobDO> job = ArgumentCaptor.forClass(DmExecAutoJobDO.class);
+        verify(sqlUnitJobAdapter).bindGroup(job.capture(), eq(group), eq("user"));
+        verify(autoTaskMapper, never()).batchInsert(anyList());
+        assertEquals(GROUP_ID, job.getValue().getDependOnGroupId().longValue());
     }
 
     // ======= extended form: exec config projection =======

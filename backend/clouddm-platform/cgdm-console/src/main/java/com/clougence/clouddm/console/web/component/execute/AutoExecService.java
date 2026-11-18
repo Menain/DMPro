@@ -141,6 +141,13 @@ public interface AutoExecService {
                              String languageTag, String uid);
 
     /**
+     * Administrator repair re-drive: dispatch the first PENDING stmt of every chain that has no
+     * EXECUTING stmt and only SUCCESS predecessors, then settle the release. Caller holds the
+     * release row lock and the release is EXECUTING.
+     */
+    void redriveReleaseUnderLock(com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO release);
+
+    /**
      * ADR-013 M2 (design D4): the release serial-chain successor dispatch + release aggregation tail,
      * extracted verbatim from {@link #handleReleaseJobCompletion} so the GHOST terminal hook
      * ({@code ReleaseSegmentService.onReleaseGhostTerminal}) and the sweep re-drive share ONE
@@ -163,6 +170,12 @@ public interface AutoExecService {
      * Called by ExecJobRServiceProvider and dispatchJob when a release job reaches terminal state.
      */
     void handleReleaseJobCompletion(long jobId, boolean success, String errorDetail);
+    void pauseReleaseJobsUnderLock(com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO release);
+    void handleReleaseJobPaused(long jobId);
+    /** Record the actual worker start in the linked ticket/release progress. */
+    void markJobExecutionRunning(long jobId);
+    /** Resume a paused or failed legacy job, preserving its completed task rows. */
+    boolean resumePausedReleaseStmt(com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO stmt, String uid);
 
     /**
      * Sweep safety net for the release completion aggregation (race fix 2026-09-12):
@@ -172,6 +185,14 @@ public interface AutoExecService {
      * Called from ProdReleaseApprovalHandler.executeTicket (WAIT_EXEC sweep entry).
      */
     void recoverReleaseCompletionIfDue(long releaseId);
+
+    /**
+     * Dispatches the remaining units of an EXECUTING unit-model release stmt after a routed unit (gh-ost /
+     * DML batch) succeeded. Caller holds the release row lock; a gate denial leaves the stmt FAILED and
+     * settles the release.
+     */
+    void continueReleaseStmtUnderLock(com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO release,
+                                      com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO stmt, String uid);
 
     void startJob(String jobBizId, String operatorUid);
 

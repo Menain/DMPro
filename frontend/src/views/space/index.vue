@@ -1,48 +1,39 @@
 <template>
   <div class="page-shell space-usage">
-    <div class="page-shell__body">
-      <section class="page-section">
-        <div class="space-toolbar">
-          <div class="space-toolbar__filters">
-            <Select
-              v-model="selectedDsId"
-              filterable
-              clearable
-              :placeholder="$t('kong-jian-xuan-shi-li')"
-              style="width: 240px"
-              @on-change="handleDsChange"
-            >
-              <Option v-for="inst in instanceList" :key="inst.dsId" :value="inst.dsId" :label="inst.dsName">
-                {{ inst.dsName }}
-              </Option>
-            </Select>
-            <Select
-              v-model="selectedDbName"
-              filterable
-              clearable
-              :disabled="!selectedDsId"
-              :placeholder="$t('kong-jian-xuan-ku')"
-              style="width: 200px"
-              @on-change="handleDbChange"
-            >
-              <Option v-for="opt in dbOptions" :key="opt.value" :value="opt.value" :label="opt.label">{{ opt.label }}</Option>
-            </Select>
-            <Input
-              v-model="tableNameFilter"
-              clearable
-              :disabled="!selectedDbName"
-              :placeholder="$t('kong-jian-guo-lv-biao-ming')"
-              style="width: 200px"
-            />
-          </div>
-          <div class="space-toolbar__actions">
-            <Button type="primary" ghost :disabled="!selectedDsId" :loading="dbLoading || tableLoading" @click="handleRefresh">
-              <CustomIcon type="icon-v2-Refresh" />
-              {{ $t('shua-xin') }}
-            </Button>
-          </div>
-        </div>
+    <TableListLayout :show-footer="false" sectioned>
+      <template #left>
+        <Select
+          v-model="selectedDsId"
+          filterable
+          clearable
+          :placeholder="$t('kong-jian-xuan-shi-li')"
+          style="width: 240px"
+          @on-change="handleDsChange"
+        >
+          <Option v-for="inst in instanceList" :key="inst.dsId" :value="inst.dsId" :label="inst.dsName">
+            {{ inst.dsName }}
+          </Option>
+        </Select>
+        <Select
+          v-model="selectedDbName"
+          filterable
+          clearable
+          :disabled="!selectedDsId"
+          :placeholder="$t('kong-jian-xuan-ku')"
+          style="width: 200px"
+          @on-change="handleDbChange"
+        >
+          <Option v-for="opt in dbOptions" :key="opt.value" :value="opt.value" :label="opt.label">{{ opt.label }}</Option>
+        </Select>
+        <Input v-model="tableNameFilter" clearable :disabled="!selectedDbName" :placeholder="$t('kong-jian-guo-lv-biao-ming')" style="width: 200px" />
+      </template>
+      <template #right>
+        <Button type="primary" ghost :disabled="!selectedDsId" :loading="dbLoading || tableLoading" @click="handleRefresh">
+          {{ $t('shua-xin') }}
+        </Button>
+      </template>
 
+      <template #summary>
         <div v-if="instanceList.length === 0 && !instanceLoading" class="space-empty-hint">
           {{ $t('kong-jian-shi-li-kong-ti-shi') }}
         </div>
@@ -57,7 +48,8 @@
             <span class="space-stats__item">{{ $t('kong-jian-biao-shu') }}: {{ summaryTableCountText }}</span>
           </div>
         </div>
-
+      </template>
+      <template #table>
         <!-- block 1: database level snapshot — MySQL user databases / PG every instance database -->
         <div class="space-block">
           <div class="page-section__title">{{ dbBlockTitle }}</div>
@@ -65,7 +57,6 @@
           <Table
             size="small"
             border
-            stripe
             :loading="dbLoading"
             :columns="dbColumns"
             :data="pagedDbs"
@@ -93,7 +84,6 @@
           <Table
             size="small"
             border
-            stripe
             :loading="tableLoading"
             :columns="tableColumns"
             :data="pagedTables"
@@ -114,16 +104,18 @@
             />
           </div>
         </div>
-      </section>
-    </div>
+      </template>
+    </TableListLayout>
   </div>
 </template>
 
 <script>
+import TableListLayout from '@/layout/TableListLayout';
 import { formatBytes } from '@/utils/formatBytes';
 
 export default {
   name: 'SpaceUsage',
+  components: { TableListLayout },
   data() {
     return {
       instanceList: [],
@@ -514,25 +506,6 @@ export default {
 </script>
 
 <style lang="less" scoped>
-.space-toolbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.space-toolbar__filters {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.space-toolbar__actions {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
 .space-empty-hint {
   padding: 32px;
   text-align: center;
@@ -564,7 +537,9 @@ export default {
 }
 // Flat layout: blocks are separated by title + gap, no wireframe cards (ui-layout-consistency skill).
 .space-block {
-  margin-top: 24px;
+  & + .space-block {
+    margin-top: 24px;
+  }
 
   .page-section__title {
     font-size: 16px;
@@ -595,5 +570,6 @@ export default {
   margin-top: 16px;
   display: flex;
   justify-content: flex-end;
+  overflow-x: auto;
 }
 </style>

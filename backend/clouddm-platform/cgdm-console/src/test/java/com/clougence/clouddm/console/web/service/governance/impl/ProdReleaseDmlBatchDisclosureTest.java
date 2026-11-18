@@ -30,6 +30,12 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 
+import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService;
+import com.clougence.clouddm.console.web.model.vo.ownership.ProjectOwnershipVO;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectMapper;
+import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovProjectGroupMapper;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectDO;
+import com.clougence.clouddm.platform.dal.model.ownership.DmGovProjectGroupDO;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
@@ -112,6 +118,21 @@ public class ProdReleaseDmlBatchDisclosureTest {
     @Before
     public void setUp() {
         service = new ProdReleaseServiceImpl();
+        ReflectionTestUtils.setField(service, "dingBridgeOutboundService",
+            mock(com.clougence.clouddm.console.web.component.bridge.DingBridgeOutboundService.class));
+        ProjectOwnershipService ownershipService = new ProjectOwnershipService();
+        DmGovProjectMapper ownershipProjectMapper = mock(DmGovProjectMapper.class);
+        DmGovProjectGroupMapper ownershipGroupMapper = mock(DmGovProjectGroupMapper.class);
+        DmGovProjectDO ownershipProject = new DmGovProjectDO();
+        ownershipProject.setId(1L); ownershipProject.setName("灵启项目"); ownershipProject.setEnabled(true);
+        DmGovProjectGroupDO ownershipGroup = new DmGovProjectGroupDO();
+        ownershipGroup.setId(11L); ownershipGroup.setProjectId(1L); ownershipGroup.setName("产品线A"); ownershipGroup.setEnabled(true);
+        when(ownershipProjectMapper.selectById(1L)).thenReturn(ownershipProject);
+        when(ownershipGroupMapper.selectById(11L)).thenReturn(ownershipGroup);
+        ReflectionTestUtils.setField(ownershipService, "projectMapper", ownershipProjectMapper);
+        ReflectionTestUtils.setField(ownershipService, "groupMapper", ownershipGroupMapper);
+        ReflectionTestUtils.setField(service, "ownershipService", ownershipService);
+
 
         // DmTeamUtils static executionDal (nextExecJobBizId/nextExecTaskBizId generator)
         com.clougence.clouddm.platform.dal.access.ExecutionDal staticExecDal
@@ -148,6 +169,7 @@ public class ProdReleaseDmlBatchDisclosureTest {
         ApprovalDal approvalDal = mock(ApprovalDal.class);
         approvalMapper = mock(DmApprovalMapper.class);
         when(approvalDal.approvalMapper()).thenReturn(approvalMapper);
+        when(approvalMapper.selectByIdForUpdate(anyLong())).thenAnswer(invocation -> approvalMapper.queryById(invocation.getArgument(0)));
 
         DbPairDal dbPairDal = mock(DbPairDal.class);
         pairMapper = mock(DmDbPairMapper.class);
@@ -201,6 +223,7 @@ public class ProdReleaseDmlBatchDisclosureTest {
         ticket.setBizId("biz-" + TICKET_ID);
         ticket.setTicketStatus(ApprovalStatus.FINISHED);
         ticket.setPrimaryUid(PUID);
+        ticket.setProjectGroupId(11L);
         ticket.setOwnerUid(UID);
         ticket.setGmtCreate(new Date());
         ApprovalMO mo = new ApprovalMO();
@@ -210,7 +233,6 @@ public class ProdReleaseDmlBatchDisclosureTest {
         when(ticketStmtMapper.queryByTicketId(TICKET_ID)).thenReturn(List.of(stmts));
         when(stmtMapper.queryBySourceStmtId(anyLong())).thenReturn(null);
         when(pairMapper.selectById(300L)).thenReturn(buildPair());
-        when(releaseMapper.countActiveByProdDb(11L, "prod_db_a")).thenReturn(0);
         when(releaseMapper.insert(any(DmProdReleaseDO.class))).thenAnswer(inv -> {
             inv.getArgument(0, DmProdReleaseDO.class).setId(600L);
             return 1;

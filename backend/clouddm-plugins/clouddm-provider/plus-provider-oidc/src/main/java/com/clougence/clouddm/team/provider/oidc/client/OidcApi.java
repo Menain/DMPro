@@ -115,12 +115,21 @@ public class OidcApi {
     }
 
     public String getJumpUrl(String state, String jumpUrl) throws UnsupportedEncodingException {
+        String redirectUri = getRedirectUri(jumpUrl);
         return this.loginEndpoint + "?" +//
                "response_type=code&" +//
                "client_id=" + URLEncoder.encode(this.conf.getClientId(), "UTF-8") + "&" +//
                "scope=" + URLEncoder.encode(this.conf.getScope(), "UTF-8") + "&" +//
                "state=" + URLEncoder.encode(state, "UTF-8") + "&" +//
-               "redirect_uri=" + URLEncoder.encode(jumpUrl, "UTF-8");
+               "redirect_uri=" + URLEncoder.encode(redirectUri, "UTF-8");
+    }
+
+    /**
+     * Uses the explicitly configured OIDC redirect URI when present. The request-derived
+     * callback remains the compatibility fallback for existing installations.
+     */
+    String getRedirectUri(String jumpUrl) {
+        return StringUtils.defaultIfBlank(this.conf.getRedirectUri(), StringUtils.defaultString(jumpUrl, ""));
     }
 
     public String getLogoutJumpUrl(String status, String jumpUrl, String idToken) throws UnsupportedEncodingException {
@@ -168,7 +177,7 @@ public class OidcApi {
                     .addEncoded("client_id", this.conf.getClientId())
                     .addEncoded("client_secret", this.conf.getClientSecret())
                     .addEncoded("code", code)
-                    .addEncoded("redirect_uri", StringUtils.defaultIfBlank(jumpUrl, ""))//https://www.rfc-editor.org/rfc/rfc6749.txt [Page 33] description of redirect_uri
+                    .addEncoded("redirect_uri", getRedirectUri(jumpUrl))//https://www.rfc-editor.org/rfc/rfc6749.txt [Page 33] description of redirect_uri
                     .build())
                 .build();
 
@@ -214,6 +223,7 @@ public class OidcApi {
     // Raw pass-through only — normalization/parsing happens console-side (DingDeptClaimParser).
     private static final String OIDC_DeptIds   = "dingtalk_dept_ids";
     private static final String OIDC_DeptNames = "dingtalk_dept_names";
+    private static final String OIDC_DingtalkUserId = "dingtalk_userid";
 
     public UserData fetchUserInfo(String idToken) {
         DecodedJWT decodedJWT = JWT.decode(idToken);
@@ -301,6 +311,17 @@ public class OidcApi {
             // token segment in their message (e.g. 3-part dot-separated, base64url-decodable but
             // not valid JSON), which could leak personal claims (R11).
             log.warn("oidc access_token dept claim extraction failed — accessTokenPresent: true, jwtDecodeOk: false — ignored (login unaffected): {}", e.getClass().getSimpleName());
+        }
+    }
+
+    public static void fillDingtalkUserIdFromAccessToken(UserData userData, String accessToken) {
+        if (userData == null || StringUtils.isBlank(accessToken)) {
+            return;
+        }
+        try {
+            userData.setDingtalkUserId(JWT.decode(accessToken).getClaim(OIDC_DingtalkUserId).asString());
+        } catch (Exception e) {
+            log.warn("oidc access_token DingTalk user claim unavailable (login unaffected): {}", e.getClass().getSimpleName());
         }
     }
 }

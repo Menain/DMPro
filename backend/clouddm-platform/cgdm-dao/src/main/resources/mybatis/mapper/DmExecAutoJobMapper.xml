@@ -181,6 +181,8 @@
             #{date} <![CDATA[ > ]]> last_report_time
             AND
             status IN ('PACKAGING', 'WAIT_EXEC')
+            AND
+            COALESCE(JSON_UNQUOTE(JSON_EXTRACT(config, '$.executionModelVersion')), '1') != '2'
     </update>
 
     <update id="updateQueryIdByJobId">
@@ -202,6 +204,8 @@
             worker_seq_number = #{wsn}
             AND
             status            IN ('EXECUTING', 'PAUSING')
+            AND
+            COALESCE(JSON_UNQUOTE(JSON_EXTRACT(config, '$.executionModelVersion')), '1') != '2'
     </update>
 
     <update id="finishJob">
@@ -223,6 +227,8 @@
             worker_seq_number = #{wsn}
             AND
             status            = 'WAIT_EXEC'
+            AND
+            COALESCE(JSON_UNQUOTE(JSON_EXTRACT(config, '$.executionModelVersion')), '1') != '2'
     </update>
 
     <select id="queryByBizId" resultMap="autoExecJobDO">
@@ -318,4 +324,32 @@
             AND
             status            IN ('EXECUTING', 'PAUSING')
     </select>
+    <select id="queryUnitJobsByWorker" resultMap="autoExecJobDO">
+        SELECT
+            <include refid="sqlJob"/>
+        FROM
+            dm_exec_auto_job
+        WHERE
+            worker_seq_number = #{wsn}
+        AND
+            status IN ('PACKAGING', 'WAIT_EXEC', 'EXECUTING', 'PAUSING')
+        AND
+            JSON_UNQUOTE(JSON_EXTRACT(config, '$.executionModelVersion')) = '2'
+        ORDER BY id
+    </select>
+
+    <select id="queryStalledUnitJobs" resultMap="autoExecJobDO">
+        SELECT
+            <include refid="sqlJob"/>
+        FROM
+            dm_exec_auto_job
+        WHERE
+            last_report_time <![CDATA[ < ]]> #{date}
+        AND
+            status IN ('PACKAGING', 'WAIT_EXEC', 'EXECUTING', 'PAUSING')
+        AND
+            JSON_UNQUOTE(JSON_EXTRACT(config, '$.executionModelVersion')) = '2'
+        ORDER BY id
+    </select>
+
 </mapper>

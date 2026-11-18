@@ -79,6 +79,8 @@ public class JwtManager {
         ignoreEndWithUrl.add(DmControllerUrlPrefix.CONSOLE_PREFIX + "/verify/sendcode");
         ignoreEndWithUrl.add(DmControllerUrlPrefix.CONSOLE_PREFIX + "/dmGlobalSettings");
         ignoreEndWithUrl.add(DmControllerUrlPrefix.CONSOLE_PREFIX + "/resource/fetch");
+        ignoreEndWithUrl.add(DmControllerUrlPrefix.CONSOLE_PREFIX + "/public/release/detail");
+        ignoreEndWithUrl.add(DmControllerUrlPrefix.CONSOLE_PREFIX + "/public/tickets/detail");
     }
 
     private boolean ignoreVerify(HttpServletRequest request) {

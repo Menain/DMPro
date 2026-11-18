@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.clougence.clouddm.platform.dal.mapper.prodrelease.DmReleasePublicTokenMapper">
+    <resultMap id="token" type="com.clougence.clouddm.platform.dal.model.prodrelease.DmReleasePublicTokenDO">
+        <result column="token_hash" property="tokenHash"/>
+        <result column="token_cipher" property="tokenCipher"/>
+        <result column="primary_uid" property="primaryUid"/>
+        <result column="release_id" property="releaseId"/>
+        <result column="expire_at" property="expireAt"/>
+        <result column="gmt_create" property="gmtCreate"/>
+    </resultMap>
+
+    <insert id="insertReserved">
+        INSERT INTO
+            dm_release_public_token (token_hash, primary_uid, token_cipher, expire_at)
+        VALUES
+            (#{tokenHash}, #{puid}, #{tokenCipher}, DATE_ADD(NOW(), INTERVAL 3 DAY))
+    </insert>
+
+    <insert id="insertIfAbsent">
+        INSERT INTO dm_release_public_token (token_hash, primary_uid, token_cipher, expire_at)
+        VALUES (#{tokenHash}, #{puid}, #{tokenCipher}, DATE_ADD(NOW(), INTERVAL 3 DAY))
+        ON DUPLICATE KEY UPDATE token_hash = token_hash
+    </insert>
+
+    <insert id="insertBound">
+        INSERT INTO dm_release_public_token (token_hash, primary_uid, release_id, token_cipher, expire_at)
+        VALUES (#{tokenHash}, #{puid}, #{releaseId}, #{tokenCipher}, DATE_ADD(NOW(), INTERVAL 3 DAY))
+    </insert>
+
+    <select id="queryByReleaseId" resultMap="token">
+        SELECT token_hash, primary_uid, release_id, token_cipher, expire_at, gmt_create
+        FROM dm_release_public_token
+        WHERE release_id = #{releaseId} AND token_cipher IS NOT NULL
+        ORDER BY gmt_create, token_hash LIMIT 1
+    </select>
+
+    <select id="queryByHash" resultMap="token">
+        SELECT
+            token_hash,
+            primary_uid,
+            release_id,
+            expire_at,
+            gmt_create
+        FROM
+            dm_release_public_token
+        WHERE
+            token_hash = #{tokenHash}
+    </select>
+
+    <update id="bind">
+        UPDATE
+            dm_release_public_token
+        SET
+            release_id = #{releaseId}, token_cipher = #{tokenCipher}
+        WHERE
+            token_hash  = #{tokenHash}
+            AND
+            primary_uid = #{puid}
+            AND
+            release_id IS NULL
+    </update>
+
+    <delete id="deleteExpired">
+        DELETE FROM
+            dm_release_public_token
+        WHERE
+            <![CDATA[ expire_at <= NOW() ]]>
+    </delete>
+</mapper>

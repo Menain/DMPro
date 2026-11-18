@@ -32,15 +32,14 @@ public class DmToolConfigServiceImplTest {
     private final DmToolConfigServiceImpl service = new DmToolConfigServiceImpl();
 
     @Test
-    public void fetchToolConfig_ghost_lowConcurrencyAndDesignDefaults() {
+    public void fetchToolConfig_ghost_consoleOwnsAdmissionAndDesignDefaults() {
         ToolConfig config = service.fetchToolConfig(GhostPluginConfig.TOOL_NAME);
 
         assertTrue(config instanceof GhostPluginConfig);
         assertEquals(GhostPluginConfig.TOOL_NAME, config.getToolName());
-        // gh-ost is heavyweight (shadow table doubles the disk footprint + binlog streaming),
-        // so the caps stay far below FAKER's 50 (design 09-17-online-ddl-activation §1.2)
-        assertEquals(Integer.valueOf(2), config.getOnlineMaxConcurrent());
-        assertEquals(Integer.valueOf(2), config.getExportMaxConcurrent());
+        // The persistent console queue owns admission, including retained terminal sessions.
+        assertEquals(Integer.valueOf(0), config.getOnlineMaxConcurrent());
+        assertEquals(Integer.valueOf(0), config.getExportMaxConcurrent());
 
         GhostPluginConfig ghost = (GhostPluginConfig) config;
         assertEquals(Integer.valueOf(3000), ghost.getChunkSize());

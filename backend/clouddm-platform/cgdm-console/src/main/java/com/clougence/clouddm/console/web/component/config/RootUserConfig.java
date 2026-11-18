@@ -150,6 +150,8 @@ public class RootUserConfig {
     private String        oidcLoginClientSecret;
     @UserConfigDef(name = "oidcLoginScope", defaultValue = "openid email phone roles", descKey = I18nUserConfigMsgKeys.OIDC_CONFIG_LOGIN_SCOPE, configTagType = UserConfigTagType.OIDC, confBelong = ConfBelong.Common)
     private String        oidcLoginScope;
+    @UserConfigDef(name = "oidcLoginRedirectUri", defaultValue = "", valueRange = "http(s)://host[:port][/path]; blank = use the current callback URL", descKey = I18nUserConfigMsgKeys.OIDC_CONFIG_LOGIN_REDIRECT_URI, configTagType = UserConfigTagType.OIDC, confBelong = ConfBelong.Common)
+    private String        oidcLoginRedirectUri;
     @UserConfigDef(name = "oidcLoginRoleMap", defaultValue = "Developers", descKey = I18nUserConfigMsgKeys.OIDC_CONFIG_LOGIN_ROLE_MAP, configTagType = UserConfigTagType.OIDC, confBelong = ConfBelong.Common)
     private String        oidcLoginRoleMap;
     // dept→permGroup mapping fallback (task 10-25-dept-permgroup-mapping, design §7): dm_perm_group.id
@@ -328,6 +330,13 @@ public class RootUserConfig {
 
     @UserConfigDef(name = "ghostSizeThresholdMb", defaultValue = "1024", valueRange = "1 ~ 1048576 MB", descKey = I18nUserConfigMsgKeys.USER_GH_OST_SIZE_THRESHOLD_MB, configTagType = UserConfigTagType.COMMON, confBelong = ConfBelong.CloudDM)
     private Integer       ghostSizeThresholdMb;
+
+    @UserConfigDef(name = "sqlExecutionConcurrency", defaultValue = "15", valueRange = "1 ~ 2147483647", descKey = I18nUserConfigMsgKeys.USER_SQL_EXECUTION_CONCURRENCY, configTagType = UserConfigTagType.COMMON, confBelong = ConfBelong.CloudDM)
+    private Integer       sqlExecutionConcurrency;
+    @UserConfigDef(name = "sqlExecutionQueueCapacity", defaultValue = "200", valueRange = "1 ~ 10000", descKey = I18nUserConfigMsgKeys.USER_SQL_EXECUTION_QUEUE_CAPACITY, configTagType = UserConfigTagType.COMMON, confBelong = ConfBelong.CloudDM)
+    private Integer       sqlExecutionQueueCapacity;
+    @UserConfigDef(name = "ghostExecutionConcurrency", defaultValue = "2", valueRange = "1 ~ 200", descKey = I18nUserConfigMsgKeys.USER_GHOST_EXECUTION_CONCURRENCY, configTagType = UserConfigTagType.COMMON, confBelong = ConfBelong.CloudDM)
+    private Integer       ghostExecutionConcurrency;
     @UserConfigDef(name = "ghostRowThreshold", defaultValue = "10000000", valueRange = "1 ~ 100000000000 rows", descKey = I18nUserConfigMsgKeys.USER_GH_OST_ROW_THRESHOLD, configTagType = UserConfigTagType.COMMON, confBelong = ConfBelong.CloudDM)
     private Long          ghostRowThreshold;
 
@@ -397,8 +406,14 @@ public class RootUserConfig {
      */
     @UserConfigDef(name = "dingBridgeBaseUrl", defaultValue = "", valueRange = "http(s)://host[:port][/prefix] of the bridge service; blank = outbound skipped", descKey = I18nUserConfigMsgKeys.USER_DING_BRIDGE_BASE_URL, configTagType = UserConfigTagType.COMMON, confBelong = ConfBelong.CloudDM)
     private String        dingBridgeBaseUrl;
+    @UserConfigDef(name = "dingBridgePublicBaseUrl", defaultValue = "", valueRange = "https://public-domain; blank = no public release link", descKey = I18nUserConfigMsgKeys.USER_DING_BRIDGE_PUBLIC_BASE_URL, configTagType = UserConfigTagType.COMMON, confBelong = ConfBelong.CloudDM)
+    private String        dingBridgePublicBaseUrl;
     @UserConfigDef(name = "dingBridgeAuthToken", defaultValue = "", valueRange = "token sent as the X-Bridge-Auth header on outbound bridge calls", descKey = I18nUserConfigMsgKeys.USER_DING_BRIDGE_AUTH_TOKEN, configTagType = UserConfigTagType.COMMON, confBelong = ConfBelong.CloudDM, isSecret = true)
     private String        dingBridgeAuthToken;
+    @UserConfigDef(name = "dingOaLedgerApiSecret", defaultValue = "", descKey = I18nUserConfigMsgKeys.USER_DING_OA_LEDGER_API_SECRET, configTagType = UserConfigTagType.COMMON, confBelong = ConfBelong.CloudDM, isSecret = true)
+    private String        dingOaLedgerApiSecret;
+    @UserConfigDef(name = "dingOaLedgerAccessKey", defaultValue = "", descKey = I18nUserConfigMsgKeys.USER_DING_OA_LEDGER_ACCESS_KEY, configTagType = UserConfigTagType.COMMON, confBelong = ConfBelong.CloudDM)
+    private String        dingOaLedgerAccessKey;
     @UserConfigDef(name = "dingBridgeTimeoutMs", defaultValue = "10000", valueRange = "1000 ~ 60000 ms", descKey = I18nUserConfigMsgKeys.USER_DING_BRIDGE_TIMEOUT_MS, configTagType = UserConfigTagType.COMMON, confBelong = ConfBelong.CloudDM)
     private Integer       dingBridgeTimeoutMs;
 

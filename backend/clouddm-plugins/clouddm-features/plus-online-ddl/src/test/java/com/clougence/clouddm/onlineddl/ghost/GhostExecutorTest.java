@@ -37,8 +37,8 @@ import com.clougence.clouddm.sdk.model.ghost.GhostOptionsDTO;
 
 /**
  * Command-assembly contract (B4 lesson: assert COMPLETE command fragments, never single tokens),
- * flag-file control side effects, and end-to-end stdin credential injection against a fake
- * /bin/sh gh-ost stand-in.
+ * flag-file control side effects, and end-to-end credential injection (INI conf template + child
+ * environment) against a fake /bin/sh gh-ost stand-in.
  */
 public class GhostExecutorTest {
 
@@ -98,23 +98,26 @@ public class GhostExecutorTest {
     // ------------------------------------------------------------------ command contract
 
     @Test
-    public void commandCarriesAskPassAndNeverThePassword() throws Exception {
-        String cmd = joined(executor("10.206.100.12:3306", "/opt/tools/gh-ost"));
+    public void commandCarriesConfReferenceAndNeverThePassword() throws Exception {
+        GhostExecutor executor = executor("10.206.100.12:3306", "/opt/tools/gh-ost");
+        String cmd = joined(executor);
 
-        assertTrue(cmd.contains("--ask-pass"));
+        assertTrue(cmd.contains("-conf=" + executor.getPasswordConfFile()));
         assertFalse("password flag must never enter argv", cmd.contains("--password"));
+        assertFalse("ask-pass must never return (needs a TTY; ENOTTY under ProcessBuilder)", cmd.contains("--ask-pass"));
         assertFalse("password value must never enter argv", cmd.contains(PASSWORD));
-        // spike pitfall #1: --ask-pass only covers the password, the user must be explicit
+        // spike pitfall #1: user stays explicit on the CLI (it overrides any [client] user in the conf)
         assertTrue(cmd.contains("--user=developer"));
     }
 
     @Test
     public void commandCarriesCompleteConnectionFragment() throws Exception {
-        String cmd = joined(executor("10.206.100.12:3306", "/opt/tools/gh-ost"));
+        GhostExecutor executor = executor("10.206.100.12:3306", "/opt/tools/gh-ost");
 
-        assertTrue(cmd.startsWith("/opt/tools/gh-ost/gh-ost --host=10.206.100.12 --port=3306 "
-                                  + "--assume-master-host=10.206.100.12:3306 --user=developer --ask-pass "
-                                  + "--database=linshiceshi --table=t_spike --alter=ADD COLUMN extra INT"));
+        assertTrue(joined(executor).startsWith("/opt/tools/gh-ost/gh-ost --host=10.206.100.12 --port=3306 "
+                                  + "--assume-master-host=10.206.100.12:3306 --user=developer -conf="
+                                  + executor.getPasswordConfFile()
+                                  + " --database=linshiceshi --table=t_spike --alter=ADD COLUMN extra INT"));
     }
 
     @Test
@@ -173,6 +176,18 @@ public class GhostExecutorTest {
     }
 
     @Test
+    public void metadataLockCheckIsSkipped() throws Exception {
+        // gh-ost >=1.1.6 bails out ("metadata lock instrument not enabled", gh-ost#1536) unless the
+        // check is skipped or the performance_schema MDL instrument is on — the platform always skips
+        GhostExecutor executor = executor("10.206.100.12:3306", "/opt/tools/gh-ost");
+        List<String> cmd = executor.buildCommand();
+
+        assertTrue(cmd.contains("--skip-metadata-lock-check"));
+        assertTrue("--skip must precede the file flags block: " + String.join(" ", cmd),
+                cmd.indexOf("--skip-metadata-lock-check") < cmd.indexOf("--serve-socket-file=" + executor.getSockFile()));
+    }
+
+    @Test
     public void fileFlagsAndExecuteCloseTheCommand() throws Exception {
         GhostExecutor executor = executor("10.206.100.12:3306", "/opt/tools/gh-ost");
         String cmd = joined(executor);
@@ -185,6 +200,19 @@ public class GhostExecutorTest {
         assertTrue(executor.getPauseFile().endsWith("sess1.pause.flag"));
         assertTrue(executor.getPanicFile().endsWith("sess1.panic.flag"));
         assertTrue(executor.getSockFile().endsWith("sess1.sock"));
+    }
+
+    @Test
+    public void sockFileStaysWithinUnixSocketPathLimit() throws Exception {
+        // sockaddr_un.sun_path holds at most 107 bytes on Linux; the session log dir alone can exceed
+        // that (2026-11-17 production: gh-ost "bind: invalid argument"), so the sock must not live
+        // under fileDir — tmpdir placement keeps every deployment path short and unique per session
+        GhostExecutor executor = executor("10.206.100.12:3306", "/opt/tools/gh-ost");
+
+        assertTrue("socket path must fit sun_path: " + executor.getSockFile(),
+                executor.getSockFile().length() <= 107);
+        assertTrue(executor.getSockFile().endsWith(File.separator + "gh-ost.sess1.sock"));
+        assertFalse(executor.getSockFile().startsWith(executor.getContext().getFileDir()));
     }
 
     @Test
@@ -241,21 +269,75 @@ public class GhostExecutorTest {
     // ------------------------------------------------------------------ process E2E (fake binary)
 
     @Test
-    public void passwordTravelsViaStdinNotArgv() throws Exception {
-        File home = fakeGhost("#!/bin/sh\nread pw\necho \"PWD-VIA-STDIN:$pw\"\necho \"ARGS:$@\"\necho \"# Done\"\nexit 0\n");
+    public void closeBeforeStartPreventsDelayedProcessLaunch() throws Exception {
+        File home = fakeGhost("#!/bin/sh\nread pw\necho '# Done'\nexit 0\n");
+        GhostExecutor executor = executor("10.206.100.12:3306", home.getAbsolutePath());
+        executor.close();
+        try {
+            executor.startBlocking();
+            fail("closed executor must not start a delayed process");
+        } catch (IllegalStateException expected) {
+            assertTrue(expected.getMessage().contains("closed before launch"));
+        }
+        assertFalse(executor.isAlive());
+        assertTrue(executor.waitForExit(1));
+    }
+
+    @Test
+    public void closeWaitsForRunningProcessExit() throws Exception {
+        File home = fakeGhost("#!/bin/sh\nread pw\nwhile :; do\nfor arg in \"$@\"; do\ncase \"$arg\" in\n--panic-flag-file=*) flag=${arg#*=} ;;\nesac\ndone\n[ -f \"$flag\" ] && exit 1\ndone\n");
+        GhostExecutor executor = executor("10.206.100.12:3306", home.getAbsolutePath());
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread runner = new Thread(() -> {
+            try { executor.startBlocking(); } catch (Throwable e) { failure.set(e); }
+        });
+        runner.start();
+        try {
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (!executor.isAlive() && runner.isAlive() && System.nanoTime() < deadline) Thread.sleep(5);
+            assertTrue("fake migration must be running", executor.isAlive());
+            executor.close();
+            assertFalse("close must confirm exit before releasing the table lane", executor.isAlive());
+            runner.join(5000);
+            assertFalse(runner.isAlive());
+            assertEquals(null, failure.get());
+        } finally {
+            executor.close();
+            runner.join(5000);
+        }
+    }
+
+    @Test
+    public void passwordTravelsViaChildEnvAndIniConfNotArgv() throws Exception {
+        // fake gh-ost emulates the R12 contract of the real binary (ini.Load + os.Getenv expansion in
+        // go/base/context.go): the -conf file carries only ${GH_OST_DB_PASSWORD}, the secret rides in
+        // the child environment. --ask-pass stays banned (TTY-only); --password would leak into argv.
+        File home = fakeGhost("#!/bin/sh\n"
+                              + "for a in \"$@\"; do\ncase \"$a\" in\n-conf=*) conf=${a#-conf=} ;;\nesac\ndone\n"
+                              + "echo \"CONF:$(cat \"$conf\")\"\n"
+                              + "echo \"PWD-VIA-ENV:$GH_OST_DB_PASSWORD\"\n"
+                              + "echo \"ARGS:$@\"\n"
+                              + "echo \"# Done\"\nexit 0\n");
         GhostExecutor executor = executor("10.206.100.12:3306", home.getAbsolutePath());
         GhostProgressState progress = progressOf(executor);
 
         executor.startBlocking();
 
         String log = readLog(executor);
-        assertTrue("password must reach gh-ost through stdin", log.contains("PWD-VIA-STDIN:" + PASSWORD));
+        assertTrue("password must reach gh-ost through the child environment",
+                log.contains("PWD-VIA-ENV:" + PASSWORD));
+        assertTrue("conf must be the INI [client] template referencing the env var",
+                log.contains("CONF:[client]") && log.contains("password=${GH_OST_DB_PASSWORD}"));
         for (String line : log.split("\n")) {
+            if (line.startsWith("ARGS:") || line.startsWith("CONF:")) {
+                assertFalse("conf/argv echo must not leak the password: " + line, line.contains(PASSWORD));
+            }
             if (line.startsWith("ARGS:")) {
-                assertFalse("argv must not leak the password: " + line, line.contains(PASSWORD));
-                assertTrue(line.contains("--ask-pass"));
+                assertTrue("argv must reference the conf file: " + line, line.contains("-conf="));
             }
         }
+        assertFalse("the transient credential conf must be deleted once the process ends",
+                new File(executor.getPasswordConfFile()).exists());
         assertEquals(GhostProgressState.STATUS_COMPLETED, progress.getStatus());
         assertEquals(GhostProgressState.PHASE_DONE, progress.toStatusDTO().getPhase());
     }

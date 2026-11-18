@@ -21,7 +21,8 @@ function applyMenuItems(state, myCatLog = state.myCatLog, myAuth = state.myAuth)
     myCatLog,
     myAuth,
     isDesktop,
-    accountType: state.userInfo?.accountType
+    accountType: state.userInfo?.accountType,
+    isMaintainer: state.userInfo?.isMaintainer
   });
 
   state.sidebarMenu = sidebarMenu;

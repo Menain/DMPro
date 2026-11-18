@@ -23,6 +23,11 @@ import lombok.Setter;
 @Getter
 @Setter
 public class GovLedgerTicketVO {
+    private Long projectId;
+    private String projectName;
+    private Long projectGroupId;
+    private String projectGroupName;
+
 
     private long   ticketId;
     private String ticketTitle;

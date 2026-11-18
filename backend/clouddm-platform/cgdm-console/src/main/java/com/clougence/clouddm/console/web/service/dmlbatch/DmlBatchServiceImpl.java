@@ -545,6 +545,44 @@ public class DmlBatchServiceImpl implements DmlBatchService {
         return task == null ? null : task.getId();
     }
 
+    @Override
+    public Long submitForReleaseUnit(com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO stmt,
+                                     String unitId, String ownerUid, String sql, String tableName,
+                                     TicketSegment.BatchKey batchKey, Long estimatedRows, Boolean idempotent) {
+        if (batchKey == null || StringUtils.isBlank(batchKey.getColumn()) || StringUtils.isBlank(sql)) {
+            throw new IllegalStateException("DML_BATCH release unit " + unitId + " carries no batch key/sql");
+        }
+        String bizId = UUID.randomUUID().toString().replace("-", "");
+        DmlBatchAsyncTaskConfig taskConfig = new DmlBatchAsyncTaskConfig();
+        taskConfig.setBizId(bizId);
+        taskConfig.setReleaseStmtId(stmt.getId());
+        taskConfig.setReleaseId(stmt.getReleaseId());
+        taskConfig.setUnitId(unitId);
+        taskConfig.setUserId(ownerUid);
+        taskConfig.setDsId(stmt.getProdDsId());
+        taskConfig.setDbName(stmt.getProdDbName());
+        taskConfig.setStmtSql(sql);
+        taskConfig.setBatchKey(new TicketSegment.BatchKey(batchKey.getColumn(), batchKey.getKeyType()));
+        taskConfig.setEffectiveParams(resolveEffectiveParams());
+        taskConfig.setEstimatedRows(estimatedRows);
+        taskConfig.setIdempotent(idempotent);
+        taskConfig.setCheckpoint(new DmlBatchCheckpoint());
+
+        AsyncTaskConfig config = new AsyncTaskConfig();
+        config.setTitle(DmI18nUtils.getMessage(I18nDmMsgKeys.DML_BATCH_ASYNC_TITLE_MESSAGE.name(), tableName));
+        config.setDescription(DmI18nUtils.getMessage(I18nDmMsgKeys.DML_BATCH_ASYNC_DESC_MESSAGE.name(),
+            stmt.getProdDbName(), tableName));
+        config.setConfigData(JsonUtils.toJson(taskConfig));
+        config.setShowInDock(true);
+        config.setProcessType(AsyncTaskProcessType.PROGRESS);
+        config.setHandlerType(DmlBatchAsyncTask.class);
+        config.setBizType(BIZ_TYPE);
+        config.setBizId(bizId);
+        asyncTaskServiceService.submitTask(ownerUid, config);
+        DmExecAsyncTaskDO task = asyncTaskServiceService.queryAsyncTaskByBizId(bizId, BIZ_TYPE);
+        return task == null ? null : task.getId();
+    }
+
     /**
      * Fresh or inherited checkpoint (design §7.4): the DONE side only ({cursor, batchesDone,
      * rowsDone, lastDone}) — the intent side is NEVER inherited (a manual retry is the human

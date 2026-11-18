@@ -200,7 +200,7 @@ public class DockTaskController {
         }
         try {
             GhostAsyncTaskConfig cfg = JsonUtils.toObj(taskDO.getConfigData(), GhostAsyncTaskConfig.class);
-            return cfg != null && cfg.getTicketId() != null;
+            return cfg != null && (cfg.getTicketId() != null || cfg.getReleaseStmtId() != null || cfg.getDispatchState() != null);
         } catch (Exception e) {
             // JsonUtils sneaky-throws the CHECKED JsonProcessingException — catch Exception
             return false;

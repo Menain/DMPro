@@ -163,4 +163,9 @@ public interface GovOpenApiService {
      * ticketType / promoted filters.
      */
     List<OpenDbChangeLedgerTicketVO> ledgerListOpen(String puid, String uid, DbChangeLedgerListFO fo);
+
+    com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeLedgerOptionsVO ledgerOptionsOpen(
+        String puid, String uid, DbChangeLedgerListFO fo);
+
+    String resolveDingtalkApplicantAccount(String puid, String dingtalkUserId);
 }

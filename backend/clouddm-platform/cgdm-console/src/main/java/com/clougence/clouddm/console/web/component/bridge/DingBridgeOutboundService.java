@@ -15,8 +15,12 @@
  */
 package com.clougence.clouddm.console.web.component.bridge;
 
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 
 import org.springframework.stereotype.Service;
@@ -38,12 +42,14 @@ import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
 import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
 import com.clougence.clouddm.platform.dal.access.ApprovalDal;
 import com.clougence.clouddm.platform.dal.access.AuthDal;
+import com.clougence.clouddm.platform.dal.access.ProdReleaseDal;
 import com.clougence.clouddm.platform.dal.access.SystemDal;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalType;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
 import com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO;
+import com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO;
 import com.clougence.utils.ExceptionUtils;
 import com.clougence.utils.JsonUtils;
 import com.clougence.utils.StringUtils;
@@ -54,7 +60,7 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * DingTalk approval bridge outbound plane (task 10-09-dingtalk-approval-bridge, design §2/§3/§4).
  * Service shape mirrors {@code AlertPushService}: RootUserConfig kill-switch fail-safe read →
- * afterCommit registration (the {@code GovReturnNotifyService} template) → never-throw client
+ * transactional durable-task registration → never-throw client
  * call → REQUIRES_NEW write-back of the dm_approval outbound columns → single-shot failure
  * alerting. The outbound call NEVER runs inside the business transaction and NEVER propagates
  * a failure to the main chain (submit / release-create / cancel / close stay unaffected).
@@ -95,6 +101,17 @@ public class DingBridgeOutboundService {
     public static final int     SUMMARY_MAX_CHARS       = 200;
     public static final int     ERROR_MAX_CHARS         = 500;
 
+    // ---- ticketTitles bounds (task 11-14-bridge-ticket-titles prd R3 — 数字与文案集中在此,单点可调) ----
+    /** Hard cap of the RELEASE ticketTitles array — a mega-release must not blow up the bridge/DingTalk form field. */
+    private static final int    TICKET_TITLES_MAX       = 100;
+    /**
+     * Aggregate tail appended when the cap trips: first 99 titles + this entry (= exactly
+     * TICKET_TITLES_MAX entries), {@code %d} = 去重后工单总数. Fixed cross-system payload copy
+     * rendered verbatim in the autoOps/DingTalk approval form — deliberately NOT i18n'd
+     * (outside console-locale scope, prd R3 注明).
+     */
+    private static final String TICKET_TITLES_OVERFLOW  = "等共 %d 个工单";
+
     // ---- outbound_status vocabulary (design §3.1; NULL reads as NOT_STARTED) ----
     public static final String  STATUS_NOT_STARTED      = "NOT_STARTED";
     public static final String  STATUS_STARTING         = "STARTING";
@@ -119,7 +136,14 @@ public class DingBridgeOutboundService {
     @Resource
     private DingBridgeClient         dingBridgeClient;
     @Resource
+    private ReleasePublicLinkService releasePublicLinkService;
+    @Resource
+    private ProdReleaseDal           prodReleaseDal;
+    @Resource
     private PlatformTransactionManager txManager;
+    @org.springframework.context.annotation.Lazy
+    @Resource
+    private com.clougence.clouddm.console.web.service.govticket.GovSubmissionService submissions;
     // @Lazy: AlertPushService injects ImSenderService (cicd layer); defensive proxy per the
     //   governance-component iron rule (any new transitive dependency could cycle).
     @org.springframework.context.annotation.Lazy
@@ -129,15 +153,14 @@ public class DingBridgeOutboundService {
     /** which CAS claim a create attempt runs under (drives the retry-count and alert policy). */
     private enum Claim { FIRST, RETRY, REISSUE }
 
-    // ==================== trigger (in-business-tx, afterCommit registration) ====================
+    // ==================== trigger (in-business-tx durable intent) ====================
 
     /**
      * Register the outbound flows/create for an External-channel approval row — called INSIDE
      * the submit / release-create business transaction (hook points: GovTicketV2ServiceImpl.submit
      * for PROD_DML DIRECT+External, ProdReleaseServiceImpl.createRelease/resubmit for release
-     * approval tickets). The actual bridge call fires on afterCommit (rollback → zero calls);
-     * without an active transaction it fires immediately (defensive branch, GovReturnNotifyService
-     * template). NEVER throws — every failure degrades to a warn log.
+     * approval tickets). The task becomes visible only on commit; the dispatcher performs HTTP
+     * independently of the request. Registration failure rolls back the business transition.
      *
      * @return true when a send was registered (switch on + baseUrl set + External row); false
      *         when silently skipped (kill switch off / unconfigured / non-External / read failure).
@@ -157,21 +180,13 @@ public class DingBridgeOutboundService {
                 // channel guard: only External-channel rows ever initiate a bridge flow
                 return false;
             }
-            if (TransactionSynchronizationManager.isSynchronizationActive()) {
-                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                    @Override
-                    public void afterCommit() {
-                        doCreateAttempt(approvalId, Claim.FIRST, 0, false);
-                    }
-                });
-            } else {
-                doCreateAttempt(approvalId, Claim.FIRST, 0, false);
-            }
+            int round = row.getApprovalRound() == null ? 1 : row.getApprovalRound();
+            submissions.enqueue("BRIDGE_CREATE", approvalId, puid, row.getOwnerUid(), String.valueOf(round),
+                round + ":" + java.util.UUID.randomUUID());
             return true;
         } catch (Throwable t) {
-            // the outbound facility must never break the caller (submit / create flow)
-            log.warn("[DingBridge] triggerCreateFlow failed for approval {}, degraded", approvalId, t);
-            return false;
+            log.error("[DingBridge] cannot persist create intent for approval {}", approvalId, t);
+            throw new IllegalStateException("Cannot persist approval bridge task", t);
         }
     }
 
@@ -210,20 +225,67 @@ public class DingBridgeOutboundService {
                 log.info("[DingBridge] no flowId on approval {} — flows/cancel ({}) skipped", approvalId, reason);
                 return false;
             }
-            if (TransactionSynchronizationManager.isSynchronizationActive()) {
-                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                    @Override
-                    public void afterCommit() {
-                        doCancelAttempt(approvalId, reason);
-                    }
-                });
-            } else {
-                doCancelAttempt(approvalId, reason);
-            }
+            BizRef biz = resolveBizRef(row);
+            if (biz == null) return false;
+            BridgeCancelRequest request = new BridgeCancelRequest(biz.bizType, biz.bizId, row.getApproIdentity(), reason);
+            submissions.enqueue("BRIDGE_CANCEL", approvalId, puid, row.getOwnerUid(), JsonUtils.toJson(request),
+                java.util.UUID.randomUUID().toString());
             return true;
         } catch (Throwable t) {
             log.warn("[DingBridge] notifyCancelFlow failed for approval {} ({}), degraded", approvalId, reason, t);
             return false;
+        }
+    }
+
+    private int approvalRound(DmApprovalDO row) {
+        if (row.getApprovalRound() == null) return 1;
+        return row.getApprovalRound();
+    }
+
+    /** Durable worker entry. Never called by a request thread. */
+    public void runQueued(long approvalId, String kind, String payload, boolean recovered,
+                          java.util.function.BooleanSupplier ownsClaim) {
+        if (!isOutboundEnabled()) return;
+        if ("BRIDGE_CANCEL".equals(kind)) {
+            BridgeCancelRequest request = JsonUtils.toObj(payload, BridgeCancelRequest.class);
+            BridgeFlowResult result = dingBridgeClient.cancelFlow(resolveEndpoint(), request);
+            if (!result.isOk()) {
+                DmApprovalDO row = approvalDal.approvalMapper().queryById(approvalId);
+                BizRef biz = row == null ? null : resolveBizRef(row);
+                if (row != null && biz != null) {
+                    inNewTx(() -> pushBridgeAlert(row, biz, AlertContext.BRIDGE_OP_CANCEL,
+                        StringUtils.substring(StringUtils.trimToEmpty(result.getError()), 0, ERROR_MAX_CHARS), false));
+                }
+            }
+            return;
+        }
+        String[] generation = payload.split(":");
+        int round = Integer.parseInt(generation[0]);
+        int retry = 0;
+        if ("BRIDGE_RETRY".equals(kind)) retry = Integer.parseInt(generation[1]);
+        final int expectedRetry = retry;
+        DmApprovalDO row = approvalDal.approvalMapper().queryById(approvalId);
+        if (row == null || approvalRound(row) != round
+            || ApprovalStatus.isEndStatus(row.getTicketStatus()) || row.getTicketStatus() == ApprovalStatus.REVISION
+            || row.getTicketStatus() == ApprovalStatus.PRECHECK_PENDING || row.getTicketStatus() == ApprovalStatus.PRECHECK_FAILED) return;
+        // Only reclaiming this durable task permits recovery of its interrupted send.
+        // A fresh duplicate intent must never interrupt a live request.
+        if (STATUS_STARTING.equals(row.getOutboundStatus())) {
+            if (!recovered) return;
+            inNewTx(() -> {
+                if (!ownsClaim.getAsBoolean()) return;
+                DmApprovalDO locked = approvalDal.approvalMapper().selectByIdForUpdate(approvalId);
+                if (locked != null && approvalRound(locked) == round && STATUS_STARTING.equals(locked.getOutboundStatus())) {
+                    approvalDal.approvalMapper().markOutboundFailed(approvalId, "Interrupted bridge attempt", expectedRetry, null);
+                }
+            });
+        }
+        if ("BRIDGE_RETRY".equals(kind)) {
+            doCreateAttempt(approvalId, Claim.RETRY, expectedRetry, true, round, ownsClaim);
+        } else if (recovered && (STATUS_STARTING.equals(row.getOutboundStatus()) || STATUS_FAILED.equals(row.getOutboundStatus()))) {
+            doCreateAttempt(approvalId, Claim.REISSUE, 0, true, round, ownsClaim);
+        } else {
+            doCreateAttempt(approvalId, Claim.FIRST, 0, false, round, ownsClaim);
         }
     }
 
@@ -259,7 +321,7 @@ public class DingBridgeOutboundService {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.DING_BRIDGE_REISSUE_IN_FLIGHT.name(), approvalId));
         }
         log.info("[DingBridge] manual reissue requested by uid={} for approval {} (status={})", uid, approvalId, status);
-        doCreateAttempt(approvalId, Claim.REISSUE, 0, STATUS_FAILED.equals(status));
+        doCreateAttempt(approvalId, Claim.REISSUE, 0, STATUS_FAILED.equals(status), approvalRound(row), () -> true);
 
         DmApprovalDO after = approvalDal.approvalMapper().queryById(approvalId);
         if (after == null || !STATUS_STARTED.equals(after.getOutboundStatus())) {
@@ -300,7 +362,13 @@ public class DingBridgeOutboundService {
                     if (expected >= MAX_AUTO_RETRY) {
                         continue; // terminal silence (the cap alert already fired once)
                     }
-                    doCreateAttempt(approvalId, Claim.RETRY, expected, true);
+                    if (ApprovalStatus.isEndStatus(row.getTicketStatus())) {
+                        inNewTx(() -> quiesceTerminalFailure(row));
+                        continue;
+                    }
+                    int round = approvalRound(row);
+                    submissions.enqueue("BRIDGE_RETRY", approvalId, row.getPrimaryUid(), row.getOwnerUid(),
+                        round + ":" + expected, round + ":" + expected + ":" + row.getOutboundNextRetryAt().getTime());
                     attempted++;
                 } catch (Throwable perRow) {
                     log.warn("[DingBridge] outbound retry failed for approval {}, isolated", approvalId, perRow);
@@ -387,27 +455,19 @@ public class DingBridgeOutboundService {
      * connection or row locks) → ③write-back STARTED + flowId-if-empty | FAILED + error + backoff
      * with single-shot alerting (own REQUIRES_NEW tx). NEVER throws.
      * <p>
-     * <b>Hard invariant — every DB touch of an attempt runs INSIDE an {@link #inNewTx} block and
-     * NO mapper call precedes the first block</b> (afterCommit stale-connection trap): in the
-     * FIRST path this method executes inside a {@code TransactionSynchronization.afterCommit}
-     * callback, where the committed business tx's ConnectionHolder is STILL bound to the thread
-     * and synchronizations are STILL active (Spring clears both only after afterCompletion). A
-     * bare mapper call there binds the MyBatis SqlSession to that stale connection (mybatis-spring
-     * {@code registerSessionHolder} keys off {@code isSynchronizationActive}), and since
-     * {@code DataSourceTransactionManager.doSuspend} does NOT unbind the SqlSessionHolder, every
-     * later write — even inside a REQUIRES_NEW template — reuses the same stale session and is
-     * silently ROLLED BACK at session close (Spring afterCommit contract: data access there
-     * "participates in the original transaction ... with no commit following anymore"). With the
-     * invariant kept, phase ① is the callback's first DB touch: its session is created inside the
-     * inner tx, binds to the fresh inner connection and is committed by the inner tx. (The
-     * RETRY/REISSUE paths run without any surrounding transaction — wrapping is
-     * semantics-preserving there: the claim simply commits at the end of phase ① instead of
-     * per-statement.)
+     * Each phase has its own short transaction. Durable workers fence both claims and result
+     * writes by task token and approval round; remote calls run with no transaction held.
      */
-    private void doCreateAttempt(long approvalId, Claim claim, int expectedRetryCount, boolean previousWasFailed) {
+    private void doCreateAttempt(long approvalId, Claim claim, int expectedRetryCount, boolean previousWasFailed, Integer round,
+                                 java.util.function.BooleanSupplier ownsClaim) {
         try {
             // phase ① — guards + claim + payload, ALL DB access inside its own tx (see invariant above)
-            SendPrep prep = inNewTx(status -> prepareAndClaim(approvalId, claim, expectedRetryCount));
+            SendPrep prep = inNewTx(status -> {
+                if (!ownsClaim.getAsBoolean()) return null;
+                DmApprovalDO locked = approvalDal.approvalMapper().selectByIdForUpdate(approvalId);
+                if (locked == null || (round != null && round != approvalRound(locked))) return null;
+                return prepareAndClaim(approvalId, claim, expectedRetryCount);
+            });
             if (prep == null) {
                 return; // guard-skipped or claim lost — logged inside phase ①
             }
@@ -418,6 +478,11 @@ public class DingBridgeOutboundService {
             if (result.isOk()) {
                 // phase ③ — success write-back in its own tx
                 inNewTx(() -> {
+                    if (!ownsClaim.getAsBoolean()) return;
+                    DmApprovalDO current = approvalDal.approvalMapper().selectByIdForUpdate(approvalId);
+                    if (current == null || approvalRound(current) != approvalRound(prep.row)
+                        || ApprovalStatus.isEndStatus(current.getTicketStatus())
+                        || current.getTicketStatus() == ApprovalStatus.REVISION) return;
                     approvalDal.approvalMapper().markOutboundStarted(approvalId);
                     if (StringUtils.isNotBlank(result.getFlowId())) {
                         int written = approvalDal.approvalMapper().updateOutboundFlowIdIfEmpty(approvalId, result.getFlowId());
@@ -432,16 +497,18 @@ public class DingBridgeOutboundService {
                 log.info("[DingBridge] flows/create ok for {} {} (approval {}, flowId={}, duplicated={})",
                         prep.biz.bizType, prep.biz.bizId, approvalId, result.getFlowId(), result.isDuplicated());
             } else {
-                handleCreateFailure(prep.row, prep.biz, claim, expectedRetryCount, previousWasFailed, result);
+                persistFailureAndAlert(approvalId, prep.row, prep.biz, claim, expectedRetryCount, previousWasFailed,
+                    result.getError(), result.isRetryable(), round, ownsClaim);
             }
         } catch (Throwable t) {
             // unexpected infrastructure failure (DB down mid-attempt, ...) — best-effort FAILED write
             log.error("[DingBridge] flows/create attempt for approval {} crashed, degraded", approvalId, t);
             try {
                 persistFailureAndAlert(approvalId, null, null, claim, expectedRetryCount, previousWasFailed,
-                        "internal error: " + ExceptionUtils.getRootCauseMessage(t), true);
+                        "internal error: " + ExceptionUtils.getRootCauseMessage(t), true, round, ownsClaim);
             } catch (Throwable inner) {
                 log.warn("[DingBridge] failure write-back for approval {} also failed", approvalId, inner);
+                if (round != null) throw new IllegalStateException("Bridge task needs recovery", inner);
             }
         }
     }
@@ -461,6 +528,8 @@ public class DingBridgeOutboundService {
             log.info("[DingBridge] approval {} is {} (not External) — outbound skipped", approvalId, row.getApproType());
             return null;
         }
+        if (row.getTicketStatus() == ApprovalStatus.PRECHECK_PENDING || row.getTicketStatus() == ApprovalStatus.PRECHECK_FAILED
+            || row.getTicketStatus() == ApprovalStatus.REVISION) return null;
         if (ApprovalStatus.isEndStatus(row.getTicketStatus())) {
             // defensive: never initiate a DingTalk flow for an already-terminal ticket
             log.info("[DingBridge] approval {} is terminal ({}) — outbound create skipped",
@@ -489,7 +558,8 @@ public class DingBridgeOutboundService {
             log.info("[DingBridge] outbound claim lost for approval {} (claim={}) — skipped", approvalId, claim);
             return null;
         }
-        return new SendPrep(row, biz, endpoint, buildCreateRequest(row, biz));
+        DmApprovalDO claimedRow = approvalDal.approvalMapper().queryById(approvalId);
+        return new SendPrep(claimedRow, biz, endpoint, buildCreateRequest(claimedRow, biz));
     }
 
     /**
@@ -512,15 +582,6 @@ public class DingBridgeOutboundService {
                 retryCount, null);
     }
 
-    private void handleCreateFailure(DmApprovalDO row, BizRef biz, Claim claim, int expectedRetryCount,
-                                     boolean previousWasFailed, BridgeFlowResult result) {
-        long approvalId = row.getId();
-        log.warn("[DingBridge] flows/create failed for {} {} (approval {}): {} (retryable={})",
-                biz.bizType, biz.bizId, approvalId, result.getError(), result.isRetryable());
-        persistFailureAndAlert(approvalId, row, biz, claim, expectedRetryCount, previousWasFailed,
-                result.getError(), result.isRetryable());
-    }
-
     /**
      * FAILED write-back + single-shot alerting inside ONE REQUIRES_NEW transaction (design §3.3:
      * the write-back must not hang on the — already committed or absent — caller transaction;
@@ -534,64 +595,25 @@ public class DingBridgeOutboundService {
      */
     private void persistFailureAndAlert(long approvalId, DmApprovalDO row, BizRef biz, Claim claim,
                                         int expectedRetryCount, boolean previousWasFailed,
-                                        String error, boolean retryable) {
+                                        String error, boolean retryable, Integer round,
+                                        java.util.function.BooleanSupplier ownsClaim) {
         int newRetryCount = claim == Claim.RETRY ? expectedRetryCount + 1 : 0;
         boolean willRetry = retryable && newRetryCount < MAX_AUTO_RETRY;
         Date nextRetryAt = willRetry ? new Date(System.currentTimeMillis() + BACKOFF_MS[newRetryCount]) : null;
         String truncatedError = StringUtils.substring(StringUtils.trimToEmpty(error), 0, ERROR_MAX_CHARS);
         inNewTx(() -> {
+            if (!ownsClaim.getAsBoolean()) return;
+            DmApprovalDO current = approvalDal.approvalMapper().selectByIdForUpdate(approvalId);
+            if (current == null || (round != null && round != approvalRound(current))
+                || (row != null && approvalRound(current) != approvalRound(row))
+                || ApprovalStatus.isEndStatus(current.getTicketStatus())
+                || current.getTicketStatus() == ApprovalStatus.REVISION) return;
             approvalDal.approvalMapper().markOutboundFailed(approvalId, truncatedError, newRetryCount, nextRetryAt);
             boolean alertNow = !previousWasFailed || !willRetry;
             if (alertNow && row != null) {
                 pushBridgeAlert(row, biz, AlertContext.BRIDGE_OP_CREATE, truncatedError, !willRetry);
             }
         });
-    }
-
-    /**
-     * One flows/cancel attempt (afterCommit context) — never throws, failure = alert + warn only.
-     * <p>
-     * Transaction discipline: this callback performs ONLY bare mapper READS (safe in afterCommit —
-     * committed data is visible and a read-only session has nothing to roll back) and NO
-     * dm_approval write at all; the failure alert rides an inner REQUIRES_NEW tx so
-     * AlertPushService's afterCommit registration fires on the inner commit. Should a cancel-side
-     * DB write ever be needed, it MUST follow the {@link #doCreateAttempt} phase-wrapping
-     * invariant (first DB touch = an inNewTx block), never a bare mapper call.
-     */
-    private void doCancelAttempt(long approvalId, String reason) {
-        try {
-            DmApprovalDO row = approvalDal.approvalMapper().queryById(approvalId);
-            if (row == null || row.getApproType() != ApprovalType.External) {
-                return;
-            }
-            String flowId = row.getApproIdentity();
-            if (StringUtils.isBlank(flowId)) {
-                // identity cleared/never set between registration and firing — zero-call skip
-                return;
-            }
-            BridgeEndpoint endpoint = resolveEndpoint();
-            if (StringUtils.isBlank(endpoint.getBaseUrl())) {
-                log.warn("[DingBridge] baseUrl unset at cancel time — flows/cancel skipped for approval {}", approvalId);
-                return;
-            }
-            BizRef biz = resolveBizRef(row);
-            if (biz == null) {
-                return;
-            }
-            BridgeFlowResult result = dingBridgeClient.cancelFlow(endpoint,
-                    new BridgeCancelRequest(biz.bizType, biz.bizId, flowId, reason));
-            if (result.isOk()) {
-                log.info("[DingBridge] flows/cancel ok for {} {} (approval {}, reason={})",
-                        biz.bizType, biz.bizId, approvalId, reason);
-            } else {
-                log.warn("[DingBridge] flows/cancel failed for {} {} (approval {}, reason={}): {} — local flow unaffected",
-                        biz.bizType, biz.bizId, approvalId, reason, result.getError());
-                String truncatedError = StringUtils.substring(StringUtils.trimToEmpty(result.getError()), 0, ERROR_MAX_CHARS);
-                inNewTx(() -> pushBridgeAlert(row, biz, AlertContext.BRIDGE_OP_CANCEL, truncatedError, false));
-            }
-        } catch (Throwable t) {
-            log.warn("[DingBridge] flows/cancel attempt for approval {} crashed, degraded", approvalId, t);
-        }
     }
 
     // ==================== payload assembly ====================
@@ -619,6 +641,11 @@ public class DingBridgeOutboundService {
         req.setApplicant(new BridgeCreateRequest.Applicant(row.getOwnerUid(), resolveUsername(row.getOwnerUid())));
         req.setSummary(buildSummary(row));
         ApprovalMO mo = parseTicketInfo(row);
+        if (row.getApproBiz() == ApprovalBiz.DM_PROD_RELEASE && mo != null) {
+            req.getApplicant().setDingUserId(mo.getReleaseDingtalkUserId());
+            req.getApplicant().setDingDeptId(mo.getReleaseDingtalkDeptId());
+            req.setSummary(mo.getReleaseChangeDesc());
+        }
         String approBizLabel;
         if (row.getApproBiz() == ApprovalBiz.DM_PROD_RELEASE) {
             approBizLabel = ApprovalBiz.DM_PROD_RELEASE.name();
@@ -633,8 +660,85 @@ public class DingBridgeOutboundService {
         // read paths, test fixtures) is by definition a first round — the DB column itself is
         // NOT NULL DEFAULT 1, so production reads always carry the real value.
         context.setRound(row.getApprovalRound() != null ? row.getApprovalRound() : 1);
+        if (row.getApproBiz() == ApprovalBiz.DM_PROD_RELEASE && mo != null) {
+            context.setRiskLevel(switch (StringUtils.defaultIfBlank(mo.getRiskLevel(), "LOW")) {
+                case "CRITICAL" -> "极高";
+                case "HIGH" -> "高";
+                case "MEDIUM" -> "中";
+                default -> "低";
+            });
+        }
+        if (mo != null && mo.getProjectId() != null && row.getProjectGroupId() != null) {
+            context.setProjectId(String.valueOf(mo.getProjectId()));
+            context.setProjectName(mo.getProjectName());
+            context.setProjectGroupId(String.valueOf(row.getProjectGroupId()));
+            context.setProjectGroupName(mo.getProjectGroupName());
+        }
         req.setContext(context);
+        if (BIZ_TYPE_RELEASE.equals(biz.bizType)) {
+            long releaseId = Long.parseLong(biz.bizId);
+            req.setReleaseLink(releasePublicLinkService.createLink(releaseId, row.getId(), context.getRound()));
+            // task 11-14 (additive): source-ticket checklist for the autoOps/DingTalk approval
+            // form — best-effort, NEVER blocks the create (prd R4). TICKET flows never enter
+            // this branch, so the field stays null there (prd R5 零触碰).
+            req.setTicketTitles(resolveTicketTitles(releaseId));
+        }
         return req;
+    }
+
+    /**
+     * RELEASE ticketTitles assembly (task 11-14-bridge-ticket-titles prd R2/R3): release stmt
+     * rows → first-occurrence-order dedup of sourceTicketId (LinkedHashSet, 保序去重) → the
+     * EXISTING batch-by-id read on dm_approval (BaseMapper.selectBatchIds — the
+     * TicketSelectionPublicLinkService precedent, NO new SQL) → plain titles re-sequenced into
+     * the id order (the IN-query result order is DB-defined). Deleted tickets / blank titles are
+     * skipped; nothing resolvable → null (an empty array is NEVER sent); more than
+     * {@link #TICKET_TITLES_MAX} titles → first 99 + the {@link #TICKET_TITLES_OVERFLOW}
+     * aggregate tail.
+     * <p>
+     * Best-effort by contract (prd R4): any failure degrades the field to null with a warn log
+     * and NEVER blocks the flows/create send — the same "failure never propagates to the main
+     * chain" discipline as the whole outbound plane.
+     */
+    private List<String> resolveTicketTitles(long releaseId) {
+        try {
+            List<DmProdReleaseStmtDO> stmts = prodReleaseDal.stmtMapper().queryByReleaseId(releaseId);
+            if (stmts == null || stmts.isEmpty()) {
+                return null;
+            }
+            LinkedHashSet<Long> ticketIds = new LinkedHashSet<>();
+            for (DmProdReleaseStmtDO stmt : stmts) {
+                if (stmt.getSourceTicketId() != null) {
+                    ticketIds.add(stmt.getSourceTicketId());
+                }
+            }
+            if (ticketIds.isEmpty()) {
+                return null;
+            }
+            Map<Long, String> titleById = new HashMap<>(); // method-local lookup cache (缓存纪律)
+            for (DmApprovalDO ticket : approvalDal.approvalMapper().selectBatchIds(ticketIds)) {
+                titleById.put(ticket.getId(), ticket.getTicketTitle());
+            }
+            List<String> titles = new ArrayList<>();
+            for (Long ticketId : ticketIds) {
+                String title = StringUtils.trimToNull(titleById.get(ticketId));
+                if (title != null) {
+                    titles.add(title); // blank title (ticket deleted / untitled) — skipped, prd R2
+                }
+            }
+            if (titles.isEmpty()) {
+                return null; // all blank/deleted → field stays null (不发空数组语义, prd R2)
+            }
+            if (titles.size() > TICKET_TITLES_MAX) {
+                List<String> capped = new ArrayList<>(titles.subList(0, TICKET_TITLES_MAX - 1));
+                capped.add(String.format(TICKET_TITLES_OVERFLOW, ticketIds.size()));
+                return capped;
+            }
+            return titles;
+        } catch (Exception e) {
+            log.warn("[DingBridge] ticketTitles lookup for release {} failed, field degraded to null", releaseId, e);
+            return null;
+        }
     }
 
     /** ≤200-char SQL/entry summary — the ledger list-level caliber (no full SQL, design §2.1/§5). */

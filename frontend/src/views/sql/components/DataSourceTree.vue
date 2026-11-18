@@ -1032,15 +1032,24 @@ export default {
       this.selectedNode = node;
       this.$refs.tree.setSelected(node.key, true);
     },
+    // env switch allow_create_schema (default off): only gates the "create schema" menu entry on instance/schema nodes
+    isSchemaCreateAllowed() {
+      const attr = this.selectedNode?.INSTANCE?.attr;
+      if (!attr || !attr.dsEnvId) {
+        return false;
+      }
+      return attr.allowCreateSchema === true;
+    },
     onContextmenu(event) {
       if (!this.selectedNode) {
         return;
       }
-      const menuList = this.getBrowserMenus(
-        this.selectedNode && this.selectedNode.nodeType === NODE_TYPE.ENV ? null : this.selectedNode.INSTANCE.attr.dsType,
-        this.selectedNode.nodeType
-      );
+      const isEnvNode = this.selectedNode.nodeType === NODE_TYPE.ENV;
+      let menuList = this.getBrowserMenus(isEnvNode ? null : this.selectedNode.INSTANCE.attr.dsType, this.selectedNode.nodeType);
       if (menuList) {
+        if (!isEnvNode && !this.isSchemaCreateAllowed()) {
+          menuList = menuList.filter((menu) => menu.menuId !== DS_RIGHT_CLICK_MENU_ITEM.MENU_BROWSE_SCHEMA_CREATE);
+        }
         const items = [];
         menuList.forEach((menu, menuIndex) => {
           if (menu.menuId !== 'MENU_SEPARATOR') {

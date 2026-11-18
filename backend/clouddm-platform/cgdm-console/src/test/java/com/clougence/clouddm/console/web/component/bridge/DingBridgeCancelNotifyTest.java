@@ -86,6 +86,7 @@ public class DingBridgeCancelNotifyTest {
     private DmApprovalMapper          approvalMapper;
     private DingBridgeClient          client;
     private AlertPushService          alertPushService;
+    private final java.util.List<Runnable> queued = new java.util.ArrayList<>();
 
     @Before
     public void setUp() {
@@ -105,6 +106,20 @@ public class DingBridgeCancelNotifyTest {
         ReflectionTestUtils.setField(service, "dingBridgeClient", client);
         ReflectionTestUtils.setField(service, "alertPushService", alertPushService);
         ReflectionTestUtils.setField(service, "txManager", mock(PlatformTransactionManager.class));
+
+        var submissions = mock(com.clougence.clouddm.console.web.service.govticket.GovSubmissionService.class);
+        ReflectionTestUtils.setField(service, "submissions", submissions);
+        queued.clear();
+        doAnswer(invocation -> {
+            String kind = invocation.getArgument(0);
+            long approvalId = invocation.getArgument(1);
+            String payload = invocation.getArgument(4);
+            queued.add(() -> {
+                try { service.runQueued(approvalId, kind, payload, false, () -> true); }
+                catch (RuntimeException expectedWorkerFailure) { /* Worker persists isolated failure. */ }
+            });
+            return null;
+        }).when(submissions).enqueue(anyString(), anyLong(), anyString(), any(), anyString(), anyString());
 
         when(systemDal.fetchSystemConf(RootUserConfig.Fields.dingBridgeOutboundEnable, Boolean.class))
             .thenReturn(Boolean.TRUE);
@@ -163,6 +178,7 @@ public class DingBridgeCancelNotifyTest {
         when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(externalRow("flow-1"));
 
         assertTrue(service.notifyCancelFlow(PUID, APPROVAL_ID, DingBridgeOutboundService.REASON_LOCAL_CANCELED));
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) { queued.forEach(Runnable::run); queued.clear(); }
 
         ArgumentCaptor<BridgeCancelRequest> captor = ArgumentCaptor.forClass(BridgeCancelRequest.class);
         verify(client).cancelFlow(any(), captor.capture());
@@ -184,6 +200,7 @@ public class DingBridgeCancelNotifyTest {
         when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(row);
 
         service.notifyCancelFlow(PUID, APPROVAL_ID, DingBridgeOutboundService.REASON_RELEASE_RETURNED);
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) { queued.forEach(Runnable::run); queued.clear(); }
 
         ArgumentCaptor<BridgeCancelRequest> captor = ArgumentCaptor.forClass(BridgeCancelRequest.class);
         verify(client).cancelFlow(any(), captor.capture());
@@ -198,11 +215,13 @@ public class DingBridgeCancelNotifyTest {
         TransactionSynchronizationManager.initSynchronization();
 
         assertTrue(service.notifyCancelFlow(PUID, APPROVAL_ID, DingBridgeOutboundService.REASON_LOCAL_CLOSED));
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) { queued.forEach(Runnable::run); queued.clear(); }
         verifyNoInteractions(client); // not sent while the tx is open
 
         List<TransactionSynchronization> syncs = TransactionSynchronizationManager.getSynchronizations();
-        assertEquals(1, syncs.size());
-        syncs.forEach(TransactionSynchronization::afterCommit);
+        assertEquals(0, syncs.size());
+        TransactionSynchronizationManager.clearSynchronization();
+        queued.forEach(Runnable::run); queued.clear();
         verify(client).cancelFlow(any(), any());
     }
 
@@ -213,6 +232,7 @@ public class DingBridgeCancelNotifyTest {
 
         // must not throw (best-effort semantics)
         service.notifyCancelFlow(PUID, APPROVAL_ID, DingBridgeOutboundService.REASON_LOCAL_CANCELED);
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) { queued.forEach(Runnable::run); queued.clear(); }
 
         ArgumentCaptor<AlertContext> ctx = ArgumentCaptor.forClass(AlertContext.class);
         verify(alertPushService, times(1)).pushAlert(eq(PUID), eq(AlertScene.DING_BRIDGE_OUTBOUND_FAILED), ctx.capture());
@@ -225,7 +245,8 @@ public class DingBridgeCancelNotifyTest {
         when(approvalMapper.queryById(APPROVAL_ID)).thenReturn(externalRow("flow-1"));
         when(client.cancelFlow(any(), any())).thenThrow(new RuntimeException("unexpected"));
 
-        service.notifyCancelFlow(PUID, APPROVAL_ID, DingBridgeOutboundService.REASON_LOCAL_CANCELED); // no throw
+        service.notifyCancelFlow(PUID, APPROVAL_ID, DingBridgeOutboundService.REASON_LOCAL_CANCELED);
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) { queued.forEach(Runnable::run); queued.clear(); } // no throw
     }
 
     // ==================== hook wiring: ApprovalFlowServiceImpl (human convergence point) ====================
@@ -350,7 +371,7 @@ public class DingBridgeCancelNotifyTest {
 
         // the inbound path = the command applier, exclusively
         ArgumentCaptor<ApprovalInstanceStatus> statusCaptor = ArgumentCaptor.forClass(ApprovalInstanceStatus.class);
-        verify(providerService).applyExternalApprovalResult(eq(APPROVAL_ID), statusCaptor.capture(), any());
+        verify(providerService).applyExternalApprovalResult(eq(PUID), eq(APPROVAL_ID), statusCaptor.capture(), any());
         assertEquals(ApprovalInstanceStatus.TERMINATED, statusCaptor.getValue());
     }
 

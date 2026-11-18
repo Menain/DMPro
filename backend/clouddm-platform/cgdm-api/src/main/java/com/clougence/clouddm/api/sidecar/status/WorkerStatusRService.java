@@ -17,9 +17,14 @@ package com.clougence.clouddm.api.sidecar.status;
 
 import com.clougence.clouddm.comm.RSocketApiClass;
 import com.clougence.clouddm.comm.model.RSocketSendDTO;
+import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
 
 @RSocketApiClass
 public interface WorkerStatusRService {
 
     Long ping(RSocketSendDTO sendDTO, Long pingEpochMs);
+
+    SqlExecutionStatsDTO sqlExecutionStats(RSocketSendDTO sendDTO);
+
+    DatabaseLoadDTO databaseLoad(RSocketSendDTO sendDTO, DataSourceConfig config);
 }

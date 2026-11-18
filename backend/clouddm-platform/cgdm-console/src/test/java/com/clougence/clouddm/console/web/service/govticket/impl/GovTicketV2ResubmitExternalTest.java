@@ -115,6 +115,8 @@ public class GovTicketV2ResubmitExternalTest {
     @Before
     public void setUp() {
         service = new GovTicketV2ServiceImpl();
+        ReflectionTestUtils.setField(service, "sqlUnitJobAdapter",
+            mock(com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter.class));
 
         // DmTeamUtils static executionDal (required by nextExecJobBizId)
         ExecutionDal staticExecDal = mock(ExecutionDal.class);
@@ -171,6 +173,7 @@ public class GovTicketV2ResubmitExternalTest {
 
         approvalDal = mock(ApprovalDal.class);
         approvalMapper = mock(DmApprovalMapper.class);
+        when(approvalMapper.selectByIdForUpdate(anyLong())).thenAnswer(invocation -> approvalMapper.queryById(invocation.getArgument(0)));
         when(approvalDal.approvalMapper()).thenReturn(approvalMapper);
         when(approvalMapper.updateById(any(com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO.class))).thenReturn(1);
 

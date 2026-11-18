@@ -36,6 +36,7 @@ import jakarta.servlet.http.HttpServletResponse;
 /**
  * @author bucketli 2021/10/11 19:29
  */
+@lombok.extern.slf4j.Slf4j
 public class OpenApiSessionManager implements HandlerInterceptor {
 
     public static final String OPEN_API_REQUEST_ID     = "OPEN_API_REQUEST_ID";
@@ -54,6 +55,9 @@ public class OpenApiSessionManager implements HandlerInterceptor {
     @Resource
     private DmUserService      dmUserService;
 
+    @Resource
+    private DingOaLedgerAuthenticator dingOaLedgerAuthenticator;
+
     public OpenApiSessionManager(String openApiUriPrefix){
         this.OPEN_API_URI_PREFIX = openApiUriPrefix;
     }
@@ -63,6 +67,16 @@ public class OpenApiSessionManager implements HandlerInterceptor {
         String uri = request.getRequestURI();
         if (!uri.startsWith(OPEN_API_URI_PREFIX)) {
             return true;
+        }
+        String requestId = com.clougence.clouddm.console.web.global.handler.RequestLogContext.id(request);
+
+        if (DingOaLedgerAuthenticator.hasSigningHeaders(request)) {
+            // Never fall back to AK/SK after an invalid connector signature, and never
+            // accept the timestamp-only contract outside the connector route allow-list.
+            boolean accepted = dingOaLedgerAuthenticator.authenticate(request, response);
+            log.info("[OpenApiAuth] requestId={}, method={}, path={}, mode=dingoa_hmac, accepted={}, status={}, uid={}",
+                requestId, request.getMethod(), uri, accepted, response.getStatus(), request.getAttribute(DmUserService.UID));
+            return accepted;
         }
 
         String ak = request.getParameter("AccessKeyId");
@@ -145,11 +159,12 @@ public class OpenApiSessionManager implements HandlerInterceptor {
             request.setAttribute(DmUserService.PUID, primaryUser.getUid());
         }
 
-        request.setAttribute(OPEN_API_REQUEST_ID, generateRequestId());
+        log.info("[OpenApiAuth] requestId={}, mode=aksk, accepted=true, uid={}", requestId, userDO.getUid());
         return true;
     }
 
     protected void responseSystemError(HttpServletResponse response, int code) throws Exception {
+        log.warn("[OpenApiAuth] requestId={}, mode=aksk, accepted=false, code={}", org.slf4j.MDC.get("requestId"), code);
         response.setStatus(code);
         PrintWriter writer = null;
         try {

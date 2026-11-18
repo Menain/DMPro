@@ -79,4 +79,10 @@ public class DmProdReleaseStmtDO {
      * from the manifest rows (RELEASE_PLAN_DRIFT, never overridable).
      */
     private String planHash;
+
+    /**
+     * 2 = executed unit by unit; gh-ost / DML batch is decided per unit against production right before it runs
+     * (no frozen manifest). Null = legacy release statement (frozen manifest or whole-text job).
+     */
+    private Integer executionModelVersion;
 }
