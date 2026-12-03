@@ -894,9 +894,36 @@ public class DmlBatchRoutePrecheckTest {
     // statements (anything outside the DML∪DDL whitelist) makes its batched statements lose that
     // context silently, so the WHOLE GROUP gives up DML_BATCH routing (display key). The NO_KEY
     // rejection is UNAFFECTED (the §9.8.3 violation stands regardless of routing).
+    //
+    // NEW tickets can no longer carry such a statement — the Step-1 type gate rejects it (§ ticket
+    // admission). The gate below therefore still matters for the shapes that DO get through (a
+    // metadata read beside a DML, which is explicitly not session state) and for plans already
+    // persisted before the type gate existed, so it is pinned against the predicate directly.
 
     @Test
-    public void check_groupWithSetStatement_bigUpdateNotRouted_sessionStateHint() {
+    public void groupCarriesSessionState_setStatement_isSessionState_metadataReadIsNot() {
+        // SET carries session context → downgrades the group
+        assertTrue(GovTicketV2ServiceImpl.groupCarriesSessionState(List.of(
+            script(0, "SET @cutoff = '2020-01-01'", SplitQueryType.SESSION_VARIABLE_RW),
+            updateScript(1, "UPDATE t_order SET status = 1 WHERE status = 0"))));
+        // SELECT can carry session context (SELECT ... INTO @v / set_config()) → downgrades
+        assertTrue(GovTicketV2ServiceImpl.groupCarriesSessionState(List.of(
+            script(0, "SELECT COUNT(*) FROM t_order", SplitQueryType.SELECT),
+            deleteScript(1, "DELETE FROM t_order WHERE status = 9"))));
+        // a schema-metadata read carries none → the group keeps its routing
+        assertFalse(GovTicketV2ServiceImpl.groupCarriesSessionState(List.of(
+            script(0, "SHOW COLUMNS FROM t_order", SplitQueryType.METADATA),
+            updateScript(1, "UPDATE t_order SET status = 1 WHERE status = 0"))));
+        // a pure DDL/DML group is unaffected
+        assertFalse(GovTicketV2ServiceImpl.groupCarriesSessionState(List.of(
+            alterScript(0, "ALTER TABLE t_order ADD COLUMN c INT"),
+            updateScript(1, "UPDATE t_order SET status = 1 WHERE status = 0"))));
+    }
+
+    @Test
+    public void check_groupWithSetStatement_rejectedAtTypeGate_beforeRouting() {
+        // The type gate runs before any routing work: a SET is neither DDL, DML nor a metadata read,
+        // so no probe is spent and no display hint is produced.
         splitScripts = List.of(
             script(0, "SET @cutoff = '2020-01-01'", SplitQueryType.SESSION_VARIABLE_RW),
             updateScript(1, "UPDATE t_order SET status = 1 WHERE status = 0"));
@@ -904,24 +931,18 @@ public class DmlBatchRoutePrecheckTest {
 
         GovTicketV2CheckVO.GroupResult gr = checkProdDml("...");
 
-        assertEquals("PASS", gr.getCheckStatus()); // the downgrade is NEVER a rejection
-        assertNull("整组放弃 DML_BATCH 路由 — no plan at all", gr.getSegments());
-        assertEquals(1, gr.getDmlBatchRoutes().size());
-        GovTicketV2CheckVO.DmlBatchRouteVO route = gr.getDmlBatchRoutes().get(0);
-        assertEquals(GovTicketV2CheckVO.DmlBatchRouteVO.ROUTE_DIRECT_GROUP_SESSION_STATE, route.getRoute());
-        assertEquals(2, route.getStmtIndex()); // the UPDATE's 1-based exec_order position (SET occupies 1)
-        assertEquals("t_order", route.getTableName());
-        assertEquals(Long.valueOf(5_000_000L), route.getEstimatedRows());
-        assertTrue(route.getMessage().contains("t_order"));
-        assertNotNull("shape MO embedded verbatim (obligation #7 parity)", route.getShape());
-        // the probe still ran (the key state feeds the unaffected rejection decision)
-        verify(dmlBatchService).probeForKey(eq(UID), any(), any(), eq(DB), any(), eq("t_order"));
+        assertEquals("FAIL", gr.getCheckStatus());
+        assertTrue(gr.getErrorMessage().contains(SplitQueryType.SESSION_VARIABLE_RW.name()));
+        assertNull(gr.getSegments());
+        assertNull(gr.getDmlBatchRoutes());
+        verify(dmlBatchService, never()).probeForKey(any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    public void check_groupWithSelectStatement_whitelistIsDmlDdlOnly_notRouted() {
-        // SELECT is NEITHER isDmlType NOR isDdlType → the conservative whitelist fires the gate
-        // (SELECT ... INTO @v / set_config(...) can carry session state — 宁可误拒)
+    public void check_groupWithSelectStatement_admitted_butKeepsGroupDirect() {
+        // SELECT 是工单接受的 DML/DQL 家族语句（与 RiskAssessor 的统计口径一致），类型闸门不再拒绝它。
+        // 但它仍会把整组判为携带会话状态：分批的每一跳都开新会话，SELECT ... INTO @v 之类的写法
+        // 会让同组的 DELETE 失去可预期的语义，因此该组退化为直连执行、不产生 DML_BATCH 段。
         splitScripts = List.of(
             script(0, "SELECT COUNT(*) FROM t_order", SplitQueryType.SELECT),
             deleteScript(1, "DELETE FROM t_order WHERE status = 9"));
@@ -931,19 +952,20 @@ public class DmlBatchRoutePrecheckTest {
         GovTicketV2CheckVO.GroupResult gr = checkProdDml("...");
 
         assertEquals("PASS", gr.getCheckStatus());
-        assertNull(gr.getSegments());
+        assertNull(gr.getErrorMessage());
+        assertNull("带会话状态的组不产生分批段", gr.getSegments());
+        assertEquals(1, gr.getDmlBatchRoutes().size());
         assertEquals(GovTicketV2CheckVO.DmlBatchRouteVO.ROUTE_DIRECT_GROUP_SESSION_STATE,
             gr.getDmlBatchRoutes().get(0).getRoute());
+        assertEquals(2, gr.getDmlBatchRoutes().get(0).getStmtIndex());
     }
 
     @Test
-    public void check_groupWithSetStatement_noKeyStillRejected_rejectionIndependentOfRouting() {
-        // the session-state gate downgrades ROUTING only — an over-threshold keyless DML stays a
-        // §9.8.3 violation and the 裁决 #5 rejection fires exactly as in a pure group
-        splitScripts = List.of(
-            script(0, "SET @cutoff = '2020-01-01'", SplitQueryType.SESSION_VARIABLE_RW),
-            updateScript(1, "UPDATE t_order SET status = 1 WHERE status = 0"));
-        estimation = estimation(5_000_000L, new SqlRowEstimator.StmtEstimation(2, 5_000_000L));
+    public void check_noKeyStillRejected_rejectionIndependentOfRouting() {
+        // the routing decision and the §9.8.3 violation are independent: an over-threshold keyless
+        // DML is refused (裁决 #5) whether or not its group would have been batched.
+        splitScripts = List.of(updateScript(0, "UPDATE t_order SET status = 1 WHERE status = 0"));
+        estimation = estimation(5_000_000L, new SqlRowEstimator.StmtEstimation(1, 5_000_000L));
         probe = probe(DmlBatchKeyProbe.STATE_NO_KEY, null, null, 5_000_000L);
         probe.setKeyDetail("no primary key and no unique key");
 
@@ -982,9 +1004,13 @@ public class DmlBatchRoutePrecheckTest {
     @Test
     public void check_sessionStateGroup_downgradedTableSuppressesAccumulateHint() {
         // the downgraded statement's display supersedes the R13 accumulate hint for its table
-        // (one per-statement line, no redundant group-level line for the same table)
+        // (one per-statement line, no redundant group-level line for the same table).
+        // The session-state carrier is an UNCLASSIFIED statement (null type set): the Step-1 type
+        // gate admits DDL/DML/metadata/transaction-control and rejects SET outright, so the
+        // unclassifiable shape is what still reaches the N3 gate here — it counts as session state
+        // by definition ("null/empty type sets fire the gate too"), the conservative reading.
         splitScripts = List.of(
-            script(0, "SET @x = 1", SplitQueryType.SESSION_VARIABLE_RW),
+            untypedScript(0, "SET @x = 1"),
             updateScript(1, "UPDATE t_order SET a = 1 WHERE id < 100"),
             updateScript(2, "UPDATE t_order SET status = 1 WHERE status = 0"));
         shapesBySql.put("UPDATE t_order SET a = 1 WHERE id < 100", shape(true, "t_order", SplitQueryType.UPDATE, false));
@@ -1000,6 +1026,75 @@ public class DmlBatchRoutePrecheckTest {
         assertEquals(GovTicketV2CheckVO.DmlBatchRouteVO.ROUTE_DIRECT_GROUP_SESSION_STATE,
             gr.getDmlBatchRoutes().get(0).getRoute());
         assertEquals(3, gr.getDmlBatchRoutes().get(0).getStmtIndex());
+    }
+
+    // ==================== ticket statement admission: DDL ∨ DML ∨ METADATA read ====================
+
+    @Test
+    public void check_metadataReadBesideDml_passesAndKeepsBatchRouting() {
+        // A schema-metadata read (DESC TABLE / SHOW COLUMNS) is admitted beside a change, and it must
+        // NOT count as session state: it carries no session context, so downgrading the group's
+        // DML_BATCH routing because of it would be a silent, unrelated loss.
+        splitScripts = List.of(
+            script(0, "SHOW COLUMNS FROM t_order", SplitQueryType.METADATA),
+            updateScript(1, "UPDATE t_order SET status = 1 WHERE status = 0"));
+        shapesBySql.put("UPDATE t_order SET status = 1 WHERE status = 0", shape(true, "t_order", SplitQueryType.UPDATE, false));
+        estimation = estimation(5_000_000L, new SqlRowEstimator.StmtEstimation(2, 5_000_000L));
+
+        GovTicketV2CheckVO.GroupResult gr = checkProdDml("...");
+
+        assertEquals("PASS", gr.getCheckStatus());
+        assertEquals(GovTicketV2CheckVO.DmlBatchRouteVO.ROUTE_DML_BATCH, gr.getDmlBatchRoutes().get(0).getRoute());
+        assertEquals(2, gr.getDmlBatchRoutes().get(0).getStmtIndex());
+        // the metadata read is an ordinary statement: it rides the leading AUTOEXEC segment, and the
+        // routed DML keeps its own DML_BATCH segment behind it
+        assertNotNull(gr.getSegments());
+        List<TicketSegment> plan = gr.getSegments();
+        assertEquals(2, plan.size());
+        assertEquals(TicketSegment.TYPE_AUTOEXEC, plan.get(0).getType());
+        assertEquals(List.of(1, 1), plan.get(0).getStmtRange());
+        assertEquals(TicketSegment.TYPE_DML_BATCH, plan.get(1).getType());
+        assertEquals(Integer.valueOf(2), plan.get(1).getStmtIndex());
+    }
+
+    @Test
+    public void check_metadataReadAlone_rejected() {
+        // The read-only statement is a companion, never a ticket of its own.
+        splitScripts = List.of(script(0, "DESC TABLE t_order", SplitQueryType.METADATA));
+
+        GovTicketV2CheckVO.GroupResult gr = checkProdDml("...");
+
+        assertEquals("FAIL", gr.getCheckStatus());
+        assertNotNull(gr.getErrorMessage());
+        assertTrue("错误信息要点明缺少 DDL/DML 变更", gr.getErrorMessage().contains("DDL")
+                                                                         && gr.getErrorMessage().contains("DML"));
+    }
+
+    @Test
+    public void check_showProcesslist_rejected() {
+        // SHOW PROCESSLIST parses as PERFORMANCE — a read, but not a schema-metadata read, so the
+        // ticket refuses it rather than executing a session-scoped listing through the change process.
+        splitScripts = List.of(
+            script(0, "SHOW PROCESSLIST", SplitQueryType.PERFORMANCE),
+            updateScript(1, "UPDATE t_order SET status = 1 WHERE status = 0"));
+
+        GovTicketV2CheckVO.GroupResult gr = checkProdDml("...");
+
+        assertEquals("FAIL", gr.getCheckStatus());
+        assertTrue(gr.getErrorMessage().contains(SplitQueryType.PERFORMANCE.name()));
+        verify(dmlBatchService, never()).probeForKey(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    public void check_showGrants_rejected() {
+        splitScripts = List.of(
+            script(0, "SHOW GRANTS FOR 'u'@'%'", SplitQueryType.PRIVILEGE_READ),
+            updateScript(1, "UPDATE t_order SET status = 1 WHERE status = 0"));
+
+        GovTicketV2CheckVO.GroupResult gr = checkProdDml("...");
+
+        assertEquals("FAIL", gr.getCheckStatus());
+        assertTrue(gr.getErrorMessage().contains(SplitQueryType.PRIVILEGE_READ.name()));
     }
 
     // ==================== fixture helpers ====================
@@ -1109,6 +1204,14 @@ public class DmlBatchRoutePrecheckTest {
         SplitScript script = new SplitScript();
         script.setIndex(index);
         script.setType(EnumSet.of(type));
+        script.setScript(sql);
+        return script;
+    }
+
+    /** A statement the splitter could not classify: no type set at all. */
+    private static SplitScript untypedScript(long index, String sql) {
+        SplitScript script = new SplitScript();
+        script.setIndex(index);
         script.setScript(sql);
         return script;
     }

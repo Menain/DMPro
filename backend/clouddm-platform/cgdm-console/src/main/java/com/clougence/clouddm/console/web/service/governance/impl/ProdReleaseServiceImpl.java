@@ -54,6 +54,7 @@ import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseResubmi
 import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReturnFO;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReturnStmtFO;
 import com.clougence.clouddm.console.web.model.fo.ticket.DmAddTicketFO;
+import com.clougence.clouddm.console.web.model.vo.DmPageVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.ProdReleaseDetailVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.ProdReleaseListVO;
 import com.clougence.clouddm.console.web.model.vo.ticket.DmTicketResultVO;
@@ -108,6 +109,7 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
     private static final String APPROVAL_MODE_VIA_RELEASE = "VIA_RELEASE";
     private static final String STATUS_ENABLED       = "ENABLED";
     private static final String SYSTEM_OPERATOR      = "SYSTEM";
+    private static final int    MAX_RELEASE_NO_ATTEMPTS = 5;
 
     @Resource
     private com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter sqlUnitJobAdapter;
@@ -118,6 +120,8 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
 
     @Resource
     private ProdReleaseDal          prodReleaseDal;
+    @Resource
+    private com.clougence.clouddm.platform.dal.mapper.prodrelease.DmGovLedgerExclusionMapper ledgerExclusionMapper;
     @Resource
     private DbChangeEventDal      dbChangeEventDal;
     @Resource
@@ -231,8 +235,8 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             buildEntries.add(new StmtBuildEntry(se, seq, hash, executionKey));
         }
 
-        // Step 4: Generate release_no
-        String releaseNo = generateReleaseNo();
+        // Step 4: release_no is allocated together with the row insert (Step 6); a random
+        // suffix can collide, and uk_release_no is the final arbiter.
 
         // Step 5: Build gate_result snapshot (records the merge validation)
         Map<String, Object> gateResult = new LinkedHashMap<>();
@@ -279,15 +283,12 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         }
         String gateResultJson = JsonUtils.toJson(gateResult);
 
-        // Step 6: Insert release row (status = APPROVING — CREATED is transient)
-        String title = StringUtils.isNotBlank(fo.getTitle()) ? fo.getTitle()
-            : "Release " + releaseNo;
-
+        // Step 6: Insert release row (status = APPROVING — CREATED is transient). The random
+        // release_no can collide; uk_release_no is the final arbiter, so retry the insert up to
+        // MAX_RELEASE_NO_ATTEMPTS times with a fresh number before failing.
         ProjectOwnershipVO ownership = ownershipService.resolve(sourceEntries.get(0).ticket.getProjectGroupId(), false);
         DmProdReleaseDO release = new DmProdReleaseDO();
         copyReleaseOwnership(release, ownership);
-        release.setReleaseNo(releaseNo);
-        release.setTitle(title);
         release.setStatus(ProdReleaseStatus.APPROVING.name());
         release.setCreatorUid(uid);
         release.setPrimaryUid(puid);
@@ -296,7 +297,33 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             ? com.clougence.clouddm.platform.dal.model.prodrelease.ReleaseExecutionMode.AUTO : fo.getExecutionMode());
         release.setExecutionTicketOrder(JsonUtils.toJson(sourceEntries.stream()
             .map(e -> e.ticket.getId()).distinct().toList()));
-        prodReleaseDal.releaseMapper().insert(release);
+
+        String releaseNo = null;
+        for (int attempt = 1; attempt <= MAX_RELEASE_NO_ATTEMPTS; attempt++) {
+            String candidate = generateReleaseNo();
+            if (prodReleaseDal.releaseMapper().queryByReleaseNo(candidate) != null) {
+                log.warn("[ProdRelease] release_no already exists, attempt {}/{}: {}", attempt, MAX_RELEASE_NO_ATTEMPTS, candidate);
+                continue;
+            }
+            release.setReleaseNo(candidate);
+            release.setTitle(StringUtils.isNotBlank(fo.getTitle()) ? fo.getTitle() : "Release " + candidate);
+            try {
+                prodReleaseDal.releaseMapper().insert(release);
+                releaseNo = candidate;
+                break;
+            } catch (org.springframework.dao.DuplicateKeyException e) {
+                release.setId(null);
+                log.warn("[ProdRelease] release_no insert conflict, attempt {}/{}: {}", attempt, MAX_RELEASE_NO_ATTEMPTS, candidate);
+                if (attempt == MAX_RELEASE_NO_ATTEMPTS) {
+                    log.error("[ProdRelease] failed to allocate a unique release_no after {} attempts, last={}",
+                        MAX_RELEASE_NO_ATTEMPTS, candidate, e);
+                }
+            }
+        }
+        if (releaseNo == null) {
+            throw new ErrorMessageException("GOV_RELEASE_NO_CONFLICT",
+                "Failed to allocate a unique release number after " + MAX_RELEASE_NO_ATTEMPTS + " attempts");
+        }
 
         // Step 7: Insert stmt snapshots (UK uk_source_stmt is the concurrent-merge safety net)
         try {
@@ -342,7 +369,7 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         DmDsDO firstProdDs = dsDal.dsMapper().queryDsIdentityById(firstProdDsId);
 
         DmAddTicketFO ticketFO = new DmAddTicketFO();
-        ticketFO.setTicketTitle(title);
+        ticketFO.setTicketTitle(release.getTitle());
         ticketFO.setRawSql("-- Production release: " + releaseNo + "\n-- " + buildEntries.size() + " statement(s)");
         ticketFO.setContentType(SqlContentType.INLINE);
         ticketFO.setDescription("Production release " + releaseNo + " merging " + ticketIds.size() + " ticket(s)");
@@ -1260,7 +1287,10 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         DmProdReleaseStmtDO stmt = prodReleaseDal.stmtMapper().queryByIdForUpdate(fo.getStmtId());
         if (stmt == null) throw new ErrorMessageException("Release statement not found");
         DmApprovalDO source = approvalDal.approvalMapper().queryById(stmt.getSourceTicketId());
-        if (source == null || !puid.equals(source.getPrimaryUid()) || !(uid.equals(source.getOwnerUid()) || uid.equals(release.getCreatorUid()))) {
+        // Revision belongs to the merger (release creator), not to the source-ticket owner: a
+        // release may legitimately merge other users' ledger tickets, and only the person who
+        // assembled/approved-the-release content may rewrite a failed production statement.
+        if (source == null || !puid.equals(source.getPrimaryUid()) || !uid.equals(release.getCreatorUid())) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_NOT_OWNER.name()));
         }
         if (!Set.of("REVISING").contains(release.getStatus()) || !"REVISION".equals(stmt.getExecStatus())) {
@@ -1315,10 +1345,11 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         }
         String replacementSql = changedSql.stream().map(String::trim)
             .map(sql -> sql.endsWith(";") ? sql : sql + "\n;").collect(Collectors.joining("\n"));
-        // No per-database DM_DAUTH_TICKET (处理工单) check here: correcting one's own returned statement is an
-        // applicant action, the same submit ≠ process split as ticket resubmit and release create (R1). The
-        // endpoint's RDP_WORKER_ORDER_REQUEST label plus the owner/creator guard above are the gate; the
-        // production execution itself stays behind the release approval and the executor's processing rights.
+        // No per-database DM_DAUTH_TICKET (处理工单) check here: correcting a failed statement is the
+        // merger's action, the same submit ≠ process split as ticket resubmit and release create (R1).
+        // The endpoint's RDP_WORKER_ORDER_REQUEST label plus the creator-only guard above are the
+        // gate; the production execution itself stays behind the release approval and the executor's
+        // processing rights.
         var config = revisionConfigService.fetchDsConfigFromExists(stmt.getProdDsId());
         ApprovalMO sourceInfo = JsonUtils.toObj(source.getTicketInfo(), ApprovalMO.class);
         if (sourceInfo != null && TICKET_TYPE_PROD_DML.equals(sourceInfo.getTicketType())) {
@@ -1886,10 +1917,11 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
     // ==================== list / detail ====================
 
     @Override
-    public List<ProdReleaseListVO> listReleases(String puid, String status, Integer days, int page, int size) {
+    public DmPageVO<ProdReleaseListVO> listReleases(String puid, String status, Integer days, Boolean finished,
+                                                    int page, int size) {
         Page<DmProdReleaseDO> pageObj = new Page<>(page, size);
         Date since = computeSince(days);
-        var result = prodReleaseDal.releaseMapper().listByConditionAndPage(pageObj, puid, status, since);
+        var result = prodReleaseDal.releaseMapper().listByConditionAndPage(pageObj, puid, status, since, finished);
         List<ProdReleaseListVO> vos = new ArrayList<>();
         for (DmProdReleaseDO rel : result.getRecords()) {
             ProdReleaseListVO vo = new ProdReleaseListVO();
@@ -1901,7 +1933,7 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             vo.setGmtCreate(DateFormatType.s_yyyyMMdd_HHmmss.format(rel.getGmtCreate()));
             vos.add(vo);
         }
-        return vos;
+        return new DmPageVO<>(result.getCurrent(), result.getSize(), result.getTotal(), vos);
     }
 
     /**
@@ -2362,6 +2394,15 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         release.setProjectGroupName(ownership.getProjectGroupName());
     }
 
+    /** True when an administrator removed this ticket from the change ledger (not restored). */
+    private boolean isLedgerExcluded(long ticketId) {
+        Long hits = ledgerExclusionMapper.selectCount(
+            new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<com.clougence.clouddm.platform.dal.model.prodrelease.DmGovLedgerExclusionDO>()
+                .eq("ticket_id", ticketId)
+                .eq("revoked", 0));
+        return hits != null && hits > 0;
+    }
+
     private List<SourceStmtEntry> collectSourceEntries(String puid, List<Long> ticketIds) {
         List<SourceStmtEntry> sourceEntries = new ArrayList<>();
         Long projectGroupId = null;
@@ -2375,6 +2416,14 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             if (!puid.equals(ticket.getPrimaryUid())) {
                 throw new ErrorMessageException(DmI18nUtils.getMessage(
                     I18nDmMsgKeys.GOV_RELEASE_TICKET_TENANT_MISMATCH.name(), ticketId));
+            }
+
+            // Administrator removed this ticket from the ledger (e.g. already executed on PROD
+            // by hand): refuse the merge here too, otherwise hiding the ledger row would still
+            // leave the merge API reachable by ticket id and a replay would double-execute.
+            if (isLedgerExcluded(ticketId)) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(
+                    I18nDmMsgKeys.GOV_RELEASE_TICKET_EXCLUDED.name(), ticketId));
             }
 
             ProjectOwnershipVO ownership = ownershipService.resolve(ticket.getProjectGroupId(), false);

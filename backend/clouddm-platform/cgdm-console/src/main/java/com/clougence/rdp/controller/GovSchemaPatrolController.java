@@ -31,10 +31,12 @@ import com.clougence.clouddm.api.common.rpc.ResWebDataUtils;
 import com.clougence.clouddm.console.web.component.governance.SchemaPatrolService;
 import com.clougence.clouddm.console.web.constants.DmControllerUrlPrefix;
 import com.clougence.clouddm.console.web.global.jwtsession.RequestAuth;
+import com.clougence.clouddm.console.web.model.fo.govpatrol.GovPatrolAlignSqlFO;
 import com.clougence.clouddm.console.web.model.fo.govpatrol.GovPatrolRunDetailFO;
 import com.clougence.clouddm.console.web.model.fo.govpatrol.GovPatrolRunListFO;
 import com.clougence.clouddm.console.web.model.fo.govpatrol.GovPatrolRunNowFO;
 import com.clougence.clouddm.console.web.model.fo.govpatrol.GovPatrolStopFO;
+import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolAlignSqlVO;
 import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolRunDetailVO;
 import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolRunVO;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
@@ -56,6 +58,12 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class GovSchemaPatrolController {
 
+    /**
+     * Upper bound on one detail page. Each row carries a detail JSON blob, so the
+     * client must never be able to request the whole run in a single response.
+     */
+    private static final int MAX_DETAIL_PAGE_SIZE = 200;
+
     @Resource
     private SchemaPatrolService patrolService;
 
@@ -69,7 +77,16 @@ public class GovSchemaPatrolController {
     @RequestAuth(GOV_DB_PAIR_MANAGE)
     @RequestMapping(value = "/govPatrol/runDetail", method = RequestMethod.POST)
     public ResWebData<?> runDetail(@Valid @RequestBody GovPatrolRunDetailFO fo, HttpServletRequest request) {
-        GovPatrolRunDetailVO data = patrolService.runDetail(fo.getRunId());
+        int size = Math.min(Math.max(fo.getSize(), 1), MAX_DETAIL_PAGE_SIZE);
+        int page = Math.max(fo.getPage(), 1);
+        GovPatrolRunDetailVO data = patrolService.runDetail(fo.getRunId(), page, size, fo.getPairId());
+        return ResWebDataUtils.buildSuccess(data);
+    }
+
+    @RequestAuth(GOV_DB_PAIR_MANAGE)
+    @RequestMapping(value = "/govPatrol/alignSql", method = RequestMethod.POST)
+    public ResWebData<?> alignSql(@Valid @RequestBody GovPatrolAlignSqlFO fo, HttpServletRequest request) {
+        GovPatrolAlignSqlVO data = patrolService.buildAlignSql(fo.getRunId(), fo.getPairId());
         return ResWebDataUtils.buildSuccess(data);
     }
 

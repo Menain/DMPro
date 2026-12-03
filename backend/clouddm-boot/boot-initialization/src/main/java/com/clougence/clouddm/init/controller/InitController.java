@@ -19,6 +19,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
+import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
@@ -37,8 +38,12 @@ import jakarta.annotation.Resource;
 
 /**
  * REST API for system initialization.
- * All endpoints are exposed while the system is in the Initial state and therefore bypass authentication.
+ * <p>
+ * Only registered by {@code InitApplication} (profile {@code init}). The normal console/alone
+ * application scans the init package too, so without this profile gate the setup endpoints
+ * (including admin reset and runtime secret prefill) would stay reachable after installation.
  */
+@Profile("init")
 @RestController
 @RequestMapping(value = DmControllerUrlPrefix.CONSOLE_PREFIX + "/init")
 public class InitController {

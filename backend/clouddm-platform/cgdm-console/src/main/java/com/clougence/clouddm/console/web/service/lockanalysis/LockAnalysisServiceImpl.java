@@ -29,6 +29,7 @@ import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.api.sidecar.session.execute.ResultList;
 import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
 import com.clougence.clouddm.base.metadata.ds.DataSourceType;
+import com.clougence.clouddm.console.web.component.auth.DmAuthServiceForBiz;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
 import com.clougence.clouddm.console.web.component.opsdiag.DiagOpts;
 import com.clougence.clouddm.console.web.component.opsdiag.DiagResultUtils;
@@ -37,14 +38,18 @@ import com.clougence.clouddm.console.web.component.opsdiag.DiagTimeoutException;
 import com.clougence.clouddm.console.web.component.opsdiag.OpsDiagnosticExecutor;
 import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
 import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
+import com.clougence.clouddm.console.web.global.i18n.I18nRdpMsgKeys;
 import com.clougence.clouddm.console.web.model.fo.lockanalysis.LockOverviewFO;
 import com.clougence.clouddm.console.web.model.vo.lockanalysis.LockOverviewVO;
 import com.clougence.clouddm.console.web.model.vo.lockanalysis.LockTrxVO;
 import com.clougence.clouddm.console.web.model.vo.lockanalysis.LockWaitVO;
 import com.clougence.clouddm.console.web.model.vo.session.SessionInstanceVO;
+import com.clougence.clouddm.console.web.util.RdpAuthUtils;
 import com.clougence.clouddm.platform.dal.access.DataSourceDal;
 import com.clougence.clouddm.platform.dal.model.LifeCycleState;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
+import com.clougence.clouddm.sdk.security.auth.AuthKind;
+import com.clougence.clouddm.sdk.security.auth.def.SecDataAuthLabel;
 import com.clougence.utils.StringUtils;
 
 import jakarta.annotation.Resource;
@@ -152,6 +157,22 @@ public class LockAnalysisServiceImpl implements LockAnalysisService {
     private DmDsConfigService        dmDsConfigService;
     @Resource
     private OpsDiagnosticExecutor    diagnosticExecutor;
+    @Resource
+    private DmAuthServiceForBiz      dmAuthServiceForBiz;
+
+    /**
+     * 锁等待/事务诊断会暴露其他用户的 SQL 与事务信息，只有拥有该数据源查询权限（或全局权限/主账号）
+     * 的账号才可见；无权限的数据源在实例列表中过滤，直接查询则拒绝。
+     */
+    private boolean canViewLocks(String puid, String uid, long dsId) {
+        try {
+            return dmAuthServiceForBiz.checkResPathChildrenWithoutError(puid, uid, dsId, AuthKind.DataSource, RdpAuthUtils.genEmptyResPath(),
+                SecDataAuthLabel.DM_DAUTH_QUERY);
+        } catch (Exception e) {
+            log.warn("lock analysis authorization check failed, uid={}, dsId={}", uid, dsId, e);
+            return false;
+        }
+    }
 
     // ==================================================================================
     // listInstances
@@ -165,7 +186,7 @@ public class LockAnalysisServiceImpl implements LockAnalysisService {
             return result;
         }
         for (DmDsDO dsDO : dsList) {
-            if (!isUsable(dsDO) || !SUPPORTED.contains(dsDO.getDataSourceType())) {
+            if (!isUsable(dsDO) || !SUPPORTED.contains(dsDO.getDataSourceType()) || !canViewLocks(puid, uid, dsDO.getId())) {
                 continue;
             }
             SessionInstanceVO vo = new SessionInstanceVO();
@@ -189,6 +210,9 @@ public class LockAnalysisServiceImpl implements LockAnalysisService {
     @Override
     public LockOverviewVO overview(String puid, String uid, LockOverviewFO fo) {
         DmDsDO dsDO = requireOwnedSupportedDs(puid, fo == null ? null : fo.getDsId());
+        if (!canViewLocks(puid, uid, dsDO.getId())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nRdpMsgKeys.AUTH_NO_AUTH_ERROR.name(), SecDataAuthLabel.DM_DAUTH_QUERY));
+        }
         DataSourceConfig dsConfig = dmDsConfigService.fetchDsConfigFromExists(dsDO.getId());
         LockOverviewVO vo = new LockOverviewVO();
         try {

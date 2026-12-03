@@ -66,6 +66,17 @@ public class RiskAssessorTest {
     }
 
     @Test
+    public void metadataRead_isLow() {
+        // DESC/DESCRIBE TABLE, SHOW COLUMNS/CREATE/INDEX ride along with a ticket's changes: they
+        // change nothing and touch no rows. Without an explicit case they fell through to the
+        // MEDIUM catch-all, which would have made every read-only companion raise the ticket's grade.
+        RiskAssessment ra = RiskAssessor.assess(
+            List.of(types(SplitQueryType.METADATA)),
+            null, null, defaultConfig(), "dev", "MySQL", Collections.emptyList());
+        assertEquals(RiskLevel.LOW, ra.getLevel());
+    }
+
+    @Test
     public void insert100Rows_isLow() {
         // INSERT INTO t VALUES(...)(100行) → LOW
         RiskAssessment ra = RiskAssessor.assess(

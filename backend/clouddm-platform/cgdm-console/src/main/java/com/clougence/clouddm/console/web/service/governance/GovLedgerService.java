@@ -18,7 +18,11 @@ package com.clougence.clouddm.console.web.service.governance;
 import java.util.List;
 
 import com.clougence.clouddm.console.web.model.fo.prodrelease.GovLedgerDetailFO;
+import com.clougence.clouddm.console.web.model.fo.prodrelease.GovLedgerExcludeFO;
+import com.clougence.clouddm.console.web.model.fo.prodrelease.GovLedgerExclusionQueryFO;
+import com.clougence.clouddm.console.web.model.fo.prodrelease.GovLedgerRestoreFO;
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2GroupVO;
+import com.clougence.clouddm.console.web.model.vo.prodrelease.GovLedgerExclusionVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.GovLedgerTicketVO;
 
 /**
@@ -41,4 +45,20 @@ public interface GovLedgerService {
      * Get all statement group details for a ticket across every pre-release db (read-only, no auth).
      */
     List<GovTicketV2GroupVO> detail(String puid, GovLedgerDetailFO fo);
+
+    /**
+     * Remove a ticket from the change ledger so it can no longer be offered to, or merged
+     * into, a production release. Used when the change has already been executed on PROD
+     * out-of-band and a replay would be a duplicate execution.
+     * <p>
+     * Only an administrator (primary account or maintainer) may act; the ticket must
+     * currently be a ledger candidate and must not already be merged into a release.
+     */
+    void exclude(String puid, String uid, boolean administrator, GovLedgerExcludeFO fo);
+
+    /** Put an excluded ticket back into the ledger. Same administrator gate as {@link #exclude}. */
+    void restore(String puid, String uid, boolean administrator, GovLedgerRestoreFO fo);
+
+    /** Active exclusions, newest first, for the restore surface. */
+    List<GovLedgerExclusionVO> listExclusions(String puid, GovLedgerExclusionQueryFO fo);
 }

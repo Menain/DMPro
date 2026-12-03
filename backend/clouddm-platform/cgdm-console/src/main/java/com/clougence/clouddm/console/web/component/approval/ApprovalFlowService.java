@@ -51,7 +51,7 @@ public interface ApprovalFlowService {
 
     void failTicket(long ticketId, String statusMessage, String puid);
 
-    void cancelTicket(String puid, long ticketId, String statusMessage);
+    void cancelTicket(String puid, String uid, long ticketId, String statusMessage);
 
     void approvalTicket(String puid, String uid, RdpApprovalFO fo);
 

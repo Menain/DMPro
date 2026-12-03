@@ -123,6 +123,18 @@ public final class RecoveryTypeInferrer {
         SplitQueryType.DROP_COLUMN.name(),
         SplitQueryType.TRUNCATE_COLUMN.name());
 
+    /**
+     * The statements that actually write data — the only ones a rollback can undo. SELECT is
+     * graded as DML by the ticket-entry classification (it is the DML/DQL family a ticket may
+     * carry), so {@code changeType == DML} no longer implies a change happened; arm 5 needs
+     * this list to keep "failure rolls back automatically, no residue" off a read-only unit.
+     */
+    private static final Set<String> WRITE_STMT_TYPES = Set.of(
+        SplitQueryType.INSERT.name(),
+        SplitQueryType.UPDATE.name(),
+        SplitQueryType.DELETE.name(),
+        SplitQueryType.MERGE.name());
+
     private RecoveryTypeInferrer() {
     }
 
@@ -335,7 +347,31 @@ public final class RecoveryTypeInferrer {
         ChangeType merged = mergeChangeTypes(groups);
         boolean platformTransactional = groups != null && groups.stream()
             .filter(java.util.Objects::nonNull).noneMatch(g -> Boolean.FALSE.equals(g.getPlatformTransactional()));
-        if (merged == ChangeType.DML && !hasBatch && !hasGhost && platformTransactional) {
+        // A unit that only reads has nothing for a transaction to roll back. The grade is approval
+        // material ("failure rolls back automatically, no residue"), so a pure-SELECT ticket must
+        // not carry it — but only STATED evidence downgrades the arm: a group whose statement
+        // types are absent (stock rows, unparsable sets) keeps the historical DML inference rather
+        // than being graded UNSPECIFIED by silence.
+        boolean writeGradeable = false;
+        boolean hasWrite = false;
+        if (groups != null) {
+            for (Group g : groups) {
+                if (g == null || g.getStatementTypes() == null) {
+                    continue;
+                }
+                for (String type : g.getStatementTypes()) {
+                    if (StringUtils.isBlank(type)) {
+                        continue;
+                    }
+                    writeGradeable = true;
+                    if (WRITE_STMT_TYPES.contains(type)) {
+                        hasWrite = true;
+                    }
+                }
+            }
+        }
+        if (merged == ChangeType.DML && !hasBatch && !hasGhost && platformTransactional
+            && (!writeGradeable || hasWrite)) {
             return RecoveryType.TRANSACTION;
         }
 

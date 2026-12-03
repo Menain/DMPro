@@ -30,9 +30,27 @@ public interface DmGovSchemaPatrolItemMapper extends BaseMapper<DmGovSchemaPatro
     int batchInsert(@Param("rows") List<DmGovSchemaPatrolItemDO> rows);
 
     /**
-     * Find all items for a run, ordered by pair_id then table_name.
+     * One page of items for a run, ordered by pair_id then table_name.
+     * {@code pairId} narrows the page to one db mapping; null means the whole run.
      */
-    List<DmGovSchemaPatrolItemDO> queryByRunId(@Param("runId") long runId);
+    List<DmGovSchemaPatrolItemDO> queryByRunIdPage(@Param("runId") long runId, @Param("pairId") Long pairId,
+                                                   @Param("offset") int offset, @Param("pageSize") int pageSize);
+
+    /**
+     * Total number of items for a run (or one of its db mappings), for the detail pager.
+     */
+    long countByRunId(@Param("runId") long runId, @Param("pairId") Long pairId);
+
+    /**
+     * The db mappings that actually produced items in this run, for the detail filter.
+     */
+    List<DmGovSchemaPatrolItemDO> queryPairsByRunId(@Param("runId") long runId);
+
+    /**
+     * Rows needed to assemble the PRE→PROD alignment script, ordered
+     * CREATE → ALTER → DROP and then by pair / table name.
+     */
+    List<DmGovSchemaPatrolItemDO> queryAlignSql(@Param("runId") long runId, @Param("pairId") Long pairId);
 
     /**
      * Delete all items for runs older than the keep threshold.

@@ -60,6 +60,7 @@ import com.clougence.clouddm.console.web.component.governance.TicketSegment;
 import com.clougence.clouddm.console.web.component.opsdiag.DiagOpts;
 import com.clougence.clouddm.console.web.component.opsdiag.DiagTimeoutException;
 import com.clougence.clouddm.console.web.component.opsdiag.OpsDiagnosticExecutor;
+import com.clougence.clouddm.console.web.service.security.AuditService;
 import com.clougence.clouddm.console.web.service.asyntask.AsyncTaskServiceService;
 import com.clougence.clouddm.console.web.service.dmlbatch.DmlBatchEffectiveParams;
 import com.clougence.clouddm.console.web.service.dmlbatch.DmlBatchService;
@@ -244,6 +245,7 @@ public class DmlBatchAsyncTaskTest {
         when(rewriteSpi.rewriteToBatchRange(anyString(), anyString(), any(), any())).thenReturn(RANGE_SQL);
 
         ReflectionTestUtils.setField(diagnosticExecutor, "queryService", queryService);
+        ReflectionTestUtils.setField(diagnosticExecutor, "auditService", mock(AuditService.class));
         ReflectionTestUtils.setField(diagnosticExecutor, "dmDsConfigService", dmDsConfigService);
         ReflectionTestUtils.setField(task, "asyncTaskServiceService", asyncTaskServiceService);
         ReflectionTestUtils.setField(task, "dsDal", dsDal);

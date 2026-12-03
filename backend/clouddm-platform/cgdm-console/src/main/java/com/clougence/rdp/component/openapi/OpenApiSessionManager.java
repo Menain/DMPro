@@ -16,6 +16,8 @@
 package com.clougence.rdp.component.openapi;
 
 import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -111,8 +113,10 @@ public class OpenApiSessionManager implements HandlerInterceptor {
 
         String sk = CryptService.INSTANCE.decryptUseDefaultKeyAndSalt(userDO.getSecretKey());
 
-        // Hard-cut 5-parameter signature (D3): Timestamp + BodyDigest join the signed
-        // set. Old 3-parameter signatures are missing Timestamp/BodyDigest and are
+        // Hard-cut 7-parameter signature (D3 + D4): Timestamp + BodyDigest join the signed
+        // set, and HttpMethod + Path bind it to the concrete route — both sides derive the
+        // latter two from the actual request, so a captured signature cannot be replayed
+        // against a different method or endpoint. Old signatures are missing params and are
         // rejected by the COMMON_PARAMS_HAS_EMTPY guard above (no compatibility branch).
         Map<String, String> paramToSign = new HashMap<>();
         paramToSign.put("SignatureMethod", signatureMethod);
@@ -120,11 +124,13 @@ public class OpenApiSessionManager implements HandlerInterceptor {
         paramToSign.put("AccessKeyId", ak);
         paramToSign.put("Timestamp", timestamp);
         paramToSign.put("BodyDigest", bodyDigest);
+        paramToSign.put("HttpMethod", request.getMethod());
+        paramToSign.put("Path", request.getRequestURI());
 
         String paramStr = OpenApiSigner.composeStringToSign(paramToSign);
         String regenSignature = OpenApiSigner.signString(paramStr, sk);
 
-        if (!signature.equals(regenSignature)) {
+        if (!MessageDigest.isEqual(signature.getBytes(StandardCharsets.UTF_8), regenSignature.getBytes(StandardCharsets.UTF_8))) {
             responseSystemError(response, SIGNATURE_ERROR);
             return false;
         }
@@ -144,6 +150,12 @@ public class OpenApiSessionManager implements HandlerInterceptor {
         }
 
         if (!OpenApiSigner.bodyDigestMatches(bodyDigest, body)) {
+            responseSystemError(response, SIGNATURE_ERROR);
+            return false;
+        }
+
+        if (!SignatureNonceGuard.accept("openapi", ak, signatureNonce)) {
+            log.warn("[OpenApiAuth] replay detected, uid={}, nonce={}", userDO.getUid(), signatureNonce);
             responseSystemError(response, SIGNATURE_ERROR);
             return false;
         }

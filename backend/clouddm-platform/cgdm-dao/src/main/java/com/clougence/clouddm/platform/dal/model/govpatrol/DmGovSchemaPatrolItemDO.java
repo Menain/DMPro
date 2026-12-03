@@ -65,4 +65,7 @@ public class DmGovSchemaPatrolItemDO {
     private String explainRef;
 
     private String detailJson;
+
+    /** DDL that aligns the PRE side to the PROD side; null when it could not be generated. */
+    private String ddlSql;
 }

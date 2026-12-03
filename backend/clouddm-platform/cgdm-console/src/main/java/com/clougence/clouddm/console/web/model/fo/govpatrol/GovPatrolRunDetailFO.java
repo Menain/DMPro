@@ -26,4 +26,16 @@ public class GovPatrolRunDetailFO {
 
     @NotNull
     private Long runId;
+
+    /** 1-based page index over the run's diff items. */
+    private int  page = 1;
+
+    /**
+     * Page size for the diff items. Capped server-side: a run can hold hundreds of
+     * thousands of rows, each with a detail JSON blob.
+     */
+    private int  size = 50;
+
+    /** Narrows the items to one db mapping; null/absent means the whole run. */
+    private Long pairId;
 }

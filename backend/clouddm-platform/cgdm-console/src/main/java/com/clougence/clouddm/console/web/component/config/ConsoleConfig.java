@@ -45,10 +45,14 @@ public class ConsoleConfig {
     @Value("${clouddm.consolejob.engine.async.dock_size:40}")
     protected int          asyncTaskDockSize;
 
-    @Value("${clouddm.upgrade.server:server.cdmgr.com}")
+    @Value("${clouddm.upgrade.server:sql.redbearai-inc.com}")
     private String         upgradeServer;
-    @Value("${clouddm.report.server:server.cdmgr.com}")
+    @Value("${clouddm.report.server:sql.redbearai-inc.com}")
     private String         reportServer;
+    @Value("${clouddm.report.enabled:true}")
+    private boolean        reportEnabled;
+    @Value("${clouddm.upgrade.enabled:true}")
+    private boolean        upgradeEnabled;
 
     // for rsocket
     @Value("${clouddm.rsocket.dns:clouddm_console}")

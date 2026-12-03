@@ -11,6 +11,12 @@ services:
       MYSQL_DATABASE: cdmgr
       MYSQL_ROOT_PASSWORD: 123456
     command: [ "mysqld", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--default-time-zone=+08:00" ]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
 
   dm_console:
     image: __IMAGE_PREFIX__-console:__IMAGE_TAG__
@@ -20,7 +26,8 @@ services:
       - "8222:8222"
       - "8008:8008"
     depends_on:
-      - dm_mysql
+      dm_mysql:
+        condition: service_healthy
     volumes:
       - cgdm_console_conf:/root/cgdm/console/conf
       - cgdm_console_logs:/root/cgdm/console/logs
@@ -36,6 +43,21 @@ services:
       DB_DATABASE: cdmgr
       DB_USERNAME: root
       DB_PASSWORD: 123456
+      # Browser origins allowed to call the API; use the real domain in production.
+      CONSOLE_CROSS_ORIGINS: "*"
+      CLOUDDM_REPORT_ENABLED: "false"
+      CLOUDDM_UPGRADE_ENABLED: "false"
+    healthcheck:
+      # 200 = 就绪；404 = 初始化/升级向导模式；503 = 元数据库不可达。
+      # 集群版元数据库是独立容器，重启 Console 修不好 DB 故障，还会形成重启循环，
+      # 因此只有 HTTP 完全不可达（进程卡死/死锁）才算不健康。
+      test: ["CMD-SHELL", "c=$$(curl -s -o /dev/null -m 4 -w '%{http_code}' http://127.0.0.1:8222/healthcheck); case \"$$c\" in 200|404|503) exit 0 ;; *) exit 1 ;; esac"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
+    labels:
+      autoheal: "true"
 
   dm_sidecar:
     image: __IMAGE_PREFIX__-sidecar:__IMAGE_TAG__
@@ -54,6 +76,28 @@ services:
       DM_CLIENT_WSN: "wsn582nm54ca045p014288w6e919ec6294m430h427619v64g0pyqzcjb5040q3f"
       APP_SERVE_NAME: dm_console
       APP_SERVE_PORT: 8008
+    healthcheck:
+      # Sidecar 没有业务 HTTP 控制器，只看端口能否建立连接：能连上即进程存活。
+      test: ["CMD-SHELL", "curl -s -o /dev/null -m 4 http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    labels:
+      autoheal: "true"
+
+  # Compose 本身不会因 unhealthy 重启容器，由这个 watchdog 执行。
+  # 镜像需能从部署环境访问；内网请替换为内部仓库中的同一镜像。
+  autoheal:
+    image: willfarrell/autoheal:1.2.0
+    container_name: cgdm-autoheal
+    restart: always
+    environment:
+      AUTOHEAL_CONTAINER_LABEL: autoheal
+      AUTOHEAL_INTERVAL: "30"
+      AUTOHEAL_START_PERIOD: "300"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
 
 volumes:
   cgdm_console_conf:

@@ -22,6 +22,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -44,10 +45,12 @@ import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.api.sidecar.session.execute.ResultList;
 import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
 import com.clougence.clouddm.base.metadata.ds.DataSourceType;
+import com.clougence.clouddm.console.web.component.auth.DmAuthServiceForBiz;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.component.execute.QueryService;
 import com.clougence.clouddm.console.web.component.opsdiag.OpsDiagnosticExecutor;
+import com.clougence.clouddm.console.web.service.security.AuditService;
 import com.clougence.clouddm.console.web.model.fo.session.SessionKillFO;
 import com.clougence.clouddm.console.web.model.fo.session.SessionListFO;
 import com.clougence.clouddm.console.web.model.vo.session.DbSessionListVO;
@@ -162,9 +165,13 @@ public class SessionManageServiceImplTest {
         when(dsDal.dsMapper()).thenReturn(dsMapper);
 
         ReflectionTestUtils.setField(diagnosticExecutor, "queryService", queryService);
+        ReflectionTestUtils.setField(diagnosticExecutor, "auditService", mock(AuditService.class));
         ReflectionTestUtils.setField(service, "dsDal", dsDal);
         ReflectionTestUtils.setField(service, "dmDsConfigService", dmDsConfigService);
         ReflectionTestUtils.setField(service, "diagnosticExecutor", diagnosticExecutor);
+        DmAuthServiceForBiz authServiceForBiz = mock(DmAuthServiceForBiz.class);
+        when(authServiceForBiz.checkResPathChildrenWithoutError(eq(PUID), eq(UID), anyLong(), any(), any(), any())).thenReturn(true);
+        ReflectionTestUtils.setField(service, "dmAuthServiceForBiz", authServiceForBiz);
 
         // default fixtures: owned MySQL datasource + its config
         when(dsMapper.listByOwnerAndIds(eq(PUID), any())).thenReturn(List.of(ds(DataSourceType.MySQL, LifeCycleState.CREATED)));

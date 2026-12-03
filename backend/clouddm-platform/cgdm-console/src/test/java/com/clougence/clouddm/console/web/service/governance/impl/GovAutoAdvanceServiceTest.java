@@ -107,7 +107,7 @@ public class GovAutoAdvanceServiceTest {
 
         service = impl;
 
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(Collections.emptyList());
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(Collections.emptyList());
     }
 
     private GovAutoAdvanceServiceImpl impl;
@@ -117,7 +117,7 @@ public class GovAutoAdvanceServiceTest {
     @Test
     public void advance_nonGovernanceTicket_skippedNoGovQueries() {
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_QUERY, null, ApprovalStatus.WAIT_APPROVAL);
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
 
         service.advancePreTickets();
@@ -129,7 +129,7 @@ public class GovAutoAdvanceServiceTest {
     @Test
     public void advance_v2PreDdlButNotWaitApproval_skipped() {
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_CHANGE, "PRE_DDL", ApprovalStatus.RUNNING);
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
 
         service.advancePreTickets();
@@ -141,7 +141,7 @@ public class GovAutoAdvanceServiceTest {
     public void advance_v2ProdDml_notAutoAdvanced() {
         // PROD_DML tickets are NOT auto-advanced (human approval required)
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_CHANGE, "PROD_DML", ApprovalStatus.WAIT_APPROVAL);
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
 
         service.advancePreTickets();
@@ -153,7 +153,7 @@ public class GovAutoAdvanceServiceTest {
     public void advance_oldGovernanceTicketWithoutTicketType_skipped() {
         // Old tickets (no ticketType — e.g. legacy governance or pre-v2) must not be advanced by the v2 filter
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_CHANGE, null, ApprovalStatus.WAIT_APPROVAL);
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
 
         service.advancePreTickets();
@@ -165,7 +165,7 @@ public class GovAutoAdvanceServiceTest {
     public void advance_v2PreDdl_dml_advancedWithCorrectConfig() {
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_CHANGE, "PRE_DDL", ApprovalStatus.WAIT_APPROVAL);
         ticket.setRawSql("INSERT INTO foo VALUES (1)");
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
         setupSubmitEvent(ChangeType.DML);
 
@@ -202,7 +202,7 @@ public class GovAutoAdvanceServiceTest {
     public void advance_v2PreDdl_ddl_advancedWithCorrectConfig() {
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_CHANGE, "PRE_DDL", ApprovalStatus.WAIT_APPROVAL);
         ticket.setRawSql("CREATE TABLE foo (id INT)");
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
         setupSubmitEvent(ChangeType.DDL);
 
@@ -219,7 +219,7 @@ public class GovAutoAdvanceServiceTest {
     public void advance_v2PreDdl_mixed_advancedWithCorrectConfig() {
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_CHANGE, "PRE_DDL", ApprovalStatus.WAIT_APPROVAL);
         ticket.setRawSql("CREATE TABLE foo; INSERT INTO foo VALUES (1)");
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
         setupSubmitEvent(ChangeType.MIXED);
 
@@ -234,7 +234,7 @@ public class GovAutoAdvanceServiceTest {
     @Test
     public void advance_stateMachineMismatchDuringAdvance_noCrash() {
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_CHANGE, "PRE_DDL", ApprovalStatus.WAIT_APPROVAL);
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
         setupSubmitEvent(ChangeType.DML);
 
@@ -258,7 +258,7 @@ public class GovAutoAdvanceServiceTest {
         ticket.setPrimaryUid(PUID);
         ticket.setTicketInfo(null);
 
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
 
         service.advancePreTickets();
@@ -314,7 +314,7 @@ public class GovAutoAdvanceServiceTest {
         ReflectionTestUtils.setField(impl, "govTicketV2Service", govTicketV2Service);
 
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_CHANGE, "PRE_DDL", ApprovalStatus.WAIT_APPROVAL);
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
         setupSubmitEvent(ChangeType.MIXED);
 
@@ -365,7 +365,7 @@ public class GovAutoAdvanceServiceTest {
         mo.setGhostRouteFlags(List.of(true));
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_CHANGE, "PRE_DDL", ApprovalStatus.WAIT_APPROVAL);
         ticket.setTicketInfo(JsonUtils.toJson(mo));
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
         setupSubmitEvent(ChangeType.DDL);
 
@@ -388,7 +388,7 @@ public class GovAutoAdvanceServiceTest {
         // Legacy SUBMIT events carry no changeType: derive MIXED from DDL+DML group prechecks (non-transactional)
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_CHANGE, "PRE_DDL", ApprovalStatus.WAIT_APPROVAL);
         ticket.setRawSql("CREATE TABLE foo; INSERT INTO foo VALUES (1)");
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
         DmDbChangeEventDO legacyEvent = new DmDbChangeEventDO();
         legacyEvent.setEventType(GovEventType.SUBMIT.name());

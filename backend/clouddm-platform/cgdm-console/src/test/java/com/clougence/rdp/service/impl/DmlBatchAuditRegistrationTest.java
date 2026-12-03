@@ -126,17 +126,16 @@ public class DmlBatchAuditRegistrationTest {
 
     @Test
     public void dmGhostExecLabel_widenedToDdlDml_threeFilesInSync() throws Exception {
-        // 裁决 #15 connected obligation: ONLY the display copy changed — the key name
-        // (AUTH_KEY_DM_GHOST_EXEC), the @AuthLabel registration face and every authorization
-        // relation are untouched (the key-existence assertion IS the zero-touch proof)
+        // The three files must stay in sync. The "Include: Space Usage View" suffix was dropped
+        // when the space endpoints became login-only — DM_GHOST_EXEC no longer cascades into it.
         String zh = loadUtf8("META-INF/rdp/sdk/i18n/dm-auth-label_zh_CN.properties")
             .getProperty("AUTH_KEY_DM_GHOST_EXEC");
         String en = loadUtf8("META-INF/rdp/sdk/i18n/dm-auth-label_en_US.properties")
             .getProperty("AUTH_KEY_DM_GHOST_EXEC");
         String def = loadUtf8("META-INF/rdp/sdk/i18n/dm-auth-label.properties")
             .getProperty("AUTH_KEY_DM_GHOST_EXEC");
-        assertEquals("无锁变更执行(DDL/DML,包含:空间占用查看权限)", zh);
-        assertEquals("Lock-free Change Execute (DDL/DML, Include: Space Usage View)", en);
+        assertEquals("无锁变更执行(DDL/DML)", zh);
+        assertEquals("Lock-free Change Execute (DDL/DML)", en);
         assertEquals("en and default must stay in sync", en, def);
     }
 

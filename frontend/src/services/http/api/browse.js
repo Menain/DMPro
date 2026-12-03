@@ -6,6 +6,7 @@ export const browseApi = {
 
   dmBrowseActionsGenAction: '/api/entry/browse/actions/genAction',
   dmBrowseActionsDoAction: '/api/entry/browse/actions/doAction',
+  dmBrowseActionsNodeAuths: '/api/entry/browse/actions/nodeAuths',
   dmBrowseActionsInstanceRemark: '/api/entry/browse/actions/instanceRemark',
   dmBrowseActionsInstanceDelete: '/api/entry/browse/actions/instanceDelete',
   dmBrowseActionsRequestScript: '/api/entry/browse/actions/requestScript',

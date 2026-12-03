@@ -62,7 +62,8 @@ public final class MyExecutionUnitPlanner {
             order++;
             List<Integer> tokens = tokenTypes(script, order);
             String control = transactionControl(tokens, script, order);
-            validateStatement(script, tokens, control, order);
+            // 已开启的事务单元内，语句由 Worker 在同一连接上顺序执行，读取会话状态是确定的。
+            validateStatement(script, tokens, control, order, transaction != null);
             if ("BEGIN".equals(control)) {
                 if (transaction != null) {
                     throw rejection("NESTED_TRANSACTION", script, order);
@@ -146,7 +147,8 @@ public final class MyExecutionUnitPlanner {
         return null;
     }
 
-    private void validateStatement(SplitScript script, List<Integer> tokens, String control, int order) {
+    private void validateStatement(SplitScript script, List<Integer> tokens, String control, int order,
+                                   boolean insideTransaction) {
         Set<SplitQueryType> types = script.getType();
         if (types == null || types.isEmpty() || types.contains(SplitQueryType.UNKNOWN)) {
             throw rejection("UNKNOWN_STATEMENT", script, order);
@@ -154,13 +156,17 @@ public final class MyExecutionUnitPlanner {
         if (types.stream().anyMatch(PROCEDURAL_TYPES::contains)) {
             throw rejection("PROCEDURAL_STATEMENT", script, order);
         }
-        if (types.stream().anyMatch(SESSION_TYPES::contains) || hasSessionFunction(tokens)
-            || tokens.contains(MySqlLexer.SQL_CALC_FOUND_ROWS) || tokens.contains(MySqlLexer.LOCAL_ID)
-            || tokens.contains(MySqlLexer.GLOBAL_ID) || tokens.get(0) == MySqlLexer.SET
-            || tokens.get(0) == MySqlLexer.USE || tokens.get(0) == MySqlLexer.LOCK
+        if (types.stream().anyMatch(SESSION_TYPES::contains) || tokens.contains(MySqlLexer.SQL_CALC_FOUND_ROWS)
+            || tokens.contains(MySqlLexer.LOCAL_ID) || tokens.contains(MySqlLexer.GLOBAL_ID)
+            || tokens.get(0) == MySqlLexer.SET || tokens.get(0) == MySqlLexer.USE || tokens.get(0) == MySqlLexer.LOCK
             || tokens.get(0) == MySqlLexer.UNLOCK
             || (tokens.get(0) == MySqlLexer.CREATE || tokens.get(0) == MySqlLexer.DROP)
                 && tokens.size() > 1 && tokens.get(1) == MySqlLexer.TEMPORARY) {
+            throw rejection("SESSION_DEPENDENCY", script, order);
+        }
+        // 会话函数读的是同一连接上刚执行语句的副作用：事务单元内 BEGIN..COMMIT 与语句共享一个会话，
+        // 其取值确定可复现；独立语句单元则可能在重试时换到新会话，值会变成 0/NULL，必须拒绝。
+        if (!insideTransaction && hasSessionFunction(tokens)) {
             throw rejection("SESSION_DEPENDENCY", script, order);
         }
         if (control == null && types.contains(SplitQueryType.TRANSACTION)) {

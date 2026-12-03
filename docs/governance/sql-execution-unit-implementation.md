@@ -64,6 +64,13 @@ PRE 与 PROD 分别保存执行事实。台账及发布快照保留完整最终 
 
 首版 MySQL 简单 BEGIN/BEGIN WORK/START TRANSACTION 到 COMMIT/ROLLBACK。嵌套、不闭合、孤立结束、AND CHAIN、XA、保存点、SET autocommit、过程块及无法恢复的会话依赖明确拒绝。事务内隐式提交 DDL、无法证明事务能力的表拒绝执行；触发器副作用无法确认回滚时进入 UNKNOWN。
 
+会话依赖按"能否在同一连接上复现"分档（`MyExecutionUnitPlanner.validateStatement`）：
+
+- 事务单元内允许 `LAST_INSERT_ID()`、`ROW_COUNT()`、`FOUND_ROWS()` 等会话函数。BEGIN..COMMIT 与中间语句由 Worker 在同一 `SessionAgent` 上顺序执行，失败时整个单元在新 attempt 上整段重跑，不会从中间语句续跑，取值可复现。
+- 独立语句单元内继续拒绝：单元粒度是锁定与重派发的单位，重试可能落到新会话，取到的会是 0/NULL。
+- 事务结束后（已 COMMIT）再读会话函数仍拒绝，跨单元没有会话保证。
+- `SET`（含 `SET NAMES`/`SET SESSION`/`autocommit`）、`USE`、`LOCK TABLES`、`CREATE/DROP TEMPORARY TABLE`、`@var` 读写、`SQL_CALC_FOUND_ROWS`、`@@local/global` 一律拒绝，即使写在事务里：这些改的是连接级状态，Worker 在单元开始时会 `setAutoCommit(true)`，临时表与库切换也无法跨单元保持。前导 `SET @x = <字面量>` 仍由会话声明展开器改写成字面量，不属于本档。
+
 Console、Worker、SDK、MySQL SQL 插件和前端需配套升级。新 RPC 与旧派发协议隔离；旧 Worker 不会按全文执行模型 2。新增 migration 创建执行计划、版本、尝试、核实表，历史 migration 保持不变。
 
 迁移启动、真实 MySQL 提交/回滚/断连、钉钉新审批轮次、不同权限账号和匿名链接页面，由用户验收。代码测试使用 mock，不执行真实业务 SQL。
@@ -284,6 +291,46 @@ Console、Worker、SDK、MySQL SQL 插件和前端需配套升级。新 RPC 与�
 
 已通过 `SqlUnitJobTest`（31 个用例）、`SqlUnitJobAdapterTest` 与 `SqlExecutionStateServiceTest`（共 50 个用例）、`ticketDetail.spec.js`（45 个用例）与 eslint，均 0 失败。
 
+## 只读元数据语句随工单执行（2026-11-19）
+
+`desc TABLE t` 提交到工单后执行失败，详情页却一条语句都没标红。根因是解析层把 `DESCRIBE` 当成 `SELECT`：`fullDescribeStatement` 落成 `#describeTable`，该节点不带 select 子树，但语句类型被判成 `SELECT`，于是 `prepare()` 走进 `hasQueryType(SELECT)` 的改写/血缘分支，`query()` 在拿到空 select 节点后抛异常。此时事务回滚，没有任何单元被领取执行，`markLostAttempt` / `confirmAttemptStopped` 只看 `attempt.getCurrentUnitId() != null` 的单元，结果全部单元停在 `PENDING`，前端自然无从标红。
+
+同时发现 V2 预检根本没有语句类型门禁：普通 `SELECT` 也能过预检进入派发，而 `SqlUnitJobAdapter.prepare` 又会跳过 `REWRITE`，一条 `SELECT * FROM 大表` 会无上限地拉数据。这轮一并收口。
+
+准入规则：
+
+- 工单只接受三类语句——DDL、DML、`METADATA` 类只读语句。其余一律在预检第一步拒绝（`GOV_STMT_TYPE_UNSUPPORTED`），包括普通 `SELECT`（查询不是变更）、会话/事务控制、权限读取（`SHOW GRANTS`）与性能/日志读取（`SHOW PROCESSLIST`）。
+- 只读元数据语句必须与 DDL/DML 同单，“至少一条变更”的规则保持不变；单独一条只读元数据构成的工单按 `GOV_TICKET_V2_CHANGE_REQUIRED` 拒绝，否则工单就变成借变更流程跑查询。该拒绝刻意只对 `hasMetadataRead` 生效：完全无法分类的语句仍走原有的 fail-closed HIGH 评级，不被升级成新的拒绝分支。
+
+实现要点：
+
+- `SplitQueryType` 在 `METADATA` 之后新增 `PRIVILEGE_READ`。`MySplitVisitor.visitShowPrivileges` / `visitShowGrants` 归到 `PRIVILEGE_READ`；`visitFullDescribeStatement` 在没有 select 子句时归 `METADATA`。这样“放行全部 METADATA”不会顺带放行 `SHOW GRANTS`。
+- `GovStmtSplitServiceImpl` 增加准入判断与 `isMetadataReadType`；`GovStmtRow` 新增 `readOnly`，元数据语句行的 `changeType` 为空、`readOnly` 为真，详情页据此不把它算进 DDL/DML 计数。
+- `groupCarriesSessionState` 跳过 `METADATA`：只读元数据不改变会话状态，不该把整组 DML 从 `ROUTE_DML_BATCH` 降级成直连。
+- `RiskAssessor` 增加 `case METADATA: return LOW`，否则只读伴随语句会落进 MEDIUM 兜底，把整张工单的评级抬高一档。
+- 执行侧：`SqlUnitJobAdapter` 把分析包进私有 `analyze(...)`，失败时抛新建的 `SqlUnitPreparationException`（携带 `unitId` 与 `statementOrder`）；`AutoExecServiceImpl` 在 V2 分支上按该异常类型走 `SqlExecutionStateService.failUndispatchedUnit`，把“派发前就失败”的单元直接记为 `FAILED` 并在详情页标出——这正是本次现象里缺失的一环。`AutoExecScheduleService` 只补日志，不改控制流。
+- 新增 i18n key `GOV_STMT_TYPE_UNSUPPORTED`、`GOV_TICKET_V2_CHANGE_REQUIRED`，三份 `msg*.properties` 同步。
+
+已通过 `GovStmtSplitServiceImplTest`、`DmlBatchRoutePrecheckTest`（共 52 个用例）、`RiskAssessorTest`、`SqlExecutionStateServiceTest`（43 个用例，含新增的 `undispatchedPreparationFailureMarksTheExactUnitFailed` 与 `undispatchedFailureIsIgnoredOnceTheWorkerAlreadyRegistered`）以及整个 `com.clougence.clouddm.console.web.*` 测试树（2155 个用例），均 0 失败。同一轮还修复了 `SqlExecutionFlowIntegrationTest` 自 2bc69262 起就存在的失效桩：修订链路走的是 `parseReplacement(dsId, sql, units)` 而非 `parse(dsId, sql)`，旧桩没覆盖导致 `revised` 为 null。
+
+## 工单准入放行 SELECT 与事务控制（2026-11-19）
+
+上一节把工单准入收窄成「DDL / DML / METADATA 只读」三类，普通 `SELECT` 和事务控制语句被拒，报 `GOV_STMT_TYPE_UNSUPPORTED`。实际使用中这两类被无差别挡掉并不符合预期：只读查询也要走审批留痕，`BEGIN; … COMMIT;` 更是执行单元规划里合法的一等结构。这轮按此调整准入口径。
+
+准入规则：
+
+- `SELECT` 归入 DML/DQL 家族（`GovStmtSplitServiceImpl.isDmlType` 现在把 `SELECT` 与 `INSERT/UPDATE/DELETE/MERGE` 并列）。这与 `RiskAssessor.isDmlType` 一直以来的统计口径一致——此前两份分类各写一套、结论相反，是本次矛盾的根源。纯 `SELECT` 的工单 `changeType` 因此判为 `DML`，可以独立成单走正常审批流程。
+- 事务控制（`BEGIN` / `COMMIT` / `ROLLBACK`）在预检的类型门禁里单独放行，不再落到拒绝分支。放行的前提是规划器已经做过结构校验：成对、不嵌套、事务体内只允许 DML/DQL。单独一条 `BEGIN; COMMIT;` 不构成工单，仍按 `GOV_TICKET_V2_CHANGE_REQUIRED` 拒绝——该拒绝现在同时覆盖 `hasMetadataRead` 与 `hasTransactionControl` 两种形态。
+- 仍然拒绝的：会话控制（`SET` / `USE` / `LOCK TABLES`）、权限读取（`SHOW GRANTS`）、性能与日志读取（`SHOW PROCESSLIST`）以及各管理类语句。
+
+实现要点：
+
+- `SELECT` 进入 DML 家族后，`groupCarriesSessionState` 必须保持对它的独立判断：分批的每一跳都在新会话里执行，而 `SELECT ... INTO @v` 能把会话状态带到下一条语句，所以含 `SELECT` 的组仍然放弃 `DML_BATCH` 路由、整组退化为直连（`ROUTE_DIRECT_GROUP_SESSION_STATE`）。"changeType 是什么"和"这条语句能不能携带会话状态"是两个问题，代码里分开表达。
+- `RecoveryTypeInferrer` 的 arm 5 增加写语句判据：`changeType == DML` 不再推出"事务执行、失败自动回滚"，还要该组至少存在 `INSERT/UPDATE/DELETE/MERGE` 之一。纯查询工单落到 `UNSPECIFIED`（诚实未评级），不再承诺一个只读单元不具备的回滚能力。该判据只认已声明的类型集合，类型信号缺失的存量组保持原有推断，不会被沉默降级。
+- i18n `GOV_STMT_TYPE_UNSUPPORTED` 三份文案同步改为"DDL、DML（含 SELECT 查询）、事务控制以及表结构查询类只读语句"。
+
+已通过 `GovStmtSplitServiceImplTest`（14）、`RecoveryTypeInferTest`（47）、`RiskAssessorTest`（38）、`DmlBatchRoutePrecheckTest`（38），均 0 失败。
+
 ## 发布单退回修改验收修正（2026-11-15）
 
 发布单详情页中，申请人的入口——语句失败待处理时是“退回修改”，已退回待修订时是“重新编辑”——显示在“生产执行异常”表格正下方，与它们要处理的单位同区；管理员的“重试”“Override”“管理员处理”等入口仍在语句卡片底部。两个入口都只在存在执行计划时出现，无执行计划的历史语句不受影响。该位置由 `SqlExecutionUnits` 的失败分区具名插槽承载，父页面在插槽内渲染按钮，样式仍归发布单页面。
@@ -342,3 +389,13 @@ Console、Worker、SDK、MySQL SQL 插件和前端需配套升级。新 RPC 与�
 重新提交的修订说明为选填，控制台、省略 reason 的接口请求、生产修订派生预发验证均允许不填写；审计仍保存操作者、版本和 SQL 快照，非空说明按输入记录。原因字段不影响成功前缀、版本和活动执行守卫。
 
 页面逐数据库组重新提交，每次只提交该库的后缀。模型 2 多库失败时，先提交的库暂存为 PENDING，工单仍保持 REVISION，不执行；最后一个失败库完成重提后，整单统一推进既有审批、预发验证或发布链。其他库的编辑草稿保持。后端重提接口 groups 为列表，支持一次携带多个失败组；页面没有提交全部组入口。
+
+## 发布单详情页步骤与分组展示对齐（2026-11-19）
+
+发布单详情页复用工单详情页的展示口径，两处对齐：
+
+执行步骤详情中，活动标题此前直接渲染后端下发的原始枚举（`EXECUTION_PREPARATION`、`SQL_RECOGNITION` 等），页面出现英文标识。现由 `TicketProgress.vue` 的 `activityTitle` 按下发枚举映射本地化文案，覆盖执行准备、分配执行、执行中与 SQL 识别、行为、规则、数据四个分析活动，未知值原样回退。阶段标题（分析/审批/确认/执行）后端虽已按 `TICKET_STAGE_*` 翻译，但翻译取自后端语言环境，与界面语言可能不一致，因此 `stepTitle` 再按 `ticketStage` 枚举映射一次，`ticketStageTitle` 仅在枚举未知时兜底。新增前端 key `ticket-stage-explain/approval/confirm/execution`，中英文均已补齐。
+
+语句分组的库名由裸文本改为「数据库名：」标签加描边文本框标注的库名，与工单详情页一致；右侧新增居中的「当前状态：」chip，位置在库名与数据源/条数之间。状态按组分内语句归并：任一执行中即执行中，任一失败即失败，全部成功才算成功，其余为待开始，取值与配色沿用 `ticket-execution-waiting`、`ticket-execution-running`、`cheng-gong`、`shi-bai`。
+
+改动的文件为 `frontend/src/components/function/TicketProgress.vue`、`frontend/src/views/dbChange/releaseDetail.vue`、`frontend/src/locales/zh.json`、`frontend/src/locales/en.json`。验证仅执行针对性 ESLint（退出码 0）与中英文 key 比对，未运行前端构建，需重启前端开发服务器后由用户在页面上验收。

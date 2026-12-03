@@ -61,12 +61,17 @@ public interface DmProdReleaseMapper extends BaseMapper<DmProdReleaseDO> {
     /**
      * Paginated list with tenant filter on primary_uid.
      * since: optional lower bound on gmt_create (null = no time filter).
+     * finished: true = only closed releases (DONE/REJECTED/CANCELLED plus a whole-release
+     * RETURNED), false = only the rest, null = both. Partitions the list for the 未完结 /
+     * 已完结 tabs; it composes with {@code status} rather than replacing it (the status
+     * dropdown still narrows one state).
      */
     IPage<DmProdReleaseDO> listByConditionAndPage(
         Page<?> page,
         @Param("puid") String puid,
         @Param("status") String status,
-        @Param("since") Date since);
+        @Param("since") Date since,
+        @Param("finished") Boolean finished);
 
     /**
      * List all non-terminal (active) releases. Used by schema drift patrol (sub-task C)

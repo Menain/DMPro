@@ -111,10 +111,6 @@ public interface SecAuthI18nKeys {
     String AUTH_KEY_GOV_DB_PAIR_MANAGE               = "AUTH_KEY_GOV_DB_PAIR_MANAGE";
     String AUTH_KEY_GOV_SCHEMA_GATE_OVERRIDE         = "AUTH_KEY_GOV_SCHEMA_GATE_OVERRIDE";
     String AUTH_KEY_GOV_ROUTE_OVERRIDE               = "AUTH_KEY_GOV_ROUTE_OVERRIDE";
-    String AUTH_KEY_DM_SESSION_READ                 = "AUTH_KEY_DM_SESSION_READ";
-    String AUTH_KEY_DM_SESSION_KILL                 = "AUTH_KEY_DM_SESSION_KILL";
-    String AUTH_KEY_DM_LOCK_READ                    = "AUTH_KEY_DM_LOCK_READ";
-    String AUTH_KEY_DM_SPACE_READ                   = "AUTH_KEY_DM_SPACE_READ";
     String AUTH_KEY_DM_GHOST_EXEC                   = "AUTH_KEY_DM_GHOST_EXEC";
 
     // for Role and Data

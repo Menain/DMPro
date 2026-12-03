@@ -151,6 +151,9 @@ public class SqlExecutionFlowIntegrationTest {
         group.setPrecheckResult(JsonUtils.toJson(stored));
         replacement = new SqlExecutionUnitPlan();
         when(adapter.parse(anyLong(), anyString())).thenReturn(replacement);
+        // the revision path parses the replacement text through parseReplacement(dsId, sql, units)
+        // (a blank replacement is legitimate and skips parsing), not through parse(...)
+        when(adapter.parseReplacement(anyLong(), anyString(), anyList())).thenReturn(replacement);
         when(states.revise(500L, 2, "failed-unit", replacement, "fixed", "owner")).thenReturn(revised);
         request = new GovTicketV2ResubmitFO();
         request.setTicketId(100L); request.setReason("fixed");

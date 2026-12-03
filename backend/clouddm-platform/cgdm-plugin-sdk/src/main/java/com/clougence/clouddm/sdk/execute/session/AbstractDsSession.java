@@ -128,7 +128,8 @@ public abstract class AbstractDsSession implements Session {
         }
 
         ResultMessageBuild rb = builder.newMessage(query);
-        rb.receiveMessage(MessageLevel.Info, "Waiting for receive result. (" + messageString + " have passed.) ");
+        // 执行中的进度提示不是终态：notify=false 让审计监听器忽略它，避免把仍在运行的 SQL 提前记成 SUCCESS。
+        rb.receiveMessage(MessageLevel.Info, "Waiting for receive result. (" + messageString + " have passed.) ", false);
         rb.finishRecord(true);
 
         if (!signal.get()) {

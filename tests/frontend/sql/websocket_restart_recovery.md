@@ -9,7 +9,8 @@
 - 页面与路由：`/#/sql`、`/#/initialization`。
 - 入口：登录 CloudDM 后进入“数据查询”，打开一个已连接数据源的 SQL 查询页签。
 - 关联接口与状态：`/api/entry/ws/channel`、`/api/entry/dmGlobalSettings`、WebSocket 关闭码 `1008`、`WS_SYS_STATUS`、`SOCKET_CONNECTION_OPEN`、`RECOVER_STATUS`。
-- 关联源码：`frontend/src/services/socket.js`、`frontend/src/utils/dmGlobalSettings.js`、`frontend/src/views/sql/index.vue`、`backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/clouddm/console/web/global/ws/WsChannel.java`。
+- WebSocket 地址由 `window.location.host` 派生，与页面同源；HTTP 与 WS 都经 devServer `/api` proxy（`ws: true`）转发到后端 `HOST`，不得出现指向 `localhost:8222` 或其他与本页不同源的 WS 地址。
+- 关联源码：`frontend/src/store/actions.js`（`initWebsocket`）、`frontend/src/services/socket.js`、`frontend/src/utils/dmGlobalSettings.js`、`frontend/src/views/sql/index.vue`、`backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/clouddm/console/web/global/ws/WsChannel.java`。
 - 不覆盖：数据库服务本身故障、SQL 执行结果正确性、后端进程升级和数据迁移。
 
 ## Preconditions
@@ -30,6 +31,19 @@
 | WSR03 | 初始化模式数据库 | 预先配置一个已确认可丢弃且无 CloudDM 表的空数据库 | 测试数据库名 | 测试后恢复原测试配置，不删除或重置其他数据库 |
 
 ## Suites
+
+### WS-REC-000 WebSocket 与页面同源
+
+- 风险/目的：P0，防止 WS 地址被构建期常量写死成浏览器访问不到的 host（表现为按钮持续灰、每 3 秒重复重连）。
+- 初始路由与状态：进入 `/#/sql` 并登录，树与查询页签可正常加载。
+- 测试数据：无需数据库数据。
+- Chrome 操作：打开 DevTools → Network → WS，刷新页面。
+- 预期结果：
+    1. 只存在一条 `/api/entry/ws/channel` 连接，状态为 `101 Switching Protocols`；
+    2. 该连接的 Request URL 的 host 与 `window.location.host` 完全一致；
+    3. 打开一个已连接数据源的查询页签后，「执行」「执行计划」按钮可点击；
+    4. 等待两个以上重连间隔，不再出现新的重复连接请求。
+- 恢复/清理：无。
 
 ### WS-REC-001 初始连接可用
 

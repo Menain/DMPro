@@ -150,6 +150,17 @@
             </foreach>
     </select>
 
+    <select id="countActiveByProdDsId" resultType="java.lang.Integer">
+        SELECT
+            COUNT(*)
+        FROM
+            dm_prod_release_stmt s
+            INNER JOIN dm_prod_release r ON r.id = s.release_id
+        WHERE
+            s.prod_ds_id = #{dsId}
+            AND r.status NOT IN ('DONE', 'REJECTED', 'CANCELLED')
+    </select>
+
     <delete id="deleteByStmtId">
         DELETE FROM
             dm_prod_release_stmt

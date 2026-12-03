@@ -31,4 +31,6 @@ public class WsQueryInfoMsg extends WsQueryResult {
     private String       script;
     private String       original;
     private List<String> rewriteTags;
+    /** 1-based statement position in the submitted script; the console heads each block with it. */
+    private int          statementSeq;
 }

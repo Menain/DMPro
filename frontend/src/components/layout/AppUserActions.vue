@@ -8,13 +8,13 @@
       </LangSwitcher>
       <div v-if="!compact && placement === 'header'" class="domain" translate="no">{{ userInfo.username }}</div>
       <div v-click-out-hide="hideMenu" class="avatar" @click="showMenu = !showMenu">
-        <img :alt="$t('useravatar')" src="../../assets/head.png" />
+        <img :alt="$t('useravatar')" :src="avatarSrc" referrerpolicy="no-referrer" @error="onAvatarError" />
       </div>
       <div v-if="placement === 'sidebar' && !compact" class="sidebar-user-label" translate="no">{{ userInfo.username }}</div>
       <div v-show="showMenu" class="menu" :class="{ 'menu--sidebar': placement === 'sidebar' }">
         <div class="one">
           <div class="avatar">
-            <img :alt="$t('useravatar')" src="../../assets/head.png" width="28" height="28" />
+            <img :alt="$t('useravatar')" :src="avatarSrc" referrerpolicy="no-referrer" width="28" height="28" @error="onAvatarError" />
           </div>
           <div class="domain">
             <div>{{ userInfo.username }}</div>
@@ -62,6 +62,7 @@ import { LOGIN_TYPE } from '@/const';
 import { handleCopy } from '@/utils/clipboard';
 import { UPDATE_USERINFO } from '@/store/mutationTypes';
 import { hasWebSocketInstance, webSocketClose } from '@/services/socket';
+import defaultAvatar from '@/assets/head.png';
 
 export default {
   name: 'AppUserActions',
@@ -79,7 +80,8 @@ export default {
   emits: ['check-version'],
   data() {
     return {
-      showMenu: false
+      showMenu: false,
+      avatarFailed: false
     };
   },
   computed: {
@@ -87,9 +89,26 @@ export default {
     ...mapState(['userInfo']),
     isOidcLogout() {
       return this.userInfo.bindType === LOGIN_TYPE.OIDC && this.userInfo.loginType === LOGIN_TYPE.OIDC;
+    },
+    // 头像地址来自 IdP，属于不可信输入：只接受 http/https，没有或加载失败时回退默认头像
+    avatarSrc() {
+      const url = this.userInfo.avatar;
+      if (!this.avatarFailed && url && /^https?:\/\//i.test(url)) {
+        return url;
+      }
+      return defaultAvatar;
+    }
+  },
+  watch: {
+    // 换了头像地址后重新尝试加载，不沿用上一次的失败状态
+    'userInfo.avatar'() {
+      this.avatarFailed = false;
     }
   },
   methods: {
+    onAvatarError() {
+      this.avatarFailed = true;
+    },
     hideMenu() {
       this.showMenu = false;
     },

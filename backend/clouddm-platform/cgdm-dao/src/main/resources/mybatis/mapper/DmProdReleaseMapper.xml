@@ -121,6 +121,14 @@
         <if test="since != null">
             AND gmt_create &gt;= #{since}
         </if>
+        <!-- 已完结口径：DONE / REJECTED / CANCELLED，以及整单退回的 RETURNED。
+             与 listActive 的未完结集合保持一致（同一组状态取反）。 -->
+        <if test="finished != null and finished">
+            AND status IN ('DONE', 'REJECTED', 'CANCELLED', 'RETURNED')
+        </if>
+        <if test="finished != null and !finished">
+            AND status NOT IN ('DONE', 'REJECTED', 'CANCELLED', 'RETURNED')
+        </if>
         ORDER BY
             gmt_create DESC
     </select>

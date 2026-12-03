@@ -955,7 +955,12 @@ public class MySplitVisitor extends MySqlParserBaseVisitor<SplitQueryType> {
         if (ctx.analyze != null) {
             return SplitQueryType.UNSAFE;
         }
-        return SplitQueryType.SELECT;
+        // EXPLAIN/DESCRIBE over a statement is a query plan read (SELECT); only the TABLE form
+        // reads table structure and must not be treated as a query — a SELECT classification makes
+        // the request analysis look for a lineage/rewrite target that a DESCRIBE TABLE never has.
+        return ctx.describeObjectClause() instanceof DescribeStatementsContext
+            ? SplitQueryType.SELECT
+            : SplitQueryType.METADATA;
     }
 
     @Override
@@ -1229,7 +1234,7 @@ public class MySplitVisitor extends MySqlParserBaseVisitor<SplitQueryType> {
 
     @Override
     public SplitQueryType visitShowPrivileges(ShowPrivilegesContext ctx) {
-        return SplitQueryType.METADATA;
+        return SplitQueryType.PRIVILEGE_READ;
     }
 
     @Override
@@ -1274,7 +1279,7 @@ public class MySplitVisitor extends MySqlParserBaseVisitor<SplitQueryType> {
 
     @Override
     public SplitQueryType visitShowGrants(ShowGrantsContext ctx) {
-        return SplitQueryType.METADATA;
+        return SplitQueryType.PRIVILEGE_READ;
     }
 
     @Override

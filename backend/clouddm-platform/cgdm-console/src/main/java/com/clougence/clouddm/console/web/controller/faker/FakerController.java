@@ -15,7 +15,7 @@
  */
 package com.clougence.clouddm.console.web.controller.faker;
 
-import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.DM_QUERY_CONSOLE;
+import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.DM_DS_MANAGE;
 
 import java.util.List;
 
@@ -70,7 +70,7 @@ public class FakerController {
     @Resource
     private DmAuthServiceForBiz     dmAuthServiceForBiz;
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/fakerDef", method = RequestMethod.POST)
     public ResWebData<?> fakerDef(@Valid @RequestBody FakerDefFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -80,7 +80,7 @@ public class FakerController {
         return ResWebDataUtils.buildSuccess(vo);
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/initFaker", method = RequestMethod.POST)
     public ResWebData<?> initFaker(@Valid @RequestBody FakerInitFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -95,7 +95,7 @@ public class FakerController {
         return ResWebDataUtils.buildSuccess(vo);
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/preview", method = RequestMethod.POST)
     public ResWebData<?> preview(@Valid @RequestBody FakerConfigFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -114,7 +114,7 @@ public class FakerController {
         return ResWebDataUtils.buildSuccess(vo);
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/execute", method = RequestMethod.POST)
     public ResWebData<?> execute(@Valid @RequestBody FakerConfigFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -123,7 +123,7 @@ public class FakerController {
         return ResWebDataUtils.buildSuccess(toolSessionId);
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/tailLog", method = RequestMethod.POST)
     public ResWebData<?> tailLog(@Valid @RequestBody TailLogFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -133,7 +133,7 @@ public class FakerController {
         return ResWebDataUtils.buildSuccess(vo);
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/pause", method = RequestMethod.POST)
     public ResWebData<?> pause(@Valid @RequestBody FakerPauseFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -144,7 +144,7 @@ public class FakerController {
         return ResWebDataUtils.buildSuccess();
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/resume", method = RequestMethod.POST)
     public ResWebData<?> resume(@Valid @RequestBody FakerPauseFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -155,7 +155,7 @@ public class FakerController {
         return ResWebDataUtils.buildSuccess();
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/close", method = RequestMethod.POST)
     public ResWebData<?> close(@Valid @RequestBody FakerCloseFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -166,7 +166,7 @@ public class FakerController {
         return ResWebDataUtils.buildSuccess();
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/fetchUiConfig", method = RequestMethod.POST)
     public ResWebData<?> fetchUiConfig(@Valid @RequestBody FetchUiConfigFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);

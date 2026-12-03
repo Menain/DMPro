@@ -2595,7 +2595,7 @@ export default {
       pagination.currentPage += 1;
       await this.handleSetCurrentObjectPage();
     },
-    onContextmenu(event) {
+    async onContextmenu(event) {
       const node = this.$refs.tableTree.getSelectedNode();
       const isNotNode = event.target.classList && event.target.classList.length && event.target.classList[0] === 'vtree-tree__block-area';
       const items = [];
@@ -2604,6 +2604,17 @@ export default {
       let menuList = browserMenus;
       if (targetType === 'TABLE') {
         menuList = browserMenus.filter((menu) => menu.menuId !== TABLE_RIGHT_CLICK_MENU_ITEM.MENU_BROWSE_PROPERTY);
+      }
+      // Hide entries the user has no data auth for on this node; the backend rejects them anyway.
+      // targetName mirrors handleRightClickMenu so the checked path is the path the action runs on.
+      if (this.browseMenusNeedAuth(menuList)) {
+        const { selectedTable } = this.currentTab;
+        let targetName = '';
+        if (!isNotNode && node) {
+          targetName = node.objAttr && node.objAttr.rdb_roi ? node.objName : selectedTable ? selectedTable.title : '';
+        }
+        const labels = await this.browseLoadNodeAuths(this.browseGenLevelsData(this.currentTab.node), targetName);
+        menuList = this.browseFilterMenusByAuth(menuList, labels);
       }
       appLogger.debug(event, node, menuList);
       if (menuList && menuList.length) {

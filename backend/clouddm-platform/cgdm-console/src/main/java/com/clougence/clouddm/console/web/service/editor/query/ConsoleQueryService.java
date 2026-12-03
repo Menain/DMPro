@@ -73,7 +73,9 @@ import com.clougence.clouddm.sdk.execute.session.SessionSpi;
 import com.clougence.clouddm.sdk.execute.session.rdb.RdbIsolation;
 import com.clougence.clouddm.sdk.execute.session.rdb.RdbSupportSpi;
 import com.clougence.clouddm.sdk.model.env.EnvParamKeys;
+import com.clougence.clouddm.sdk.security.auth.AuthKind;
 import com.clougence.clouddm.sdk.security.auth.SecDataAuthKind;
+import com.clougence.clouddm.sdk.security.auth.def.SecDataAuthLabel;
 import com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel;
 import com.clougence.clouddm.sdk.service.secrules.Requester;
 import com.clougence.clouddm.sdk.service.secrules.RuleLevel;
@@ -546,11 +548,46 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
                                  SqlParserParameters parameters, List<QueryRequest> requestScripts) {
         // 6.2 at team all statements must be clear
         String curOwnerUid = queryDTO.getPrimaryUserId();
+        String curUserUid = queryDTO.getCurrentUserId();
+        String sessionId = queryDTO.getSessionId();
+        long currentDsId = ctx.getLevels().dsDO().getId();
+
+        // The relation check below only covers tables/columns named in the SQL. A datasource-level
+        // grant is still required, otherwise `SELECT 1`/`SELECT version()` would run with the
+        // platform's stored credentials on any dsId. An existing session must also be bound to the
+        // same datasource: parsing, authorization and audit all use the request levels, while the
+        // actual connection is the session's datasource.
+        if (this.queryService.hasSession(curUserUid, sessionId)) {
+            DmExecSessionDO session = this.queryService.getSessionInfo(curUserUid, sessionId);
+            if (session != null && !java.util.Objects.equals(session.getDatasourceId(), currentDsId)) {
+                String message = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_SESSION_DATASOURCE_MISMATCH.name());
+                consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, message, MessageLevel.Error));
+                consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
+                consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
+                return false;
+            }
+        }
+        boolean dsAuthorized;
+        try {
+            dsAuthorized = this.authCheckService.checkResPathChildrenWithoutError(curOwnerUid, curUserUid, currentDsId,
+                AuthKind.DataSource, RdpAuthUtils.genEmptyResPath(), SecDataAuthLabel.DM_DAUTH_QUERY);
+        } catch (RuntimeException e) {
+            log.warn("Datasource query authorization check failed, uid={}, dsId={}", curUserUid, currentDsId, e);
+            dsAuthorized = false;
+        }
+        if (!dsAuthorized) {
+            String authLabelI18n = DmI18nUtils.getMessage(SecDataAuthLabel.DM_DAUTH_QUERY);
+            String authFailedMsg = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_NO_PERMISSION_MESSAGE.name(),
+                ctx.getLevels().dsDO().getInstanceId(), authLabelI18n);
+            consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, authFailedMsg, MessageLevel.Error));
+            consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
+            consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
+            return false;
+        }
 
         // V2 governance intercept: check if current DB is a governed pre-prod DB (dm_db_pair pre-side, ENABLED).
         // If hit: DDL → reject (with ticket-link), DML → pass (and exempt env-read-only).
         // If not hit: existing 4 checks unchanged.
-        long currentDsId = ctx.getLevels().dsDO().getId();
         Map<UmiTypes, Object> levelsParam = ctx.getLevels().levelsParam();
         String currentDbName = levelsParam != null
             ? StringUtils.toString(levelsParam.get(UmiTypes.Schema) != null
@@ -650,7 +687,6 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
             }
         }
 
-        String curUserUid = queryDTO.getCurrentUserId();
         QueryRelationAuthResult authResult = this.authCheckService.checkQueryRelationAuth(curOwnerUid, curUserUid, ctx.getLevels(), requestScripts);
         if (!authResult.isPassed()) {
             BehaviorRequest denied = authResult.getDeniedRequests().get(0);
@@ -750,6 +786,18 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
 
         ctx.setQueryStatus(QueryStatus.Finish);
         ctx.setReceiveCost(System.currentTimeMillis() - ctx.getStartTime() - ctx.getPrepareCost() - ctx.getQueryCost());
+
+        // safety flush: a statement whose Phase.After never arrived (session closed mid-batch) would
+        // otherwise leave its outcome unreported and the console would show a bare SQL block.
+        if (ctx.hasUnreportedStatementResult()) {
+            ctx.setStatementReported(true);
+            String error = ctx.getStatementError();
+            Long affectedRows = error == null ? ctx.getStatementAffectedRows() : null;
+            long costMs = Math.max(0, System.currentTimeMillis() - ctx.getStartTime());
+            consumer.accept(BuildResMsgUtils.buildStatementMsg(queryDTO, ctx.getStatementSeq(), costMs,//
+                    affectedRows, error));
+        }
+
         consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
         consumer.accept(BuildResMsgUtils.buildClearHint(queryDTO));
 
@@ -782,7 +830,10 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
 
             for (Result r : result.getResultList()) {
                 if (!r.isSuccess()) {
-                    consumer.accept(BuildResMsgUtils.buildConsoleMsg(queryDTO, r.getMessage(), MessageLevel.Error, true));
+                    // Parked on the ctx instead of being pushed right away: the statement's Phase.After
+                    // emits one structured outcome per statement (sequence / cost / error text), so the
+                    // console can lay it out itself and errors are not duplicated as two messages.
+                    ctx.setStatementError(r.getMessage());
                     continue;
                 }
 
@@ -807,35 +858,29 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
                     }
                     case ResultSetRows: {
                         ResultSetCount rc = (ResultSetCount) r;
-                        long fetchCount = rc.getFetchCount();
-                        long fetchTimeMs = Math.max(1, rc.getCostTimeMs());
+                        // rows were echoed, so the outcome is a result-set success even when the count is 0.
+                        ctx.setStatementHasResult(true);
 
                         this.executionDal.fileMapper().updateAccessTimeByUniqueId(rc.getResultId(), "receive rows " + rc.getFetchCount());
-                        String infoMessage = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_RESULT_SET_INFO_MESSAGE.name(),//
-                                fetchCount, ctx.getPrepareCost(), ctx.getQueryCost(), fetchTimeMs);
-                        consumer.accept(BuildResMsgUtils.buildConsoleMsg(queryDTO, infoMessage, MessageLevel.Info, true));
                         consumer.accept(BuildResMsgUtils.buildResultSetRows(queryDTO, ctx, rc));
                         break;
                     }
                     case ResultSet: {
                         ResultSet rs = (ResultSet) r;
-                        long fetchCount = rs.getFetchCount();
-                        long fetchTimeMs = Math.max(1, rs.getCostTimeMs());
+                        ctx.setStatementHasResult(true);
 
                         this.executionDal.fileMapper().updateAccessTimeByUniqueId(rs.getResultId(), "receive rows " + rs.getFetchCount());
-                        String infoMessage = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_RESULT_SET_INFO_MESSAGE.name(),//
-                                fetchCount, ctx.getPrepareCost(), ctx.getQueryCost(), fetchTimeMs);
-                        consumer.accept(BuildResMsgUtils.buildConsoleMsg(queryDTO, infoMessage, MessageLevel.Info, true));
                         consumer.accept(BuildResMsgUtils.buildResult(queryDTO, ctx, rs));
                         break;
                     }
                     case ResultCount: {
                         ResultCount rc = (ResultCount) r;
-                        long updateCount = ((ResultCount) r).getUpdateCount();
-                        long fetchTimeMs = Math.max(1, rc.getCostTimeMs());
-                        String infoMessage = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_RESULT_COUNT_INFO_MESSAGE.name(),//
-                                updateCount, ctx.getPrepareCost(), ctx.getQueryCost(), fetchTimeMs);
-                        consumer.accept(BuildResMsgUtils.buildConsoleMsg(queryDTO, infoMessage, MessageLevel.Info, true));
+                        // negative counts mean "not applicable" (DDL such as CREATE TABLE reports -1), which
+                        // the console renders as a plain "success, cost" line with no affected-row figure.
+                        if (rc.getUpdateCount() >= 0) {
+                            long current = ctx.getStatementAffectedRows() == null ? 0 : ctx.getStatementAffectedRows();
+                            ctx.setStatementAffectedRows(Math.max(current, rc.getUpdateCount()));
+                        }
                         break;
                     }
                     case ResultOut: {
@@ -866,6 +911,9 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
                                 if (rp instanceof ResultPhaseOfBatch) {
                                     // TODO before all commands.
                                 } else {
+                                    // opens the slot first so the header, the result echo and the outcome all
+                                    // carry the same 1-based statement number.
+                                    ctx.nextStatement();
                                     consumer.accept(BuildResMsgUtils.buildQueryMsg(queryDTO, rp, ctx));
                                 }
                                 break;
@@ -874,7 +922,13 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
                                 if (rp instanceof ResultPhaseOfBatch) {
                                     // TODO after all commands.
                                 } else {
-                                    // TODO after single command.
+                                    // one structured outcome per statement: the console renders sequence,
+                                    // cost, affected rows or the error text itself instead of parsing a sentence.
+                                    ctx.setStatementReported(true);
+                                    String error = ctx.getStatementError();
+                                    Long affectedRows = error == null ? ctx.getStatementAffectedRows() : null;
+                                    consumer.accept(BuildResMsgUtils.buildStatementMsg(queryDTO, ctx.getStatementSeq(),//
+                                            Math.max(0, rp.getCostTimeMs()), affectedRows, error));
                                 }
                                 break;
                             }

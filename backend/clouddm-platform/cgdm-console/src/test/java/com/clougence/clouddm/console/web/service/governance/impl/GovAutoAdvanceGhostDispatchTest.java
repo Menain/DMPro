@@ -116,7 +116,7 @@ public class GovAutoAdvanceGhostDispatchTest {
             mock(com.clougence.clouddm.console.web.component.governance.SchemaSnapshotService.class));
         ReflectionTestUtils.setField(impl, "govTicketV2Service", govTicketV2Service);
 
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenAnswer(inv -> ticket(null));
         setupSubmitEvent(ChangeType.DDL);
     }

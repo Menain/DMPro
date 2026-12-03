@@ -6,9 +6,7 @@ import { nanoid } from 'nanoid';
 import { mapState } from 'vuex';
 import { segmentRangeI18n } from '@/const/ghost';
 import { segmentTypeBadgeI18n } from '@/const/dmlBatch';
-
-const PREFILL_KEY = 'cgdm.govTicketPrefill.v2';
-const PREFILL_TTL_MS = 10 * 60 * 1000;
+import { GOV_TICKET_PREFILL_KEY as PREFILL_KEY, GOV_TICKET_PREFILL_TTL_MS as PREFILL_TTL_MS } from '@/views/ticket/constant';
 
 export default {
   name: 'GovTicketV2Create',
@@ -41,6 +39,9 @@ export default {
       pairsReady: false,
       pairRequestGeneration: 0,
       pendingPrefill: null,
+      // 复制工单草稿带来的库映射列表；等 availablePairs 返回、确认映射仍属于该项目归属后才回填，
+      // 期间用户若改动项目归属则随下一次加载重新校验。
+      pendingCopyPairIds: null,
       ticketForm: {
         ticketTitle: '',
         description: ''
@@ -161,6 +162,13 @@ export default {
             this.pendingPrefill = null;
             this.setSqlForPair(pairId, sql);
           }
+          if (this.pendingCopyPairIds) {
+            // 复制来的映射可能已停用或改归属，只回填当前项目归属下仍然可用的那些。
+            const kept = this.pendingCopyPairIds.filter((id) => allowed.has(id));
+            this.pendingCopyPairIds = null;
+            this.selectedPairIds = kept;
+            if (!kept.length) this.$Message.warning(this.$t('fu-zhi-gong-dan-ying-she-yi-shi-xiao'));
+          }
         }
       } finally {
         if (generation === this.pairRequestGeneration) this.loadingPairs = false;
@@ -251,7 +259,7 @@ export default {
         return false;
       }
       if (!this.ticketForm.description.trim()) {
-        this.$Message.error(this.$t('xu-qiu-miao-shu-bu-neng-wei-kong'));
+        this.$Message.error(this.$t('gov-v2-change-description-required'));
         return false;
       }
       return true;
@@ -431,8 +439,30 @@ export default {
         }
         localStorage.removeItem(PREFILL_KEY);
       }
-      this.ticketType = query.ticketType === 'PROD_DML' ? 'PROD_DML' : 'PRE_DDL';
-      if (query.pairId) this.pendingPrefill = { pairId: Number(query.pairId), sql: prefill?.sql || '' };
+      // 列表「复制工单」写入的草稿带上整张工单的起单要素，此时以草稿为准；SQL 工作台的
+      // 起单入口只有 pairId + sql，工单类型仍由 query 决定。
+      let copied = null;
+      if (prefill && (prefill.pairIds?.length || prefill.description !== undefined)) {
+        copied = prefill;
+      }
+      if (copied) {
+        this.ticketType = copied.ticketType === 'PROD_DML' ? 'PROD_DML' : 'PRE_DDL';
+      } else {
+        this.ticketType = query.ticketType === 'PROD_DML' ? 'PROD_DML' : 'PRE_DDL';
+      }
+      if (copied) {
+        // 标题不复制（新工单自己填），变更说明沿用原工单内容。
+        this.ticketForm.description = copied.description || '';
+        this.selectedProjectGroupId = copied.projectGroupId || null;
+        this.selectedProjectId = copied.projectId || null;
+        this.pendingCopyPairIds = copied.pairIds || [];
+        // 项目归属的 watcher 会重拉映射列表；只有原工单没有项目归属时才需要手动拉一次。
+        if (!copied.projectId) this.loadPairs();
+        return;
+      }
+      if (query.pairId) {
+        this.pendingPrefill = { pairId: Number(query.pairId), sql: prefill?.sql || '' };
+      }
       this.loadPairs();
     }
   }
@@ -515,7 +545,7 @@ export default {
         <div class="v2-row">
           <span class="v2-row__label">
             <span class="v2-row__required">*</span>
-            {{ $t('xu-qiu-miao-shu') }}
+            {{ $t('gov-v2-change-description') }}
           </span>
           <div class="v2-row__control">
             <Input v-model="ticketForm.description" class="v2-description-input" type="textarea" :rows="4" :maxlength="2048" />

@@ -43,6 +43,7 @@ import com.clougence.clouddm.console.web.model.vo.editor.table.TableEditorPanelF
 import com.clougence.clouddm.console.web.service.browse.model.ActionInfo;
 import com.clougence.clouddm.console.web.service.browse.model.ActionTargetMO;
 import com.clougence.clouddm.console.web.service.browse.model.GenerateSqlDataAuthEnum;
+import com.clougence.clouddm.console.web.service.security.AuditService;
 import com.clougence.clouddm.console.web.util.DmConvertUtils;
 import com.clougence.clouddm.console.web.util.DmDsUtils;
 import com.clougence.clouddm.console.web.util.UiWebUtil;
@@ -90,6 +91,8 @@ public class ActionServiceImpl implements ActionService, UnifiedPostConstruct {
     private QueryService                                                           dmQueryService;
     @Resource
     private List<RdpNotifyService>                                                 notifyServices;
+    @Resource
+    private AuditService                                                           auditService;
     private final Map<GenerateSqlDataAuthEnum, Function<ActionInfo, List<String>>> generateMap = new HashMap<>();
     private final Map<String, List<TableEditorFieldForm>>                          editorCache = new ConcurrentHashMap<>();
 
@@ -400,6 +403,9 @@ public class ActionServiceImpl implements ActionService, UnifiedPostConstruct {
                 requestDTO.setRequester(Requester.CONSOLE);
 
                 setArgs(info.getLevelsParam(), mo, requestDTO);
+
+                // The audit row must exist before execution: sidecar only reports completion by queryId (UPDATE).
+                auditService.prepareAudit(dsDO.getId(), uid, requestDTO);
 
                 ResultList list = this.dmQueryService.syncExecuteQuery(uid, sessionId, requestDTO);
                 List<Result> collect = list.getResultList().stream().filter(r -> r.getResultType() == ResultType.Message).collect(Collectors.toList());

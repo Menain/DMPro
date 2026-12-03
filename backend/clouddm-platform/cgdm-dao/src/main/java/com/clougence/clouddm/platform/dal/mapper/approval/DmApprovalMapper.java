@@ -54,6 +54,26 @@ public interface DmApprovalMapper extends BaseMapper<DmApprovalDO> {
 
     List<Long> listUnFinishTicketIdList();
 
+    /**
+     * Scan window for the PRE_DDL auto-advance duty only. The shared
+     * {@link #listUnFinishTicketIdList()} must stay broad for the approval sweep;
+     * auto-advance needs the PRE_DDL candidates themselves so unrelated older
+     * tickets cannot occupy the LIMIT window indefinitely.
+     */
+    List<Long> listPreDdlWaitApprovalTicketIdList();
+
+    /**
+     * Compensation scan for PRE_DDL tickets whose SYSTEM auto-confirm failed after the SYSTEM
+     * auto-approve committed. Callers must additionally require a {@code SYSTEM_APPROVE} event
+     * and the absence of a {@code SYSTEM_CONFIRM} event, so external approvals that legitimately
+     * stop at WAIT_CONFIRM are never auto-confirmed.
+     */
+    List<Long> listPreDdlWaitConfirmTicketIdList();
+
+    int countActiveByBindDsId(@Param("dsId") long dsId);
+
+    int countActiveByOwnerUid(@Param("uid") String uid);
+
     List<Long> listFinishedTicketIdList(@Param("approBiz") ApprovalBiz approBiz);
 
     DmApprovalDO selectByIdForUpdate(@Param("ticketId") Long ticketId);

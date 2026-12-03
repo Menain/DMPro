@@ -38,7 +38,7 @@
       </div>
     </div>
     <div v-for="(activity, index) in selected.activities" :key="index" class="ticket-flow__activity">
-      <span>{{ activity.activityTitle }}</span>
+      <span>{{ activityTitle(activity) }}</span>
       <span>{{ activity.startTime || '-' }}</span>
       <span>{{ activity.finishTime || '-' }}</span>
       <span>{{ activity.remark || activityStatusText(activity.activityStatus) }}</span>
@@ -57,6 +57,33 @@ export default {
     activityStatusText(status) {
       const keys = { NEW: 'chu-shi-hua', RUNNING: 'sqlExecution.flowActive', COMPLETED: 'yi-wan-cheng', REFUSE: 'yi-ju-jue', CANCELED: 'yi-guan-bi' };
       return this.$t(keys[status] || 'chu-shi-hua');
+    },
+    // 后端把分析、执行阶段的活动标题以原始枚举下发（不随 ticketStageTitle 一起翻译），
+    // 直接渲染会让步骤详情里出现英文标识，这里按业务语义映射成中文。
+    activityTitle(activity) {
+      const title = activity?.activityTitle;
+      const keys = {
+        EXECUTION_PREPARATION: 'ticket-execution-preparation',
+        EXECUTION_DISPATCH: 'ticket-execution-dispatch',
+        EXECUTION_RUNNING: 'ticket-execution-running',
+        SQL_RECOGNITION: 'ticket-analysis-sql-recognition',
+        BEHAVIOR_ANALYSIS: 'ticket-analysis-behavior',
+        SECURITY_RULE: 'ticket-analysis-security-rule',
+        DML_EXPLAIN: 'ticket-analysis-dml-explain'
+      };
+      const key = keys[title];
+      return key ? this.$t(key) : title;
+    },
+    // 阶段标题的后端翻译依赖后端语言环境，前端按 stage 枚举再映射一次，保证与界面语言一致。
+    stepTitle(process) {
+      const keys = {
+        EXPLAIN: 'ticket-stage-explain',
+        APPROVAL: 'ticket-stage-approval',
+        CONFIRM: 'ticket-stage-confirm',
+        EXECUTION: 'ticket-stage-execution'
+      };
+      const key = keys[process.ticketStage];
+      return key ? this.$t(key) : process.ticketStageTitle;
     }
   },
   computed: {
@@ -89,7 +116,14 @@ export default {
         let statusText = this.$t(statusKeys[process.ticketProcessStatus] || 'chu-shi-hua');
         if (state === 'active') statusText = this.$t('sqlExecution.flowActive');
         const startTime = (process.activityList || []).find((activity) => activity.startTime)?.startTime || process.gmtCreate;
-        const stage = process.stageContext ? JSON.parse(process.stageContext) : {};
+        let stage = {};
+        if (process.stageContext) {
+          try {
+            stage = JSON.parse(process.stageContext);
+          } catch (e) {
+            stage = {};
+          }
+        }
         let handlers = stage.execUserName || [];
         if (!handlers.length) handlers = [...new Set((process.activityList || []).flatMap((activity) => activity.approvalUserList || []))];
         let handler = handlers.join(', ');
@@ -99,7 +133,7 @@ export default {
         if (state === 'failed') icon = 'md-close';
         steps.push({
           key: String(process.ticketProcessId),
-          title: process.ticketStageTitle,
+          title: this.stepTitle(process),
           state,
           icon,
           statusText,

@@ -24,6 +24,8 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.springframework.stereotype.Service;
@@ -60,6 +62,8 @@ public class SidecarSqlNotifyServiceImpl implements SidecarSqlNotifyService, Uni
     private List<SqlExecNotifyDTO> pendingReport     = Collections.emptyList();
     private long                   pendingReportEndOffset;
     private final AtomicBoolean    running           = new AtomicBoolean();
+    // 查询类语句的结果行数：ResultSet / ResultSetRows 事件只累计，最终随 SQL_END 一次性落审计。
+    private final Map<String, Integer> queryFetchCounts = new ConcurrentHashMap<>();
 
     @Resource
     private SqlAuditRService       auditRService;
@@ -106,7 +110,7 @@ public class SidecarSqlNotifyServiceImpl implements SidecarSqlNotifyService, Uni
             case Phase: {
                 if (result instanceof ResultPhase) {
                     if (((ResultPhase) result).getPhaseType() == ResultPhaseType.After) {
-                        this.cacheQueryResult(query, result, successStatus, 0);
+                        this.cacheQueryResult(query, result, successStatus, this.takeFetchCount(query));
                     }
                 }
                 break;
@@ -118,18 +122,51 @@ public class SidecarSqlNotifyServiceImpl implements SidecarSqlNotifyService, Uni
                     return;
                 }
                 if (resultMessage.getLevel() == MessageLevel.Error) {
+                    this.dropFetchCount(query);
                     cacheQueryResult(query, result, SqlStatus.FAILURE, 0);
                 } else if (resultMessage.getLevel() == MessageLevel.Info) {
-                    cacheQueryResult(query, result, successStatus, 0);
+                    // PAGINATED/SILENT 模式在 ResultSet 之后补发一条 Info，此时行数已累计完成。
+                    cacheQueryResult(query, result, successStatus, this.takeFetchCount(query));
                 }
                 break;
             }
             case ResultCount: {
                 ResultCount resultCount = (ResultCount) result;
+                this.dropFetchCount(query);
                 // create table .... count = -1
                 cacheQueryResult(query, result, successStatus, Math.max(0, resultCount.getUpdateCount()));
                 break;
             }
+            case ResultSet: {
+                this.recordFetchCount(query, ((ResultSet) result).getFetchCount());
+                break;
+            }
+            case ResultSetRows: {
+                this.recordFetchCount(query, ((ResultSetCount) result).getFetchCount());
+                break;
+            }
+        }
+    }
+
+    /** 结果集按页/按静默批次回传，行数是累计值，取最大值避免页内计数覆盖。 */
+    private void recordFetchCount(QueryRequest query, int fetchCount) {
+        if (query == null || query.getQueryId() == null) {
+            return;
+        }
+        this.queryFetchCounts.merge(query.getQueryId(), Math.max(0, fetchCount), Math::max);
+    }
+
+    private long takeFetchCount(QueryRequest query) {
+        if (query == null || query.getQueryId() == null) {
+            return 0;
+        }
+        Integer fetchCount = this.queryFetchCounts.remove(query.getQueryId());
+        return fetchCount == null ? 0 : fetchCount;
+    }
+
+    private void dropFetchCount(QueryRequest query) {
+        if (query != null && query.getQueryId() != null) {
+            this.queryFetchCounts.remove(query.getQueryId());
         }
     }
 

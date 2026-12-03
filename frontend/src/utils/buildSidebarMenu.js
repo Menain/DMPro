@@ -37,16 +37,12 @@ export function buildSidebarMenu({ myCatLog, myAuth, isDesktop, accountType, isM
     primary.push(linkItem('dbChange/ledger', '/#/dbChange/ledger', 'bian-geng-tai-zhang', 'icon-v2-order'));
     primary.push(linkItem('dbChange/release', '/#/dbChange/release', 'sheng-chan-fa-bu-dan', 'icon-v2-TicketChange'));
   }
+  // 慢 SQL、会话管理、锁分析、空间占用都是只读诊断能力，对所有登录账号开放；
+  // 会话终止是写操作，只对管理员可见（见 session/index.vue 的 canKill）。
   if (!isDesktop) {
     primary.push(linkItem('slowSql', '/#/slowSql', 'man-sql', 'icon-v2-SqlLog'));
-  }
-  if (myAuth.includes('DM_SESSION_READ') && !isDesktop) {
     primary.push(linkItem('session', '/#/session', 'hui-hua-guan-li', 'icon-v2-List'));
-  }
-  if (myAuth.includes('DM_LOCK_READ') && !isDesktop) {
     primary.push(linkItem('lockAnalysis', '/#/lockAnalysis', 'suo-fen-xi', 'icon-v2-LockSQL'));
-  }
-  if (myAuth.includes('DM_SPACE_READ') && !isDesktop) {
     primary.push(linkItem('space', '/#/space', 'kong-jian-zhan-yong', 'icon-v2-measurement'));
   }
 

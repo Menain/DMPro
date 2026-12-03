@@ -9,7 +9,8 @@
 - 页面与路由：`/#/sql`。
 - 入口：数据库根节点、Schema 节点、表对象节点、查询页签、结果页签和结果数据行。
 - 关联状态：右键菜单定位、菜单项过滤、菜单项间距、分隔线、图标对齐、视口边缘避让和重新打开。
-- 关联源码：`frontend/src/views/sql/components/DataSourceTree.vue`、`TableList.vue`、`Result.vue`、`frontend/src/views/sql/index.vue` 与 `frontend/src/styles/global.less`。
+- 关联源码：`frontend/src/views/sql/components/DataSourceTree.vue`、`TableList.vue`、`Result.vue`、`frontend/src/views/sql/index.vue`、`frontend/src/mixins/browseMixin.js` 与 `frontend/src/styles/global.less`。
+- 数据权限过滤：菜单项按 `/api/entry/browse/actions/nodeAuths` 返回的有效数据权限标签过滤——带 `dataAuth` 且当前节点未持有该标签的菜单项不展示；`dataAuth` 为空的菜单项始终展示；接口失败时不隐藏任何菜单项（回落到后端拒绝）。
 - 不覆盖：建表、清空表、删除表等实际数据库写入结果。
 
 ## Preconditions
@@ -75,11 +76,41 @@
 - 预期结果：“属性”不会出现在表对象菜单中；点击区域覆盖整行，目标动作只触发一次；弹窗关闭后所有入口的右键菜单均可再次打开。
 - 恢复/清理：关闭弹窗和右键菜单，不执行任何数据库变更。
 
-## Cleanup
+## Suite 补充：数据权限驱动的菜单隐藏
+
+### TCM-PERM-01 无 DDL 权限时不展示删除类菜单
+
+- 风险/目的：P0，防止后端会拒绝的操作仍出现在菜单里，造成“点了才报无权限”的体验偏差。
+- 初始路由与状态：使用仅被授予 `DM_QUERY`（不做 DML/DDL）的子账号进入 `/#/sql`，打开对应数据源的表列表。
+- 测试数据：D01。
+- Chrome 操作：右键普通表节点；再右键表列表空白处；记录菜单项与顺序。
+- 预期结果：菜单中不出现删除表、重命名表、清空表、删除列、删除索引、删除主键等在 `GenerateSqlDataAuthEnum` 中映射为 `DM_DDL` 的项；查询类项（获取 DDL、生成脚本、导出、复制名称等）仍然展示且可点击；直接调用对应接口仍返回无权限，说明隐藏只是前端过滤。
+- 恢复/清理：关闭菜单，不执行任何变更。
+
+### TCM-PERM-02 有 DDL 权限时菜单完整
+
+- 风险/目的：P0，确认过滤不会误伤已授权用户。
+- 初始路由与状态：同一数据源切换为被授予 `DM_DDL` 的账号（或主账号），进入 `/#/sql`。
+- 测试数据：D01。
+- Chrome 操作：右键普通表节点，比对与 TCM-PERM-01 的菜单差异。
+- 预期结果：删除表、重命名表、清空表等 `DM_DDL` 项恢复展示；主账号与全局授权用户看到全部菜单项。
+- 恢复/清理：关闭菜单，不执行任何变更。
+
+### TCM-PERM-03 权限接口失败不隐藏菜单
+
+- 风险/目的：P1，确认权限查询是增强而非唯一判定，瞬时失败不能让用户失去本可执行的操作。
+- 初始路由与状态：打开 DevTools → Network，对 `nodeAuths` 请求设置失败（如 Block request URL）。
+- 测试数据：D01。
+- Chrome 操作：右键普通表节点；解除拦截后再次右键同一节点。
+- 预期结果：拦截期间菜单展示全部项（`browseLoadNodeAuths` 返回 `null` 时不过滤）；解除拦截后按实际权限过滤；菜单在两种情况下都能正常打开与关闭，控制台无未捕获异常。
+- 恢复/清理：移除请求拦截，关闭菜单。
+
+
 
 1. 关闭右键菜单及只读弹窗。
 2. 恢复 Chrome 原视口。
-3. 确认未点击或提交建表、清空表、删除表等写入动作。
+3. 移除为权限过滤场景设置的请求拦截。
+4. 确认未点击或提交建表、清空表、删除表等写入动作。
 
 ## Skip Conditions
 

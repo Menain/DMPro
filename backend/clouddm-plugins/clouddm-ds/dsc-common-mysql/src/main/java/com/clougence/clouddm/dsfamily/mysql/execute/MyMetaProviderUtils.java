@@ -456,6 +456,10 @@ public class MyMetaProviderUtils {
             containAndSetOpt("key_block_size", comment, KEY_BLOCK_SIZE, idx);
 
             String columnName = rs.getString("COLUMN_NAME");
+            if (StringUtils.isBlank(columnName)) {
+                // MySQL 8 functional key part has no COLUMN_NAME (only EXPRESSION), cannot be represented as a column list.
+                continue;
+            }
             idx.addColumn(columnName);
 
             HashMap<String, String> storageType = new HashMap<>();
@@ -644,10 +648,16 @@ public class MyMetaProviderUtils {
     }
 
     public void mapToPkExt(ResultSet rs, Map<String, UmiConstraint> tabConstraint) throws SQLException {
+        String columnName = rs.getString("COLUMN_NAME");
+        if (StringUtils.isBlank(columnName)) {
+            // MySQL 8 functional key part has no COLUMN_NAME (only EXPRESSION). A regular primary key cannot
+            // contain one, but MySQL-family servers may still report such rows; skip it instead of building a
+            // JSON attribute map with a null key (Jackson rejects null map keys).
+            return;
+        }
         String consName = rs.getString("CONSTRAINT_NAME");
         RdbPrimaryKey pk = (RdbPrimaryKey) (tabConstraint.computeIfAbsent(consName, n -> new RdbPrimaryKey()));
         pk.setName(consName);
-        String columnName = rs.getString("COLUMN_NAME");
         pk.addColumn(columnName);
 
         String comment = rs.getString("COMMENT");
@@ -709,11 +719,15 @@ public class MyMetaProviderUtils {
     }
 
     public void mapToUkExt(ResultSet rs, Map<String, UmiConstraint> tabConstraint) throws SQLException {
+        String columnName = rs.getString("COLUMN_NAME");
+        if (StringUtils.isBlank(columnName)) {
+            // MySQL 8 functional key part has no COLUMN_NAME (only EXPRESSION), cannot be represented as a column list.
+            return;
+        }
         String consName = rs.getString("CONSTRAINT_NAME");
 
         RdbUniqueKey uk = (RdbUniqueKey) (tabConstraint.computeIfAbsent(consName, n -> new RdbUniqueKey()));
         uk.setName(consName);
-        String columnName = rs.getString("COLUMN_NAME");
         uk.addColumn(columnName);
 
         String comment = rs.getString("COMMENT");

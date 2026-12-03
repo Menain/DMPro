@@ -189,6 +189,10 @@ public final class RiskAssessor {
             case INSERT:
             case CREATE_TABLE:
             case CREATE_VIEW:
+            // A metadata read (DESC/DESCRIBE TABLE, SHOW COLUMNS/CREATE/INDEX/…) changes nothing and
+            // touches no rows; it rides along with the ticket's changes and adds no risk of its own.
+            // Without this case it fell through to mapDefaultStatementType's MEDIUM catch-all.
+            case METADATA:
                 return RiskLevel.LOW;
 
             // ---- Default: other DDL (CREATE/ALTER/DROP for less critical objects) ----

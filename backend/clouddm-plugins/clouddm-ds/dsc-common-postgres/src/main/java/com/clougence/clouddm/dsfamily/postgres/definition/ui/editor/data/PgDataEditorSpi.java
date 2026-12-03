@@ -58,7 +58,22 @@ public class PgDataEditorSpi extends DsFamilyDataEditorSpi {
 
     @Override
     protected StringBuilder buildWhere(Dialect dialect, RdbTable tableMeta, Map<String, String> data) {
-        return new StringBuilder().append("ctid = '").append(data.get("ctid")).append("'");
+        return new StringBuilder().append("ctid = '").append(requireCtid(data.get("ctid"))).append("'");
+    }
+
+    /** PostgreSQL ctid is a physical tuple id of the form (block,offset); never accept raw text. */
+    protected static String requireCtid(String ctid) {
+        if (ctid == null || !ctid.matches("^\\(\\d+,\\d+\\)$")) {
+            throw new IllegalArgumentException("Invalid ctid");
+        }
+        return ctid;
+    }
+
+    protected static String requireSegmentId(String segmentId) {
+        if (segmentId == null || !segmentId.matches("^\\d+$")) {
+            throw new IllegalArgumentException("Invalid gp_segment_id");
+        }
+        return segmentId;
     }
 
     @Override

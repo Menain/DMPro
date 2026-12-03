@@ -20,30 +20,32 @@ open-cdm 在外部编排架构中定位收窄为:
 
 - **工单全生命周期 + SQL 预检/执行引擎 + 完整开放 API 面**;
 - open-cdm **不直连钉钉**:不持有 Stream、不轮询、不做审批对账;审批实例的创建/撤销**经桥接服务出站发起**(`flows/create` / `flows/cancel`,见 §10)——2026-10-10 立场修订,此前「不建外部审批实例」的纯拉立场升级为**推拉结合**;
-- **推拉结合**:出站发起为主(提交/建单事务提交后 afterCommit 经桥接实时发起,不阻塞主链);止血开关 `dingBridgeOutboundEnable` 关闭时退化为**纯拉模式**(零出站,桥接用读端点自行核对并以命令驱动——即原架构全部行为,向后兼容);
+- **推拉结合**:出站发起为主(事务内登记持久化任务,提交后由后台调度器经桥接发起,不阻塞主链);止血开关 `dingBridgeOutboundEnable` 关闭时退化为**纯拉模式**(零出站,桥接用读端点自行核对并以命令驱动——即原架构全部行为,向后兼容);
 - 提交创建内部工单 + 过程记录 → 落 `WAIT_APPROVAL` **等待外部命令**(开关开启时,出站发起已同步委托桥接创建钉钉实例);
 - **外部引擎 = 审批流转唯一真相源,命令即事实**;open-cdm 靠状态前置守卫 + 幂等保证重放/乱序无害;
 - 唯一特殊流转:SQL 执行失败 → 退回申请人 → `REVISION` → 修改重提 → 预检通过 → **跳过审批创建,直接落 `WAIT_EXEC`**。
 
 External(外部编排)审批通道类型:提交时不**直连**建外部实例(出站开关开启时经桥接发起,§10;关闭时零出站)、无审批人列表、`WAIT_APPROVAL` 等待命令;调度器对该类型 no-op(不轮询、不调 getLastInfo)。
 
-## 2. 端点全集(14 个)
+## 2. 端点全集(24 个路径 / 25 个路由)
 
-所有端点位于 `POST /api/open/dbchange/*`,认证方式为 AK/SK 签名(见 §3),`@RequestBody` JSON。
+命令端点均为 `POST /api/open/dbchange/*`，认证默认 AK/SK 签名（见 §3），`@RequestBody` JSON。另有 `GET /ledger/list`（query 参数），以及 `ledger/list`、`ledger/preview` 支持的钉钉连接器 HMAC-SHA256 认证（见 §5.10 与[连接器对接说明](../integration/dingtalk-ledger-connector.md)）。
 
-### 2.1 读端点(5 个)
+### 2.1 读端点(7 个)
 
 | 接口 | 路径 | 用途 |
 |---|---|---|
 | A | `POST /api/open/dbchange/tickets` | 按数据库名查询变更工单列表 |
 | B | `POST /api/open/dbchange/tickets/statements` | 按工单 ID 查询语句详情与预检结果 |
 | C | `POST /api/open/dbchange/releases/detail` | 按发布单 ID 查询生产发布单详情 |
-| D | `POST /api/open/dbchange/releases/return` | 退回发布单(APPROVING/APPROVED → RETURNED) |
-| E | `POST /api/open/dbchange/ledger/list` | 变更台账列表查询(租户隔离、list 级脱敏;2026-10-10 新增,途径 1 数据源) |
+| D | `POST /api/open/dbchange/tickets/detail` | 工单详情（过程、活动、事件流水） |
+| E | `POST` / `GET /api/open/dbchange/ledger/list` | 变更台账列表查询（租户隔离、list 级脱敏；连接器模式返回 keyList/valueList） |
+| F | `POST /api/open/dbchange/ledger/preview` | 台账条目预览（连接器只读路径） |
+| G | `POST /api/open/dbchange/ownership/list` | 项目/项目组归属字典 |
 
-> A/B/C 的请求/响应示例见 [`openapi-dingtalk.md`](./openapi-dingtalk.md) §3。D 见本文档 §5.3,E 见 §5.10。
+> A/B/C 的请求/响应示例见 [`openapi-dingtalk.md`](./openapi-dingtalk.md) §3。D 见本文档 §5.5，E 见 §5.10。
 
-### 2.2 命令端点(9 个)
+### 2.2 命令端点(17 个)
 
 | 接口 | 路径 | 用途 | 前置状态 |
 |---|---|---|---|
@@ -54,14 +56,20 @@ External(外部编排)审批通道类型:提交时不**直连**建外部实例(�
 | 5 | `POST /api/open/dbchange/tickets/execute` | 触发执行(系统变体) | `WAIT_CONFIRM` |
 | 6 | `POST /api/open/dbchange/tickets/submit` | 代提交工单 | — |
 | 7 | `POST /api/open/dbchange/tickets/resubmit` | 代重提(REVISION → External 直落 WAIT_EXEC) | `REVISION` |
-| 8 | `POST /api/open/dbchange/releases/create` | 合并建发布单 | — |
-| 9 | `POST /api/open/dbchange/releases/resubmit` | 退回发布单重提 | `RETURNED` |
+| 8 | `POST /api/open/dbchange/tickets/retryChecks` | 重试后台预检/风险评估 | `PRECHECK_FAILED` |
+| 9 | `POST /api/open/dbchange/releases/create` | 合并建发布单 | — |
+| 10 | `POST /api/open/dbchange/releases/create-by-token` | 从工单汇总链接建单 | 有效 token |
+| 11 | `POST /api/open/dbchange/releases/resubmit` | 退回发布单重提 | `RETURNED` |
+| 12 | `POST /api/open/dbchange/releases/confirm` | 确认审批后的执行阶段（不派发 SQL） | `APPROVED` + `WAIT_CONFIRM` |
+| 13 | `POST /api/open/dbchange/releases/execute` | 触发/恢复发布单执行 | `APPROVED`/`PAUSED`/可恢复的 `PARTIAL_FAILED` |
+| 14 | `POST /api/open/dbchange/releases/return` | 退回发布单(APPROVING/APPROVED → RETURNED) | `APPROVING` / `APPROVED`，且无执行历史 |
+| 15 | `POST /api/open/dbchange/execution/verify` | 核实结果未知的执行单元 | 对应单元“结果未知” |
+| 16 | `POST /api/open/dbchange/execution/recover` | 失联恢复 | 对应单元可恢复 |
+| 17 | `POST /api/open/dbchange/releases/public-link/register` | 预注册发布单临时只读链接 | — |
 
-读端点 `/tickets/detail`(工单详情含过程/活动/事件)见 §5.5。
+## 3. 签名规则(7 参数·硬切)
 
-## 3. 签名规则(5 参数·硬切)
-
-> **硬切声明**:本签名规则为破坏性变更,不兼容旧 3 参数签名。因无存量调用方,无迁移分支——旧签名一律拒绝。
+> **硬切声明**:本签名规则为破坏性变更,不兼容旧 3 参数签名。因无存量调用方,无迁移分支——旧签名一律拒绝。待签集合在线上 5 参数之外还包含服务端从真实请求推导的 `HttpMethod` 与 `Path`,签名不能换方法或路径重放。
 
 ### 3.1 六个公共参数
 
@@ -78,11 +86,13 @@ External(外部编排)审批通道类型:提交时不**直连**建外部实例(�
 
 ### 3.2 待签名字符串构造
 
-将以下 **5 个参数**(不含 `Signature` 本身)按 key 字典序排序,对每个 key 和 value 做 percent-encoding(`+`→`%20`、`*`→`%2A`、`%7E`→`~`),用 `&` 连接:
+将以下 **7 个参数**(不含 `Signature` 本身)按 key 字典序排序,对每个 key 和 value 做 percent-encoding(`+`→`%20`、`*`→`%2A`、`%7E`→`~`),用 `&` 连接。`HttpMethod`/`Path` 不随请求发送,由客户端按实际发出的方法和路径参与签名:
 
 ```
 AccessKeyId=<AK>
 BodyDigest=<SHA-256-hex>
+HttpMethod=POST
+Path=/api/open/dbchange/tickets
 SignatureMethod=HmacSHA1
 SignatureNonce=<uuid>
 Timestamp=<epoch-millis>
@@ -103,9 +113,10 @@ BodyDigest = SHA-256(原始请求体字节).hexLowerCase()
 
 1. 提取 6 参数(query 优先,header 兜底)。**缺任一 → HTTP 499**(COMMON_PARAMS_HAS_EMTPY)。
 2. AK 查用户。**不存在 → HTTP 498**(USER_NOT_EXIST)。
-3. 解密 SK,用 5 参数重组签名。**签名不符 → HTTP 497**(SIGNATURE_ERROR)。
+3. 解密 SK,用 7 参数(含 `request.getMethod()` 与 `request.getRequestURI()`)重组签名。**签名不符 → HTTP 497**(SIGNATURE_ERROR)。
 4. 时间戳校验:`|now − Timestamp| > 5min` → **HTTP 497**。
 5. Body 摘要校验:`SHA-256(实际 body) != BodyDigest` → **HTTP 497**。
+6. Nonce 去重:`AK + SignatureNonce` 在 ±5 分钟窗口内重复 → **HTTP 497**(重放)。
 
 ### 3.5 错误码矩阵
 
@@ -113,7 +124,7 @@ BodyDigest = SHA-256(原始请求体字节).hexLowerCase()
 |---|---|---|
 | 499 | 公共参数缺失 | 6 参数中任一为空(含旧 3 参数签名缺 Timestamp/BodyDigest) |
 | 498 | 用户不存在 | AK 未解析到用户 |
-| 497 | 签名错误 | 签名不符 / 时间戳偏移超 5 分钟 / body 摘要不符 / body 未缓存 |
+| 497 | 签名错误 | 签名不符(含方法/路径不一致) / 时间戳偏移超 5 分钟 / body 摘要不符 / body 未缓存 / nonce 窗口内重复 |
 
 > 旧 3 参数签名因缺 `Timestamp`/`BodyDigest` → 命中 499(参数缺失)路径 → 拒绝。这是硬切的自然实现,无兼容分支。
 
@@ -135,7 +146,11 @@ params.put("SignatureNonce", nonce);
 params.put("Timestamp", String.valueOf(ts));
 params.put("BodyDigest", bodyDigest);
 
-String toSign = percentEncodeSorted(params);  // AccessKeyId=..&BodyDigest=..&SignatureMethod=..&SignatureNonce=..&Timestamp=..
+// 仅参与签名,不放入请求
+params.put("HttpMethod", "POST");
+params.put("Path", "/api/open/dbchange/tickets/approve");
+
+String toSign = percentEncodeSorted(params);  // AccessKeyId=..&BodyDigest=..&HttpMethod=..&Path=..&SignatureMethod=..&SignatureNonce=..&Timestamp=..
 String signature = hmacSha1Base64(toSign, sk);
 
 // URL: https://host/api/open/dbchange/tickets/approve
@@ -173,7 +188,7 @@ String signature = hmacSha1Base64(toSign, sk);
 
 - 签名窗口 ≤ 5 分钟(Timestamp 校验)→ 重放窗口短;
 - 状态前置守卫 → 重放/乱序无害:同一条 approve 命令重放 → 第二次因状态已非 `WAIT_APPROVAL` 被拒;
-- 无 nonce 去重基建(网关限流职责);外部引擎用读接口自行核对状态。
+- `AK + SignatureNonce` 在 ±5 分钟窗口内重复 → 拒绝（HTTP 497）。当前实现为单节点内存去重；多节点部署需网关限流或共享存储补充，外部引擎仍应用读接口自行核对状态。
 
 ### 4.5 flow 一致性与轮次守卫(ADR-012,2026-10-11 新增)
 
@@ -258,7 +273,9 @@ approve/reject/cancel/return/execute 共用 `DbChangeTicketCommandFO`:
 | `externalRound` | 否 | approve/reject/cancel | **additive 2026-10-11(ADR-012)**:命令所属审批轮次(整数,来自出站 `flows/create.context.round`,§10.2.1);携带且与本地 `approval_round` 不一致 → 拒绝 `ROUND_MISMATCH`;缺失 → 跳过校验(旧桥接不发送不受影响) |
 | `reason` | 否 | return | 退回原因,入 eventData + IM 通知申请人 |
 
-> 最简调用:只传 `ticketId` 即可驱动状态迁移;有 approver/comment 时增强进度区展示。**宽松红线(ADR-012)**:缺失 externalFlowId/externalRound 永不拒绝(严格档为配置预留、默认关闭,§4.5)——本冻结承诺不因轮次绑定而破坏。
+> 最简调用:只传 `ticketId` 即可驱动状态迁移;有 approver/comment 时增强进度区展示。**宽松红线(ADR-012)**:普通工单缺失 externalFlowId/externalRound 不拒绝(严格档为配置预留、默认关闭,§4.5)——本冻结承诺不因轮次绑定而破坏。
+>
+> **发布单命令例外**:`DM_PROD_RELEASE` 审批行的 reject/cancel **无条件**要求 `externalFlowId` 与 `externalRound`，与严格档开关无关；缺失分别返回 `GOV_OPEN_COMMAND_FLOW_MISSING` / `GOV_OPEN_COMMAND_ROUND_MISSING`（实现见 `ApprovalProviderServiceImpl` 的 `releaseTerminal` 分支）。
 
 ### 5.5 /tickets/detail(读端点)
 
@@ -270,7 +287,7 @@ POST /api/open/dbchange/tickets/detail
 }
 ```
 
-**响应:** `OpenDbChangeTicketDetailVO` — 含 base info + processList(每阶段含 activityList)+ events trail。脱敏:不含 AK/SK、内部异常栈、console 权限位。跨租户 → null(not-found)。
+**响应:** `OpenDbChangeTicketDetailVO` — 含 base info + `processList`（每阶段含 `activities`，JSON 键名不是 `activityList`）+ `events` 流水。脱敏:不含 AK/SK、内部异常栈、console 权限位。跨租户 → null(not-found)。
 
 ### 5.6 /tickets/submit
 
@@ -283,7 +300,8 @@ POST /api/open/dbchange/tickets/submit
   "approvalMode": "DIRECT",
   "ticketTitle": "orders 表新增列",
   "description": "业务需求",
-  "serviceId": 5,
+  "projectGroupId": 11,
+  "submissionKey": "submit-20261203-001",
   "groups": [
     {"pairId": 1, "sqlContent": "ALTER TABLE orders ADD COLUMN note TEXT;"}
   ]
@@ -293,6 +311,8 @@ POST /api/open/dbchange/tickets/submit
 **响应:** `OpenDbChangeTicketSubmitVO` — `{ticketId, bizId, ticketStatus, ticketType}`
 
 > `ownerAccount` 必填:平台账号 → 解析 uid + 租户内校验(解析用户 puid 必须 == 调用方 puid)→ ticket.ownerUid = 该用户(退回/IM 通知收件人)。
+>
+> `projectGroupId` 必填（`@NotNull`），组必须启用且其主项目与组归属完整；`description` 对 `PROD_DML` 必填且不超过 2048 字符；`submissionKey` 可选（≤64），用于网络重试时的幂等去重。
 
 ### 5.7 /tickets/resubmit
 
@@ -322,6 +342,8 @@ POST /api/open/dbchange/releases/create
   "ticketIds": [100, 101],
   "creatorAccount": "release-creator",
   "title": "2026-09-17 生产发布",
+  "changeDesc": "本次变更说明",
+  "executionMode": "AUTO",
   "skipOutbound": true
 }
 ```
@@ -331,6 +353,9 @@ POST /api/open/dbchange/releases/create
 | `ticketIds` | 是 | 待合并源工单 ID 列表(资格四条件 / 三门 / 租户锁 / uk_source_stmt 全复用) |
 | `creatorAccount` | 否 | 缺省 = 服务账号自身;提供时解析用户的 puid 必须 == 调用方 puid |
 | `title` | 否 | 发布单标题,缺省自动生成 |
+| `changeDesc` | 否 | 变更说明,写入发布单/审批展示 |
+| `executionMode` | 否 | 缺省 `AUTO`;`PER_TICKET_CONFIRM` 表示每次 execute 只派发一张源工单（§4.21） |
+| `publicLinkToken` | 否 | 调用方预生成的 16 位字母数字 token，用于预注册只读链接；不传则建单时自动签发（见 §4.15a） |
 | `skipOutbound` | 否 | 缺省 false(null 视同 false)。**途径 1 专用**:桥接在钉钉审批流程已完成后把台账条目转建发布单时**必须携带 true**——建单成功后不调桥接 `flows/create`(该钉钉流转本身即审批,防止重复创建实例;§10.6 末行/§11.1)。需要发起钉钉审批的代建场景不传(出站照常发起)。**仅影响出站钩子**:发布单落库/审批面/入站命令面与缺省行为一致;console 页面建单(/govrelease/create)不暴露该参数 |
 
 **响应:** `OpenDbChangeReleaseCreateVO` — `{releaseId, releaseNo, ticketId}`(ticketId = 发布单审批工单 id,命令路由键)
@@ -343,7 +368,8 @@ POST /api/open/dbchange/releases/resubmit
 {
   "releaseId": 500,
   "ticketIds": [100, 102],
-  "title": "2026-09-17 生产发布(重提)"
+  "title": "2026-09-17 生产发布(重提)",
+  "changeDesc": "补充变更说明(可选)"
 }
 ```
 
@@ -369,17 +395,21 @@ POST /api/open/dbchange/ledger/list
 
 | 字段 | 必选 | 说明 |
 |---|---|---|
+| `projectId` / `projectGroupId` | 否 | 按项目/项目组归属过滤；`projectGroupId` 精确匹配 |
+| `unassignedOnly` | 否 | `true` 时只返回未归属台账行 |
 | `ticketType` | 否 | 精确匹配过滤,合法枚举 **`PRE_DDL` / `PROD_DML`**;非法值(大小写/空格差异等)→ **空集**(列表过滤语义,不报错) |
 | `promoted` | 否 | `true`=仅已合并进发布单;`false`=仅未合并(可选择合并);不传=全部 |
 | `pageNum` | 否 | 缺省 1;`<1` 钳制为 1 |
 | `pageSize` | 否 | 缺省 20;`<1` 钳制为 20 |
+| `projectName` / `projectGroupName` / `involvesDatabaseChange` | 否 | 仅钉钉连接器模式使用：按**当前字典名称**匹配；`involvesDatabaseChange=false/否` 时直接返回空数组。AK/SK 模式忽略 |
 
 **响应:** `ResWebData<List<OpenDbChangeLedgerTicketVO>>` — data = **当前页行列表,无 total 字段**(空页 = 翻页尽)。过滤先于分页(租户/类型/转产过滤作用于分页前,页节奏不泄露存在性)。
 
-VO 16 字段(list 级口径):
+VO 20 字段(list 级口径):
 
 | 字段 | 说明 |
 |---|---|
+| `projectId` / `projectName` / `projectGroupId` / `projectGroupName` | 台账行的两级归属（未归属为 null） |
 | `ticketId` | dm_approval.id |
 | `ticketTitle` / `serviceName` / `serviceId` | 标题与业务归属 |
 | `gmtCreate` | `yyyyMMdd HHmmss`(北京时间) |
@@ -395,6 +425,8 @@ VO 16 字段(list 级口径):
 **脱敏口径:** 无 `ownerUid`、无全量 SQL、无预检/执行明细、无连接串/凭据;**台账 detail 端点有意不开放**(全量 SQL 暴露面留在 console 权限体系)——钉钉侧展示 200 字符摘要 + 单号 + 类型 + 状态已足够选择。
 
 **租户隔离(硬约束):** 仅返回 `primaryUid == 调用方 puid` 的行;跨租户行静默丢弃 → **空集(列表语义,非 not-found,存在性不泄露)**。console 台账页无租户过滤是既有 D6 决策,开放面**不继承**——两者为不同方法,console 实现零改动。
+
+**钉钉连接器模式(与 AK/SK 响应不同):** 请求携带 `X-Ddpaas-Signature-Timestamp` / `X-Ddpaas-Signature` 时，`OpenApiSessionManager` 改走连接器认证（`Base64(HMAC-SHA256(secret, timestamp))`，±15 分钟），不经过 AK/SK；`ledger/list` 与 `ledger/preview` 均支持。响应是**原始对象 `{"keyList":[...],"valueList":[...]}`**，无 `ResWebData` 信封、无分页；必传 `involvesDatabaseChange`（`true/false` 或 `是/否`），为否时直接返回空数组，为是时必传 `projectName` 与 `projectGroupName`（按当前字典名称精确匹配）。错误码为 403/503，格式 `{"success":false,"code":...,"msg":...}`。详见[连接器对接说明](../integration/dingtalk-ledger-connector.md)。
 
 **实时性口径(投影):** 台账是投影,桥接/钉钉侧选择的瞬间条目可能已被他人合并 → `releases/create` 撞 `uk_source_stmt` 报错(既有语义,§5.8),**由桥接负责传导回钉钉侧提示重选**(§11.1)。
 
@@ -441,9 +473,9 @@ VO 16 字段(list 级口径):
 
 | 项 | 说明 |
 |---|---|
-| 签名覆盖范围 | 5 参数(AK + Method + Nonce + Timestamp + BodyDigest);body 经 SHA-256 摘要纳入签名 |
+| 签名覆盖范围 | 7 参数(AK + Method + Nonce + Timestamp + BodyDigest + HttpMethod + Path);body 经 SHA-256 摘要纳入签名,签名绑定具体端点与方法 |
 | 时间戳防重放 | ±5 分钟窗口;超窗口拒绝 |
-| 无 nonce 去重 | 服务端无 nonce 缓存(网关职责);重放由状态前置守卫兜底 |
+| nonce 去重范围 | 服务端按 `AK + SignatureNonce` 做 ±5 分钟窗口内去重（当前为单节点内存实现，多节点部署需网关或共享存储补充）；重放另由状态前置守卫兜底 |
 | 租户隔离 | AK/SK → puid,跨租户 not-found |
 | 限流 | 平台无内置限流;建议网关/SLB 对 `/api/open/*` 配置 IP+AK 维度限流 |
 | 操作审计 | 命令端点入口有结构化 `log.info`;治理事件表记录 operator uid + via + 元数据 |
@@ -482,7 +514,7 @@ VO 16 字段(list 级口径):
 | `dingBridgeOutboundEnable` | false | **止血总开关**;读取 fail-safe(读失败 = 关闭);热生效,无需重启 |
 
 - **适用性判定**:仅 `appro_type=External` ∧ 开关开 ∧ baseUrl 非空的审批行进出站;其余行 `outbound_status` 恒 NULL(详情页不渲染出站区);
-- **触发时机**:业务事务(提交/建单/人工终止)**提交后**的 afterCommit 回调——出站永不阻塞、永不回滚主链;事务回滚 = 零出站调用;
+- **触发时机**:业务事务(提交/建单/人工终止)内**登记持久化出站任务**，事务提交后由调度器/租约认领独立派发 HTTP——请求线程不等待出站、永不回滚主链;事务回滚 = 零出站调用;
 - **never-throw**:网络异常/超时/非 2xx 全部归一为出站状态落库,任何失败不向业务操作发起人传播(唯一同步例外 = 手动「重新发起」,§10.4)。
 
 ### 10.2 发起审批 `POST {dingBridgeBaseUrl}/flows/create`
@@ -550,7 +582,7 @@ VO 16 字段(list 级口径):
 {"bizType": "TICKET", "bizId": "100", "flowId": "<可空>", "reason": "LOCAL_CANCELED"}
 ```
 
-| `reason` | 触发挂点(全部为**人工 console 路径**,afterCommit) |
+| `reason` | 触发挂点(全部为**人工 console 路径**;撤销动作在同一事务内登记持久化任务,提交后由后台调度器派发) |
 |---|---|
 | `LOCAL_CANCELED` | 工单人工撤销(cancelTicket);发布单人工撤销(cancelRelease,二次机会——return 时通知可能已失败,桥接按幂等处理) |
 | `LOCAL_CLOSED` | 工单人工关闭(closeTicket) |
@@ -603,7 +635,7 @@ VO 16 字段(list 级口径):
 | 人工 cancel 但出站撤销失败 | 本地流转不回滚,仅告警;僵尸实例由守卫无害化 |
 | 手动重发与 sweep 并发 | 行级 CAS 双向:reissue 拒 STARTING;sweep 认领要求 FAILED + retry_count 匹配 |
 | OpenAPI 建发布单 | 调用发生在钉钉流程已经创建之后；不再触发 flows/create，生成的审批工单直接记录 outbound_status=STARTED。重复发起接口按已发起状态拒绝；发布单和入站命令面不受影响。|
-| 出站发起后桥接极端慢 | afterCommit 同步发送:提交/建单 HTTP 响应最长延迟 ≈ 3s connect + KV read 超时(默认 10s)≈ 13s;**事务已提交、单据已落库**,仅响应变慢(联调手册 §9.3) |
+| 出站发起后桥接极端慢 | 出站任务在事务内持久化、提交后由后台调度器独立派发；提交/建单的 HTTP 响应不等待桥接，桥接慢只影响出站状态推进与重试，不影响单据落库（联调手册 §9.3） |
 
 ## 11. 三途径编排时序(2026-10-10 新增)
 
@@ -641,7 +673,7 @@ autoOps 可预生成 16 位大小写字母数字 token，将 `https://<公网域
 
 ```
 页面选台账建发布单(External 环境)→ 事务提交
-  ↓ afterCommit 出站 flows/create {bizType:RELEASE, bizId:releaseId}  → 桥接建钉钉实例
+  ↓ 事务内登记持久化任务，提交后后台派发 flows/create {bizType:RELEASE, bizId:releaseId}  → 桥接建钉钉实例
   ↓ flowId 回填 appro_identity;outbound_status=STARTED(详情页面板「已发起」+流程号)
 钉钉审批通过事件 → 桥接 tickets/approve {ticketId=approvalId}   → 发布单 APPROVED
   ↓ 如需立即执行，桥接另调 tickets/execute(§11.4)               → 执行链 → DONE
@@ -656,7 +688,7 @@ autoOps 可预生成 16 位大小写字母数字 token，将 `https://<公网域
 ```
 提交页(PROD_DML)approvalMode 二选一:
   ① DIRECT「钉钉审批(外部流程)」(环境通道 = External 时的显性化文案)
-       → 提交 → WAIT_RELEASE → 自动创建 RELEASE → afterCommit 出站 flows/create {bizType:RELEASE, bizId:releaseId}
+       → 提交 → WAIT_RELEASE → 自动创建 RELEASE → 提交后后台派发 flows/create {bizType:RELEASE, bizId:releaseId}
        → 钉钉事件 → tickets/approve → 按需另调 tickets/execute → FINISHED
   ② VIA_RELEASE「随发布单」
        → 提交 → WAIT_RELEASE 进变更台账池(行为逐位不变;无审批实例、零出站)

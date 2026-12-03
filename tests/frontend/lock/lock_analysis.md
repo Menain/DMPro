@@ -4,7 +4,7 @@
 
 验证锁分析页(只读)的**权限矩阵、双方言(MySQL 8.0 / PostgreSQL 15)锁等待链主流程、死锁区块(仅 MySQL)、长事务高亮与降级/边界路径**。主要防止的回归:
 
-- 权限闸失效:无 `DM_LOCK_READ` 的账号能看到菜单/直连路由/调通接口;
+- 权限反转失效:仅登录的普通账号看不到菜单/进不了页面(本页已对所有登录账号开放);
 - 方言分派断裂:MySQL 实例发出 PG SQL(或反之)、PG 实例渲染死锁区块(假空态)、MySQL 5.7/MariaDB 实例未被明确拒绝;
 - 锁等待链数据错误:等待/阻塞双方 pid、锁对象、时长映射错位,阻塞 SQL 为空时缺「空闲事务持锁」弱化提示;
 - 降级语义丢失:performance_schema=OFF 时直接查 data_locks 把"看不到"误报成"无锁等待"(应显示区块 Alert)、无 PROCESS 账号未翻译成授权指引、单区块失败拖垮整页(应区块级降级);
@@ -14,8 +14,8 @@
 ## Scope
 
 - 页面:`/#/lockAnalysis`(`frontend/src/views/lockAnalysis/index.vue`)。
-- 入口:侧边栏主菜单「锁分析」(`utils/buildSidebarMenu.js`,条件 `myAuth.includes('DM_LOCK_READ') && !isDesktop`,session 条目之后);路由 `meta: { requiredAuth: 'DM_LOCK_READ' }`(`router/index.js` beforeEach 闸)。
-- 接口(`LockAnalysisController`,前缀 `/api/entry/lockAnalysis`,均 `@RequestAuth(DM_LOCK_READ)`):
+- 入口:侧边栏主菜单「锁分析」(`utils/buildSidebarMenu.js`,条件 `!isDesktop`,对所有登录账号显示,session 条目之后);路由无 `requiredAuth`(`router/index.js`),仅登录即可进入。
+- 接口(`LockAnalysisController`,前缀 `/api/entry/lockAnalysis`,均仅登录 `@RequestAuth(strategy = Ignore)`):
   - `POST /listInstances`:租户内 ∩ 白名单 {MySQL, PostgreSQL} ∩ 未删除的数据源 `[{dsId, dsName, dsType}]`,按名称排序;
   - `POST /overview`:`{dsId}` → `{branch, version, deadlockSupported, lockWaits[], transactions[], deadlock, deadlockAbsent, privilegeHint, partialErrors{}}`;纯只读,**不落操作审计**(平台只读接口先例);一次刷新=一个短诊断会话内串行 SQL(MySQL 5 条:VERSION → @@performance_schema → 锁等待 → innodb_trx → SHOW ENGINE INNODB STATUS;PG 2 条:pg_blocking_pids 锁等待 → pg_stat_activity 活跃事务),单条 10s 超时。
 - 错误契约:白名单外类型 → 「该数据源类型暂不支持锁分析」;跨租户/不存在 dsId → 「数据源不存在或无权限」(零远程调用);MySQL 版本 <8.0/含 MariaDB/解析失败 → 「锁分析仅支持 MySQL 8.0 及以上版本(当前实例版本:…)」整体拒绝;MySQL 锁视图 access/command denied → 「查询锁信息失败:…PROCESS 权限…原始错误:…」整体失败;P_S=OFF → `partialErrors.lockWaits` 区块 Alert(事务/死锁正常);单区块非权限失败/超时 → 该区块 Alert 降级,其余正常;PG 无 pg_monitor → 页顶黄色 `privilegeHint` Alert(query 列显示 `<insufficient privileges>` 掩码,列表不中断)。
@@ -32,9 +32,9 @@
   - X1(可选):白名单外数据源(MariaDB/TiDB/Oracle 等任一,环境中已有即可);
   - L1(可选):MySQL 5.7 或 MariaDB 实例(版本防御实测;不在下拉中,需直调接口验证)。
 - 上述实例绑定的 worker 在线。
-- 账号矩阵(可用角色管理页临时授权,测后恢复):
-  - A:Manager 或 DBA 角色(默认含 DM_LOCK_READ);
-  - B:子账号,角色不授「锁等待与死锁分析查看」(如默认 Developers)。
+- 账号矩阵:
+  - A:主账号或任一持有数据源的子账号(本页无角色标签要求,应都能进);
+  - B:普通子账号(如默认 Developers,不授任何诊断权限)——用于验证"无标签也能进"这条已反转的结论。
 - 死锁/锁等待构造需**两个以上独立数据库客户端会话**(mysql CLI / psql 或平台 SQL 工作台多标签);仅允许在本地/测试实例执行。
 
 ## Test Data
@@ -52,15 +52,15 @@
 
 ### S1 Permission · 权限矩阵(P0)
 
-- 风险/目的:`DM_LOCK_READ` 菜单/路由/接口三层闸;纯只读无写端点。P0。
+- 风险/目的:本页对所有登录账号开放(菜单/路由/接口均不设角色标签),纯只读无写端点。P0。
 - 初始状态:分别以 B、A 账号登录任意主页面。
 - 步骤与预期:
-  1. 账号 B:侧边栏**无**「锁分析」入口(「会话管理」等其他条目不受影响);地址栏直连 `/#/lockAnalysis` → 被重定向到默认页,不渲染锁分析页;
-  2. 账号 B:开发者工具直接 `POST /api/entry/lockAnalysis/overview`(携带登录 Cookie,body `{"dsId":<M1 id>}`)→ 406,前端统一「权限异常」弹窗文案含缺失权限点;`POST /listInstances` 同;
+  1. 账号 B(普通子账号,不授任何诊断权限):侧边栏**有**「锁分析」入口(「会话管理」等其他条目不受影响);地址栏直连 `/#/lockAnalysis` 直接进入页面(不再被重定向);
+  2. 账号 B:开发者工具直接 `POST /api/entry/lockAnalysis/overview`(携带登录 Cookie,body `{"dsId":<M1 id>}`)→ 正常返回,不再 406;`POST /listInstances` 同;
   3. 账号 A:侧边栏出现「锁分析」(session 条目之后,锁形图标),进入页面可选实例;
-  4. 角色管理页确认「运维诊断」类目下存在「锁等待与死锁分析查看」权限点(en 环境显示 Lock & Deadlock Analysis View),DBA/Manager 角色默认勾选。
-  5. 壳层(账号 A 进入 `/#/lockAnalysis` 后):侧边栏「锁分析」条目呈选中态(有着重底色 `is-active`),页头标题为「锁分析」(en: Lock Analysis),**不是**「配置」。
-- 恢复:如为测试临时授权,在角色管理页还原。
+  4. 角色管理页「运维诊断」类目下**不再**有「锁等待与死锁分析查看」权限点(en 环境原 Lock & Deadlock Analysis View),该标签已随「对所有人开放」删除;若旧角色数据中残留同名授权,按孤儿数据处理,不产生任何实际效果。
+  5. 壳层(任一登录账号进入 `/#/lockAnalysis` 后):侧边栏「锁分析」条目呈选中态(有着重底色 `is-active`),页头标题为「锁分析」(en: Lock Analysis),**不是**「配置」。
+- 恢复:无(不再需要角色授权调整)。
 
 ### S2 Main Flow · 锁等待链(P0,MySQL 与 PG 各一遍)
 

@@ -219,6 +219,8 @@ public class OidcApi {
     // non-standard "phone" claim and "phone_number" is absent; read it as a fallback.
     private static final String OIDC_Phone_Casdoor = "phone";
     private static final String OIDC_Picture  = "picture";
+    // Casdoor 自定义用户字段（钉钉头像 URL），标准 picture 缺失时回退读取。
+    private static final String OIDC_Picture_Casdoor = "oauth_DingTalk_avatarUrl";
     // DingTalk directory department claims relayed by the IdP (e.g. Logto custom claims).
     // Raw pass-through only — normalization/parsing happens console-side (DingDeptClaimParser).
     private static final String OIDC_DeptIds   = "dingtalk_dept_ids";
@@ -242,6 +244,10 @@ public class OidcApi {
         }
         userData.setPhone(phone);
         userData.setBindAccount(decodedJWT.getClaim(OIDC_Account).asString());
+        userData.setAvatar(decodedJWT.getClaim(OIDC_Picture).asString());
+        if (StringUtils.isBlank(userData.getAvatar())) {
+            userData.setAvatar(decodedJWT.getClaim(OIDC_Picture_Casdoor).asString());
+        }
         userData.setDeptIds(readRawClaim(decodedJWT, OIDC_DeptIds));
         userData.setDeptNames(readRawClaim(decodedJWT, OIDC_DeptNames));
         userData.setAccessToken(idToken);

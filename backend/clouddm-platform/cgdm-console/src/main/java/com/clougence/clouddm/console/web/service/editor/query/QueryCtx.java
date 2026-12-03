@@ -55,6 +55,17 @@ public class QueryCtx {
     private long                   receiveCost;
     private final AtomicLong       receiveTimes;
 
+    /** 1-based position of the statement currently running in this batch (console message numbering). */
+    private int                    statementSeq;
+    /** Update count of the running statement; null for statements that return a result set. */
+    private Long                   statementAffectedRows;
+    /** Set when the running statement echoed any result (rows or count), 0 rows included. */
+    private boolean                statementHasResult;
+    /** Failure text of the running statement, null when it succeeded. */
+    private String                 statementError;
+    /** Set once the running statement's outcome has been reported, so a late flush cannot duplicate it. */
+    private boolean                statementReported;
+
     public QueryCtx(DsLevels levels, DataSourceConfig dsConfig, SessionContextDTO ctxDTO, Map<String, Object> ctxParams,//
                     SessionSpi sessionSpi, SqlEngineSpi sqlEngine, RdbSupportSpi supportSpi){
         this.levels = levels;
@@ -84,5 +95,19 @@ public class QueryCtx {
 
     public void incrementReceiveTimes() {
         this.receiveTimes.incrementAndGet();
+    }
+
+    /** Opens the next statement slot; per-statement result fields reset so they never leak across statements. */
+    public void nextStatement() {
+        this.statementSeq++;
+        this.statementAffectedRows = null;
+        this.statementHasResult = false;
+        this.statementError = null;
+        this.statementReported = false;
+    }
+
+    /** True when the current slot carries anything worth reporting (used by the batch-end safety flush). */
+    public boolean hasUnreportedStatementResult() {
+        return !this.statementReported && (this.statementError != null || this.statementAffectedRows != null || this.statementHasResult);
     }
 }

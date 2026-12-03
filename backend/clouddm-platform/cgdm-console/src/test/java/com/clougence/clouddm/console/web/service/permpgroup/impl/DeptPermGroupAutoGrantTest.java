@@ -180,7 +180,61 @@ public class DeptPermGroupAutoGrantTest {
         verify(userMapper).updateDingtalkIdentity(NEW_UID, "new-user", null);
     }
 
-    private static final String PUID           = "9999999999999999";
+    @Test
+    public void avatarSync_changedHttpsAvatarIsWritten() {
+        AuthDal authDal = mock(AuthDal.class);
+        DmAuthUserMapper userMapper = mock(DmAuthUserMapper.class);
+        when(authDal.userMapper()).thenReturn(userMapper);
+        DmAuthUserDO storedUser = new DmAuthUserDO();
+        storedUser.setAvatar("https://img.example.com/old.png");
+        when(userMapper.queryByUid(NEW_UID)).thenReturn(storedUser);
+        DingtalkIdentitySync sync = new DingtalkIdentitySync();
+        ReflectionTestUtils.setField(sync, "authDal", authDal);
+        UserData data = new UserData();
+        data.setAvatar("https://img.example.com/new.png");
+
+        sync.sync(NEW_UID, data);
+
+        verify(userMapper).updateAvatar(NEW_UID, "https://img.example.com/new.png");
+    }
+
+    @Test
+    public void avatarSync_sameAvatarDoesNotWrite() {
+        AuthDal authDal = mock(AuthDal.class);
+        DmAuthUserMapper userMapper = mock(DmAuthUserMapper.class);
+        when(authDal.userMapper()).thenReturn(userMapper);
+        DmAuthUserDO storedUser = new DmAuthUserDO();
+        storedUser.setAvatar("https://img.example.com/a.png");
+        when(userMapper.queryByUid(NEW_UID)).thenReturn(storedUser);
+        DingtalkIdentitySync sync = new DingtalkIdentitySync();
+        ReflectionTestUtils.setField(sync, "authDal", authDal);
+        UserData data = new UserData();
+        data.setAvatar("https://img.example.com/a.png");
+
+        sync.sync(NEW_UID, data);
+
+        verify(userMapper, never()).updateAvatar(anyString(), anyString());
+    }
+
+    @Test
+    public void avatarSync_blankOrNonHttpAvatarIsIgnored() {
+        AuthDal authDal = mock(AuthDal.class);
+        DmAuthUserMapper userMapper = mock(DmAuthUserMapper.class);
+        when(authDal.userMapper()).thenReturn(userMapper);
+        DingtalkIdentitySync sync = new DingtalkIdentitySync();
+        ReflectionTestUtils.setField(sync, "authDal", authDal);
+        UserData blank = new UserData();
+        blank.setAvatar("   ");
+        UserData script = new UserData();
+        script.setAvatar("javascript:alert(1)");
+
+        sync.sync(NEW_UID, blank);
+        sync.sync(NEW_UID, script);
+
+        verify(userMapper, never()).updateAvatar(anyString(), anyString());
+    }
+
+    private static final String PUID          = "9999999999999999";
     private static final String NEW_UID        = "u-new-1";
     private static final String AUTO_URI       = "/system/auto/permGroup/memberAdd";
     private static final String AUTO_RM_URI    = "/system/auto/permGroup/memberRemove";

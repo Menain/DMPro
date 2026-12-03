@@ -229,6 +229,22 @@ public class MySqlVersionConfigurationTest {
     }
 
     @Test
+    public void executionPlanAllowsSessionFunctionsInsideSelfContainedTransaction() {
+        // 事务单元内 BEGIN..COMMIT 与语句跑在同一会话上，行数、自增值等会话状态取值确定。
+        SqlExecutionUnitPlan plan = executionPlan("BEGIN; INSERT INTO t(id) VALUES (1); SELECT LAST_INSERT_ID();"
+            + " SELECT ROW_COUNT(); COMMIT;");
+        Assertions.assertEquals(1, plan.getUnits().size());
+        Assertions.assertEquals("TRANSACTION", plan.getUnits().get(0).getKind());
+        Assertions.assertEquals(List.of(1, 2, 3, 4, 5),
+            plan.getUnits().get(0).getStatements().stream().map(sql -> sql.getStatementOrder()).toList());
+        // 事务结束后换回独立语句单元，会话状态不再可复现。
+        Assertions.assertEquals("SESSION_DEPENDENCY", Assertions.assertThrows(SqlExecutionPlanException.class,
+            () -> executionPlan("BEGIN; INSERT INTO t(id) VALUES (1); COMMIT; INSERT INTO u(id) VALUES (ROW_COUNT());")).getReason());
+        Assertions.assertEquals("SESSION_DEPENDENCY", Assertions.assertThrows(SqlExecutionPlanException.class,
+            () -> executionPlan("BEGIN; SET autocommit=0; COMMIT;")).getReason());
+    }
+
+    @Test
     public void executionPlanRejectsProcedureBodiesRatherThanInferringTransactions() {
         Assertions.assertThrows(SqlExecutionPlanException.class,
             () -> executionPlan("CREATE PROCEDURE p() BEGIN UPDATE t SET n=1; END;"));

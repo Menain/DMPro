@@ -15,6 +15,9 @@
  */
 package com.clougence.rdp.service.impl;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -48,9 +51,35 @@ public class RdpDsEnvServiceImpl implements RdpDsEnvService {
     @Resource
     private DataSourceDal datasourceDal;
 
+    /**
+     * Preferred display order for the well-known environments, most production-facing first. Names are
+     * matched case-insensitively; anything not listed keeps the mapper order and sorts after these.
+     */
+    private static final List<String> ENV_DISPLAY_ORDER = Arrays.asList("OnlyReadPROD", "PRE", "POC", "TEST", "DEV");
+
     @Override
     public List<DmSysEnvDO> listDsEnv(String puid, String uid, String match) {
-        return this.systemDal.envMapper().listByCondition(puid, match);
+        List<DmSysEnvDO> envList = this.systemDal.envMapper().listByCondition(puid, match);
+        if (CollectionUtils.isEmpty(envList)) {
+            return envList;
+        }
+        // Stable sort: environments absent from ENV_DISPLAY_ORDER keep their original relative order.
+        List<DmSysEnvDO> sorted = new ArrayList<>(envList);
+        sorted.sort(Comparator.comparingInt(env -> precedenceOf(env.getEnvName())));
+        return sorted;
+    }
+
+    private static int precedenceOf(String envName) {
+        if (envName == null) {
+            return ENV_DISPLAY_ORDER.size();
+        }
+        String name = envName.trim();
+        for (int i = 0; i < ENV_DISPLAY_ORDER.size(); i++) {
+            if (ENV_DISPLAY_ORDER.get(i).equalsIgnoreCase(name)) {
+                return i;
+            }
+        }
+        return ENV_DISPLAY_ORDER.size();
     }
 
     @Override

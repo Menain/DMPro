@@ -40,6 +40,7 @@ import com.clougence.clouddm.console.web.service.editor.model.DataEditorChangeDT
 import com.clougence.clouddm.console.web.service.editor.model.DataEditorExecuteResultDTO;
 import com.clougence.clouddm.console.web.service.editor.model.DataEditorResultDTO;
 import com.clougence.clouddm.console.web.service.editor.model.DataEditorUpdateDTO;
+import com.clougence.clouddm.console.web.service.security.AuditService;
 import com.clougence.clouddm.console.web.util.DmConvertUtils;
 import com.clougence.clouddm.console.web.util.DmDsUtils;
 import com.clougence.clouddm.console.web.util.MaskingAuditUtils;
@@ -90,6 +91,8 @@ public class DsDataEditorServiceImpl implements DsDataEditorService {
     /** C6/M3+M5: DANGLING-rejection trail + the table-level DM_SENSITIVE exemption audit (never-throw). */
     @Resource
     private RdpOpAuditService   rdpOpAuditService;
+    @Resource
+    private AuditService        auditService;
 
     /** for service API '/editor/data/fetchData' */
     @Override
@@ -113,7 +116,7 @@ public class DsDataEditorServiceImpl implements DsDataEditorService {
             if (selectFO.getOffset() < 0) {
 
                 String countSql = selectCount(dsDO, catalog, schema, table, targetType, selectFO.getCondition());
-                EditorResultSet result = doFetchCount(sessionId, uid, dsConfig, countSql, table);
+                EditorResultSet result = doFetchCount(sessionId, uid, dsDO.getId(), dsConfig, countSql, table);
                 if (!result.isSuccess()) {
                     throw new ErrorMessageException(result.getMessage());
                 }
@@ -181,7 +184,7 @@ public class DsDataEditorServiceImpl implements DsDataEditorService {
             String countSql = selectCount(dsDO, catalog, schema, table, targetType, selectFO.getCondition());
 
             // fetch count
-            EditorResultSet result = doFetchCount(sessionId, uid, dsConfig, countSql, table);
+            EditorResultSet result = doFetchCount(sessionId, uid, dsDO.getId(), dsConfig, countSql, table);
 
             // result
             if (result.isSuccess()) {
@@ -287,7 +290,7 @@ public class DsDataEditorServiceImpl implements DsDataEditorService {
     // Utils Method
     //
 
-    private EditorResultSet doFetchCount(String sessionId, String uid, DataSourceConfig dsConfig, String countSql, String table) {
+    private EditorResultSet doFetchCount(String sessionId, String uid, long dsId, DataSourceConfig dsConfig, String countSql, String table) {
 
         // create session/request
         QueryRequest request = DmDsUtils.createRequestCtx(dsConfig);
@@ -295,6 +298,8 @@ public class DsDataEditorServiceImpl implements DsDataEditorService {
         request.setQueryArgs(Collections.emptyList());
         request.setQueryTypes(Set.of(SplitQueryType.SELECT));
         request.setRequester(Requester.CONSOLE);
+
+        this.auditService.prepareAudit(dsId, uid, request);
 
         // execute sql
         try {
@@ -364,6 +369,8 @@ public class DsDataEditorServiceImpl implements DsDataEditorService {
                 maskingRules, com.clougence.clouddm.platform.dal.model.monitor.AuditChannel.CONSOLE);
         }
 
+        this.auditService.prepareAudit(dsId, uid, request);
+
         // execute sql
         try {
             ResultList result = this.queryService.syncExecuteQuery(uid, sessionId, request);
@@ -411,6 +418,8 @@ public class DsDataEditorServiceImpl implements DsDataEditorService {
         if (extSpi != null) {
             extSpi.beforeExecute(tableMeta, updateData.getDmlType(), request);
         }
+
+        this.auditService.prepareAudit(dsDO.getId(), uid, request);
 
         // execute sql
         try {

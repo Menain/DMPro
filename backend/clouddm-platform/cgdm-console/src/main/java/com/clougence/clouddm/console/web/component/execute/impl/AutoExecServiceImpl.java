@@ -854,8 +854,8 @@ public class AutoExecServiceImpl implements AutoExecService {
         }
 
         if (!success) {
-            log.error("[ProdRelease] stage=statement_execution_failed, releaseId={}, stmtId={}, sourceTicketId={}, sql={}, error={}",
-                release.getId(), stmt.getId(), stmt.getSourceTicketId(), stmt.getSqlContent(), errorDetail);
+            log.error("[ProdRelease] stage=statement_execution_failed, releaseId={}, stmtId={}, sourceTicketId={}, sqlLength={}, error={}",
+                release.getId(), stmt.getId(), stmt.getSourceTicketId(), stmt.getSqlContent() == null ? 0 : stmt.getSqlContent().length(), errorDetail);
         }
 
         // ADR-013 M2 segment-aware completion (design D3/D9): a manifest-carrying stmt's job is ONE
@@ -1604,9 +1604,16 @@ public class AutoExecServiceImpl implements AutoExecService {
                     if (failed != null && failed.getWorkerSeqNumber() == null) {
                         var attempt = this.sqlExecutionStates.getAttemptForJob(jobId);
                         if (attempt != null) {
-                            this.sqlExecutionStates.markLostAttempt(jobId, safeMessage);
-                            this.sqlExecutionStates.confirmAttemptStopped(jobId, attempt.getAttemptId(),
-                                SYSTEM_OPERATOR, "CONSOLE_NOT_DISPATCHED");
+                            // A preparation failure names the unit it rejected, so the plan fails at that
+                            // statement and the detail page can show it. Every other dispatch failure has
+                            // no unit to blame and keeps the attempt-level lost/stopped marking.
+                            if (e instanceof com.clougence.clouddm.console.web.component.execute.unit.SqlUnitPreparationException prepared) {
+                                this.sqlExecutionStates.failUndispatchedUnit(jobId, prepared.getUnitId(), safeMessage);
+                            } else {
+                                this.sqlExecutionStates.markLostAttempt(jobId, safeMessage);
+                                this.sqlExecutionStates.confirmAttemptStopped(jobId, attempt.getAttemptId(),
+                                    SYSTEM_OPERATOR, "CONSOLE_NOT_DISPATCHED");
+                            }
                         }
                         this.execDal.autoJobMapper().markJobFailedIfActive(jobId);
                         if (failed.getDependOnReleaseStmtId() != null) this.handleReleaseJobCompletion(jobId, false, safeMessage);

@@ -225,6 +225,9 @@ public enum SplitQueryType {
     DATA_EXPORT,
     // Metadata
     METADATA,
+    // Privilege read (SHOW GRANTS / SHOW PRIVILEGES): read-only but not a schema-metadata lookup,
+    // kept apart from METADATA so governance can admit metadata reads while refusing privilege reads.
+    PRIVILEGE_READ,
 
     // performance
     PERFORMANCE,

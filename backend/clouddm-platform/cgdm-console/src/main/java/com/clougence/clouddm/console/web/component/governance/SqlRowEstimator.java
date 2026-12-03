@@ -37,6 +37,7 @@ import com.clougence.clouddm.console.web.component.analysis.QueryAnalysisService
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.component.execute.QueryService;
+import com.clougence.clouddm.console.web.service.security.AuditService;
 import com.clougence.clouddm.console.web.util.DmDsUtils;
 import com.clougence.clouddm.platform.plugin.DsPluginInfo;
 import com.clougence.clouddm.platform.plugin.PluginManager;
@@ -97,6 +98,8 @@ public class SqlRowEstimator {
     private DmDsConfigService    dmDsConfigService;
     @jakarta.annotation.Resource
     private QueryService        queryService;
+    @jakarta.annotation.Resource
+    private AuditService        auditService;
 
     @PreDestroy
     void shutdown() {
@@ -168,7 +171,7 @@ public class SqlRowEstimator {
         List<StmtEstimation> perStatement = new ArrayList<>(dmlScripts.size());
 
         for (SplitScript script : dmlScripts) {
-            Long stmtRows = estimateOneStatement(script, dsConfig, dsLevels, options, explainSpi, rewriteSpi, parameters, ownerUid);
+            Long stmtRows = estimateOneStatement(script, dsConfig, dsLevels, options, explainSpi, rewriteSpi, parameters, ownerUid, dsId);
             // 1-based exec_order domain (R11: SplitScript.index + 1) — the join key the DML batch
             // marking seam uses; never the 0-based preview index
             perStatement.add(new StmtEstimation((int) script.getIndex() + 1, stmtRows));
@@ -188,7 +191,7 @@ public class SqlRowEstimator {
         SplitScript script, DataSourceConfig dsConfig, DsLevels dsLevels,
         AnalysisQueryOptions options, ExplainPlanSpi explainSpi,
         RewriteSpi rewriteSpi, SqlParserParameters parameters,
-        String ownerUid) {
+        String ownerUid, long dsId) {
 
         // Get QueryRequest with behavior relations
         QueryRequest request;
@@ -253,12 +256,12 @@ public class SqlRowEstimator {
         explainRequest.getResultConf().setRefreshStatus(true);
 
         // Execute EXPLAIN with timeout
-        return executeExplainWithTimeout(ownerUid, dsConfig, dsLevels, explainRequest, explainSpi, request.getRelations());
+        return executeExplainWithTimeout(ownerUid, dsConfig, dsLevels, explainRequest, explainSpi, request.getRelations(), dsId);
     }
 
     private Long executeExplainWithTimeout(
         String ownerUid, DataSourceConfig dsConfig, DsLevels dsLevels, QueryRequest explainRequest,
-        ExplainPlanSpi explainSpi, List<BehaviorRelation> relations) {
+        ExplainPlanSpi explainSpi, List<BehaviorRelation> relations, long dsId) {
 
         Future<Long> future = timeoutExecutor.submit(() -> {
             String sessionId = createExplainSession(ownerUid, dsConfig, dsLevels);
@@ -266,6 +269,8 @@ public class SqlRowEstimator {
                 return null;
             }
             try {
+                // The precheck EXPLAIN hits the database too — record it (row first: SQL_END only updates by queryId).
+                auditService.prepareAudit(dsId, ownerUid, explainRequest);
                 ResultList resultList = queryService.syncExecuteQuery(ownerUid, sessionId, explainRequest);
                 List<Result> rawResults = resultList == null ? Collections.emptyList() : resultList.getResultList();
                 Result failure = rawResults.stream().filter(value -> {

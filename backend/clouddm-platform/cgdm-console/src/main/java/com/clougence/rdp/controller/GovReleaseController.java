@@ -47,6 +47,7 @@ import com.clougence.clouddm.console.web.model.fo.prodrelease.RouteOverrideListF
 import com.clougence.clouddm.console.web.model.fo.prodrelease.SchemaGateOverrideGrantFO;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.SchemaGateOverrideListFO;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.SchemaGateOverrideRevokeFO;
+import com.clougence.clouddm.console.web.model.vo.DmPageVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.ProdReleaseDetailVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.ProdReleaseListVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.RouteOverrideVO;
@@ -101,9 +102,10 @@ public class GovReleaseController {
     @RequestMapping(value = "/govrelease/list", method = RequestMethod.POST)
     public ResWebData<?> list(@RequestBody ProdReleaseListFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
-        List<ProdReleaseListVO> data = prodReleaseService.listReleases(
+        DmPageVO<ProdReleaseListVO> data = prodReleaseService.listReleases(
             puid, fo != null ? fo.getStatus() : null,
             fo != null ? fo.getDays() : null,
+            fo != null ? fo.getFinished() : null,
             fo != null ? fo.getPage() : 1, fo != null ? fo.getSize() : 20);
         return ResWebDataUtils.buildSuccess(data);
     }

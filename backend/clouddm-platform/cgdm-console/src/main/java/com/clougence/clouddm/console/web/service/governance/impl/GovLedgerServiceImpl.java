@@ -18,6 +18,7 @@ package com.clougence.clouddm.console.web.service.governance.impl;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -35,9 +36,16 @@ import com.clougence.clouddm.platform.dal.mapper.ownership.DmGovOwnershipAuditMa
 import com.clougence.clouddm.platform.dal.model.ownership.DmGovOwnershipAuditDO;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.clougence.clouddm.console.web.component.approval.model.ApprovalMO;
+import com.clougence.clouddm.api.common.exception.ErrorMessageException;
+import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.GovLedgerDetailFO;
+import com.clougence.clouddm.console.web.model.fo.prodrelease.GovLedgerExcludeFO;
+import com.clougence.clouddm.console.web.model.fo.prodrelease.GovLedgerExclusionQueryFO;
+import com.clougence.clouddm.console.web.model.fo.prodrelease.GovLedgerRestoreFO;
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2GroupVO;
+import com.clougence.clouddm.console.web.model.vo.prodrelease.GovLedgerExclusionVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.GovLedgerTicketVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.LedgerDbItemVO;
 import com.clougence.clouddm.console.web.service.governance.GovLedgerService;
@@ -47,6 +55,8 @@ import com.clougence.clouddm.platform.dal.access.DbPairDal;
 import com.clougence.clouddm.platform.dal.access.ProdReleaseDal;
 import com.clougence.clouddm.platform.dal.access.TicketDbStmtDal;
 import com.clougence.clouddm.platform.dal.mapper.datasource.DmDsMapper;
+import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmGovLedgerExclusionMapper;
+import com.clougence.clouddm.platform.dal.model.prodrelease.DmGovLedgerExclusionDO;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
@@ -102,6 +112,8 @@ public class GovLedgerServiceImpl implements GovLedgerService {
     private DbPairDal          dbPairDal;
     @Resource
     private DataSourceDal       dsDal;
+    @Resource
+    private DmGovLedgerExclusionMapper ledgerExclusionMapper;
 
     @Override
     public List<GovLedgerTicketVO> list(String puid) {
@@ -124,6 +136,17 @@ public class GovLedgerServiceImpl implements GovLedgerService {
         Map<Long, List<DmTicketDbStmtDO>> byTicket = new LinkedHashMap<>();
         for (DmTicketDbStmtDO s : stmts) {
             byTicket.computeIfAbsent(s.getTicketId(), k -> new ArrayList<>()).add(s);
+        }
+
+        // 2b. Administrator exclusions drop a ticket from the ledger entirely; the same check
+        //     lives in ProdReleaseServiceImpl.collectSourceEntries so the merge API cannot be
+        //     reached by ticket id either.
+        Set<Long> excluded = activeExclusionTicketIds(byTicket.keySet());
+        if (!excluded.isEmpty()) {
+            byTicket.keySet().removeAll(excluded);
+            if (byTicket.isEmpty()) {
+                return Collections.emptyList();
+            }
         }
 
         // 3. Batch-load all tickets (avoid N+1)
@@ -277,6 +300,168 @@ public class GovLedgerServiceImpl implements GovLedgerService {
         audit.setBeforeOwnership(JsonUtils.toJson(before));
         audit.setAfterOwnership(JsonUtils.toJson(after));
         ownershipAuditMapper.insert(audit);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void exclude(String puid, String uid, boolean administrator, GovLedgerExcludeFO fo) {
+        DmApprovalDO ticket = approvalDal.approvalMapper().selectByIdForUpdate(fo.getTicketId());
+        if (ticket == null || !puid.equals(ticket.getPrimaryUid())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage("LEDGER_EXCLUDE_NOT_FOUND"));
+        }
+        if (!administrator) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage("LEDGER_EXCLUDE_FORBIDDEN"));
+        }
+        if (!isLedgerCandidate(ticket)) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage("LEDGER_EXCLUDE_NOT_CANDIDATE"));
+        }
+        DmGovLedgerExclusionDO existing = ledgerExclusionMapper.selectOne(
+            new QueryWrapper<DmGovLedgerExclusionDO>().eq("ticket_id", ticket.getId()));
+        if (existing != null) {
+            // Restored row → revive it; an already-active row is a no-op.
+            if (Integer.valueOf(0).equals(existing.getRevoked())) {
+                return;
+            }
+            DmGovLedgerExclusionDO revive = new DmGovLedgerExclusionDO();
+            revive.setId(existing.getId());
+            revive.setOperatorUid(uid);
+            revive.setReason(fo.getReason());
+            revive.setRevoked(0);
+            ledgerExclusionMapper.updateById(revive);
+            return;
+        }
+        DmGovLedgerExclusionDO row = new DmGovLedgerExclusionDO();
+        row.setTicketId(ticket.getId());
+        row.setPrimaryUid(ticket.getPrimaryUid());
+        row.setOperatorUid(uid);
+        row.setReason(fo.getReason());
+        row.setRevoked(0);
+        ledgerExclusionMapper.insert(row);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Throwable.class)
+    public void restore(String puid, String uid, boolean administrator, GovLedgerRestoreFO fo) {
+        DmApprovalDO ticket = approvalDal.approvalMapper().selectByIdForUpdate(fo.getTicketId());
+        if (ticket == null || !puid.equals(ticket.getPrimaryUid())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage("LEDGER_EXCLUDE_NOT_FOUND"));
+        }
+        if (!administrator) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage("LEDGER_EXCLUDE_FORBIDDEN"));
+        }
+        DmGovLedgerExclusionDO existing = ledgerExclusionMapper.selectOne(
+            new QueryWrapper<DmGovLedgerExclusionDO>().eq("ticket_id", ticket.getId()));
+        if (existing == null || Integer.valueOf(1).equals(existing.getRevoked())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage("LEDGER_EXCLUDE_NOT_EXCLUDED"));
+        }
+        DmGovLedgerExclusionDO row = new DmGovLedgerExclusionDO();
+        row.setId(existing.getId());
+        row.setRevoked(1);
+        row.setRevokedBy(uid);
+        row.setRevokedAt(new Date());
+        row.setRevokeReason(fo.getReason());
+        ledgerExclusionMapper.updateById(row);
+    }
+
+    @Override
+    public List<GovLedgerExclusionVO> listExclusions(String puid, GovLedgerExclusionQueryFO fo) {
+        QueryWrapper<DmGovLedgerExclusionDO> query = new QueryWrapper<DmGovLedgerExclusionDO>()
+            .eq("revoked", 0)
+            .orderByDesc("gmt_create");
+        Date since = exclusionSince(fo);
+        if (since != null) {
+            query.ge("gmt_create", since);
+        }
+        List<DmGovLedgerExclusionDO> rows = ledgerExclusionMapper.selectList(query);
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Long> ticketIds = rows.stream().map(DmGovLedgerExclusionDO::getTicketId).collect(Collectors.toList());
+        Map<Long, DmApprovalDO> ticketMap = new HashMap<>();
+        List<DmApprovalDO> tickets = approvalDal.approvalMapper().selectBatchIds(ticketIds);
+        if (tickets != null) {
+            for (DmApprovalDO t : tickets) {
+                ticketMap.put(t.getId(), t);
+            }
+        }
+        List<GovLedgerExclusionVO> result = new ArrayList<>();
+        for (DmGovLedgerExclusionDO row : rows) {
+            DmApprovalDO ticket = ticketMap.get(row.getTicketId());
+            GovLedgerExclusionVO vo = new GovLedgerExclusionVO();
+            vo.setTicketId(row.getTicketId());
+            vo.setOperatorUid(row.getOperatorUid());
+            vo.setReason(row.getReason());
+            vo.setGmtCreate(DateFormatType.s_yyyyMMdd_HHmmss.format(row.getGmtCreate()));
+            if (ticket != null) {
+                vo.setTicketTitle(ticket.getTicketTitle());
+                ApprovalMO mo = JsonUtils.toObj(ticket.getTicketInfo(), ApprovalMO.class);
+                vo.setTicketType(mo != null ? mo.getTicketType() : null);
+            }
+            result.add(vo);
+        }
+        return result;
+    }
+
+    /** Lower bound of the exclusion window; {@code null} means no limit. Defaults to one week. */
+    private Date exclusionSince(GovLedgerExclusionQueryFO fo) {
+        String range = fo == null || fo.getRange() == null ? "WEEK" : fo.getRange();
+        long days;
+        if ("ALL".equals(range)) {
+            return null;
+        }
+        if ("MONTH".equals(range)) {
+            days = 30L;
+        } else if ("HALF_YEAR".equals(range)) {
+            days = 180L;
+        } else {
+            days = 7L;
+        }
+        return new Date(System.currentTimeMillis() - days * 24L * 3600L * 1000L);
+    }
+
+    /** Active (not restored) exclusions among the given tickets. */
+    private Set<Long> activeExclusionTicketIds(Set<Long> ticketIds) {
+        if (ticketIds == null || ticketIds.isEmpty()) {
+            return Collections.emptySet();
+        }
+        List<DmGovLedgerExclusionDO> rows = ledgerExclusionMapper.selectList(
+            new QueryWrapper<DmGovLedgerExclusionDO>()
+                .select("ticket_id")
+                .eq("revoked", 0)
+                .in("ticket_id", ticketIds));
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptySet();
+        }
+        return rows.stream().map(DmGovLedgerExclusionDO::getTicketId).collect(Collectors.toSet());
+    }
+
+    /** True when the ticket currently qualifies for the ledger (same two branches as {@link #list}). */
+    private boolean isLedgerCandidate(DmApprovalDO ticket) {
+        ApprovalMO mo = JsonUtils.toObj(ticket.getTicketInfo(), ApprovalMO.class);
+        if (mo == null) {
+            return false;
+        }
+        List<DmTicketDbStmtDO> stmts = ticketDbStmtDal.stmtMapper().queryByTicketId(ticket.getId());
+        if (stmts == null || stmts.isEmpty()) {
+            return false;
+        }
+        String ticketType = mo.getTicketType();
+        ApprovalStatus status = ticket.getTicketStatus();
+        boolean branchA = TICKET_TYPE_PRE_DDL.equals(ticketType)
+            && status == ApprovalStatus.FINISHED
+            && stmts.stream().allMatch(s -> EXEC_STATUS_SUCCESS.equals(s.getExecStatus()));
+        boolean branchB = TICKET_TYPE_PROD_DML.equals(ticketType)
+            && (status == ApprovalStatus.WAIT_RELEASE || status == ApprovalStatus.FINISHED)
+            && stmts.stream().allMatch(s -> EXEC_STATUS_PENDING.equals(s.getExecStatus()));
+        if (!branchA && !branchB) {
+            return false;
+        }
+        for (DmTicketDbStmtDO stmt : stmts) {
+            if (prodReleaseDal.stmtMapper().queryBySourceStmtId(stmt.getId()) != null) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

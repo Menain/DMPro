@@ -29,6 +29,7 @@ import com.clougence.utils.StringUtils;
 import jakarta.annotation.Resource;
 
 /** Adapts governance jobs to the versioned protocol; historical jobs never enter this path. */
+@lombok.extern.slf4j.Slf4j
 @Service
 public class SqlUnitJobAdapter {
     @Resource private DmDsConfigService configService;
@@ -53,6 +54,10 @@ public class SqlUnitJobAdapter {
              Stream<SplitScript> split = analysisService.analysisSplitStream(config, reader, List.of(), 1, 0)) {
             return spi.planExecutionUnits(split.toList());
         } catch (SqlExecutionPlanException e) {
+            // The rejection is a user-input verdict and reaches the caller as an error message, so
+            // without this line the operator only sees the message in the UI and nothing in the log.
+            log.warn("[SqlExecution] stage=plan_rejected, dsId={}, reason={}, statementOrder={}, line={}, column={}",
+                dsId, e.getReason(), e.getStatementOrder(), e.getLine(), e.getColumn());
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_PLAN_INVALID.name(),
                 e.getReason(), e.getStatementOrder(), e.getLine(), e.getColumn()));
         }
@@ -178,13 +183,7 @@ public class SqlUnitJobAdapter {
             List<SqlUnitStatementDTO> statements = new ArrayList<>();
             List<SqlUnitTableDTO> tables = new ArrayList<>();
             for (SqlExecutionStatement statement : unit.getStatements()) {
-                QueryRequest request;
-                try (StringReader reader = new StringReader(statement.getSql());
-                     Stream<QueryRequest> analyzed = analysisService.analysisRequestsStream(config, reader, List.of(), 1, 0, options)) {
-                    List<QueryRequest> requests = analyzed.toList();
-                    if (requests.size() != 1) throw invalid();
-                    request = requests.get(0);
-                }
+                QueryRequest request = analyze(config, options, unit, statement);
                 QueryRequest contextRequest = DmDsUtils.createRequestCtx(config);
                 request.setResultConf(contextRequest.getResultConf());
                 request.setDsId(ds.getId());
@@ -221,5 +220,24 @@ public class SqlUnitJobAdapter {
 
     private ErrorMessageException invalid() {
         return new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+    }
+
+    /**
+     * Statement analysis for one planned statement. A rejection is bound to the unit/statement it
+     * belongs to: analysis runs before the unit is claimed and before the job leaves PACKAGING, so an
+     * escaping exception used to strand the whole job at PENDING with every unit still PENDING — the
+     * detail page could not tell which statement was the problem.
+     */
+    private QueryRequest analyze(DataSourceConfig config, AnalysisQueryOptions options,
+                                 SqlExecutionUnit unit, SqlExecutionStatement statement) {
+        try (StringReader reader = new StringReader(statement.getSql());
+             Stream<QueryRequest> analyzed = analysisService.analysisRequestsStream(config, reader, List.of(), 1, 0, options)) {
+            List<QueryRequest> requests = analyzed.toList();
+            if (requests.size() != 1) throw invalid();
+            return requests.get(0);
+        } catch (RuntimeException e) {
+            String message = e.getMessage() == null ? invalid().getMessage() : e.getMessage();
+            throw new SqlUnitPreparationException(unit.getUnitId(), statement.getStatementOrder(), message);
+        }
     }
 }

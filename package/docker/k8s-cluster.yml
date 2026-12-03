@@ -173,6 +173,28 @@ spec:
               value: root
             - name: DB_PASSWORD
               value: "123456"
+            - name: CONSOLE_CROSS_ORIGINS
+              value: "*"
+            - name: CLOUDDM_REPORT_ENABLED
+              value: "false"
+            - name: CLOUDDM_UPGRADE_ENABLED
+              value: "false"
+          livenessProbe:
+            httpGet:
+              path: /healthcheck
+              port: 8222
+            initialDelaySeconds: 120
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /healthcheck
+              port: 8222
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
           volumeMounts:
             - name: conf
               mountPath: /root/cgdm/console/conf

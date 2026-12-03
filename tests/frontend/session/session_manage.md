@@ -4,7 +4,7 @@
 
 验证实例会话管理页的**权限矩阵、会话列表(过滤/排序/刷新/自动轮询)与 kill 高危流程(二次确认、保护规则、操作审计)**。主要防止的回归:
 
-- 权限闸失效:无 `DM_SESSION_READ` 的账号能看到菜单/直连路由/调通接口,或有 READ 无 `DM_SESSION_KILL` 的账号出现「终止」按钮;
+- 权限矩阵失效:非管理员账号出现「终止」按钮、直调 kill 接口未被拒;或仅登录账号反而看不到菜单/进不了页面(本页已对所有登录账号开放);
 - 保护矩阵前端层失效:受保护行(平台自身连接/系统用户/复制线程)的「终止」按钮变为可点,或 Poptip 保护原因丢失;
 - kill 高危链路退化:二次确认弹窗缺会话要素/不可撤销警示、共用账号强提示丢失、成功后列表不刷新、操作审计无记录;
 - 列表链路断裂:实例下拉、连接统计条、本地过滤/排序/分页、手动刷新、10s 自动轮询(含离开页面后定时器泄漏)。
@@ -12,11 +12,11 @@
 ## Scope
 
 - 页面:`/#/session`(`frontend/src/views/session/index.vue`)。
-- 入口:侧边栏主菜单「会话管理」(`utils/buildSidebarMenu.js`,条件 `myAuth.includes('DM_SESSION_READ') && !isDesktop`);路由 `meta: { requiredAuth: 'DM_SESSION_READ' }`(`router/index.js` beforeEach 闸)。
+- 入口:侧边栏主菜单「会话管理」(`utils/buildSidebarMenu.js`,条件 `!isDesktop`,对所有登录账号显示);路由无 `requiredAuth`(`router/index.js`),仅登录即可进入。
 - 接口(`SessionManageController`,前缀 `/api/entry/session`):
-  - `POST /listInstances`(DM_SESSION_READ):当前账号权限 ∩ 方言白名单的数据源 `[{dsId, dsName, dsType}]`;
-  - `POST /list`(DM_SESSION_READ):`{dsId}` → `{selfConnectionId, sessions:[{id,user,host,db,command,time,state,info,killable,protectedReason,sharedAccount}], privilegeHint}`,全量返回,前端本地过滤+排序+本地分页渲染(默认 50/页,分页只影响渲染切片,统计条基于全量);`privilegeHint` 仅 PostgreSQL 可能非空(数据源账号未授 pg_monitor 时返回已 i18n 文案,前端表格上方黄色 Alert 直接展示),MySQL 家族恒 null;
-  - `POST /kill`(DM_SESSION_KILL + `checkOpPassword=true`):`{dsId, sessionId}`,成功空 data;业务失败为 code=0 信封 + 服务端 i18n msg,经统一错误队列弹窗展示。
+  - `POST /listInstances`(仅登录,`AuthStrategy.Ignore`):方言白名单内的数据源 `[{dsId, dsName, dsType}]`;
+  - `POST /list`(仅登录):`{dsId}` → `{selfConnectionId, sessions:[{id,user,host,db,command,time,state,info,killable,protectedReason,sharedAccount}], privilegeHint}`,全量返回,前端本地过滤+排序+本地分页渲染(默认 50/页,分页只影响渲染切片,统计条基于全量);`privilegeHint` 仅 PostgreSQL 可能非空(数据源账号未授 pg_monitor 时返回已 i18n 文案,前端表格上方黄色 Alert 直接展示),MySQL 家族恒 null;
+  - `POST /kill`(`AuthStrategy.RefPrimaryOrMaintainer` + `checkOpPassword=true`,只允许主账号与维护者):`{dsId, sessionId}`,成功空 data;业务失败为 code=0 信封 + 服务端 i18n msg,经统一错误队列弹窗展示。
 - 数据源白名单:MySQL 协议家族 9 类(MySQL、MariaDB、TiDB、PolarDbMySQL、PolarDbX、OceanBase(MySQL 模式)、GoldenDBMySQL、KingbaseESMySQL、AdbForMySQL)+ **PostgreSQL**(design §13 扩展轮)。方言由后端按 dsType 分派:MySQL 家族 `SHOW FULL PROCESSLIST` / `KILL <id>`;PG `pg_stat_activity` 投影(列别名对齐同一 VO,command 列=backend_type,state 列=PG state)/ `SELECT pg_terminate_backend(<id>)`(单行布尔,f=目标已消失)。白名单外类型不出现在下拉;接口层兜底拒绝。
 - 不覆盖:后端通道 C(QueryService 短会话)内部行为与保护矩阵服务端判定逻辑(由后端单测 `SessionManageServiceImplTest` 覆盖,含 5 个 PG 方言用例)、Oracle/SQLServer 系等其他方言(不支持)、KILL QUERY 轻量档(未实现)、操作密码全局开关的配置流程(见 system 相关文档)。
 
@@ -27,10 +27,10 @@
 - PG 分支场景另需:一个 **PostgreSQL 15** 数据源(本地或腾讯云/阿里云 RDS PG)可连通;
   - pg_monitor:数据源账号**未授** pg_monitor 时,他人会话 SQL 列显示 PG 原生掩码 `<insufficient privileges>`,且表格上方出现黄色 Alert(文案含 `GRANT pg_monitor TO "<账号>"` 指引);授予后刷新,掩码与 Alert 均消失;
   - kill 权限:PG 终止**其他用户**的会话要求数据源账号为超级用户、目标会话所属角色的成员或 pg_signal_backend 角色成员(云 RDS 使用厂商提供的高权限管理账号授权)。缺失时 kill 返回「终止会话失败:数据源连接账号权限不足…」(SESSION_KILL_NO_PRIVILEGE_PG,附原始错误)。
-- 账号矩阵(可用角色管理页临时授权,测后恢复):
-  - A:Manager 或 DBA 角色(默认含 DM_SESSION_READ + DM_SESSION_KILL);
-  - B:子账号,角色仅授「会话管理查看」(DM_SESSION_READ);
-  - C:子账号,角色不授任何会话权限(如默认 Developers)。
+- 账号矩阵:
+  - A:主账号(PRIMARY_ACCOUNT)或维护者(isMaintainer=true)——唯一能看到「终止」按钮并调通 kill 的账号;
+  - B:普通子账号(如默认 Developers 角色,不授任何诊断权限)——可进页面、可看列表,但无「终止」按钮;
+  - C:普通子账号(可与 B 复用同一账号;用于验证"无权限也能进"这条已反转的结论)。
 - 若平台全局开启操作密码(`config.isOppassword()`),账号 A 需已设置操作密码,kill 时按平台既有弹窗流程输入。
 - 数据源连接账号权限:kill **其他用户**的会话要求 DS 配置账号具备 MySQL SUPER 或 CONNECTION_ADMIN 权限(平台角色 Manager/DBA 与此无关)。缺失时 kill 返回「数据源连接账号权限不足…」业务提示(SESSION_KILL_NO_PRIVILEGE,附原始 DB 错误)。S3 成功路径需测试实例的 DS 账号已授权,或目标会话即以 DS 账号自身发起(同账号线程可杀)。
 - kill 为**真实高危写操作**:仅允许在本地/测试环境实例执行,严禁对生产实例 kill。
@@ -52,11 +52,11 @@
 - 风险/目的:读/杀权限分离与菜单/路由/接口三层闸。P0。
 - 初始状态:分别以 C、B、A 账号登录任意主页面。
 - 步骤与预期:
-  1. 账号 C:侧边栏**无**「会话管理」入口;地址栏直连 `/#/session` → 被重定向到默认页(如 `/#/sql`),不渲染会话页;
-  2. 账号 C:开发者工具直接 `POST /api/entry/session/list`(携带登录 Cookie)→ 406,前端统一「权限异常」弹窗文案含缺失权限点;
-  3. 账号 B:侧边栏出现「会话管理」,进入页面可选实例、列表正常;所有行操作列显示 `-`,**无**「终止」按钮;
-  4. 账号 B:直调 `POST /api/entry/session/kill` → 406 权限异常;
-  5. 账号 A:列表可见且 killable 行出现红色 ghost「终止」按钮。
+  1. 账号 B/C(普通子账号):侧边栏**有**「会话管理」入口;地址栏直连 `/#/session` 直接进入页面(不再被重定向);
+  2. 账号 B/C:开发者工具直接 `POST /api/entry/session/list`(携带登录 Cookie)→ 正常返回,不再 406;
+  3. 账号 B/C:页面可切换实例、列表正常,但所有行操作列显示 `-`,**无**「终止」按钮;
+  4. 账号 B/C:直调 `POST /api/entry/session/kill` → 406 权限异常(拒绝面仍在,只是判定条件从角色标签改为主账号/维护者);
+  5. 账号 A(主账号或维护者):列表可见且 killable 行出现红色 ghost「终止」按钮,kill 可正常执行。
   6. 壳层(任一有权账号进入 `/#/session`):侧边栏「会话管理」条目呈选中态(有着重底色 `is-active`),页头标题为「会话列表」(en: Sessions),**不是**「配置」;
 - 恢复:不修改角色配置(如为测试临时授权,测后在角色管理页还原)。
 

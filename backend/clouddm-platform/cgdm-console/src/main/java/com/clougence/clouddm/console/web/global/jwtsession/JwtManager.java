@@ -217,8 +217,8 @@ public class JwtManager {
         if (this.config.getActiveCsrfCheck()) {
             boolean isCsrfVerifySuccess = verifyCsrfToken(request, jwt.getToken());
             if (!isCsrfVerifySuccess) {
-                String errorMessage = "Csrf verify failed. Maybe there have csrf attacks. Received request url is " + //
-                                      request.getRequestURI() + ". Receive csrf token is:" + request.getHeader(CSRF_TOKEN_NAME) + ", jwt token is:" + jwt.getToken();
+                String errorMessage = "Csrf verify failed. Maybe there have csrf attacks. Received request url is " + request.getRequestURI();
+                // Never log or echo csrf/jwt token values — they are credentials.
                 log.error(errorMessage);
                 return responseNotLogin(requestAuth, request, response, errorMessage);
             }

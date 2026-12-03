@@ -243,12 +243,15 @@ export default {
         }
       }
     },
-    expandFirstEnvironment() {
+    expandAllEnvironments() {
       const treeData = this.$refs.tree?.getTreeData?.() || [];
-      const firstKey = treeData[0]?.key;
-      if (firstKey) {
-        this.$refs.tree.setExpand(firstKey, true, true);
-      }
+      // 环境节点是根节点，默认全部展开，让每个环境下的实例直接可见。
+      // 子节点由 :load 懒加载，setExpand 会为每个环境各自触发一次加载请求。
+      treeData.forEach((node) => {
+        if (node.key) {
+          this.$refs.tree.setExpand(node.key, true, true);
+        }
+      });
     },
     async restoreExpandedKeys() {
       if (!this.hasStoredExpandedKeys || !this.expandedKeys.length) {
@@ -680,10 +683,10 @@ export default {
           }
           // Check tree state after setting data
           this.checkTreeDataAndToggle();
+          // 环境节点始终展开，实例默认直接可见；更深层级仍按记忆的展开状态恢复。
+          this.expandAllEnvironments();
           if (this.hasStoredExpandedKeys) {
             await this.restoreExpandedKeys();
-          } else {
-            this.expandFirstEnvironment();
           }
         } catch (e) {
           appLogger.warn('Failed to restore datasource tree state:', e);
@@ -1040,7 +1043,7 @@ export default {
       }
       return attr.allowCreateSchema === true;
     },
-    onContextmenu(event) {
+    async onContextmenu(event) {
       if (!this.selectedNode) {
         return;
       }
@@ -1049,6 +1052,16 @@ export default {
       if (menuList) {
         if (!isEnvNode && !this.isSchemaCreateAllowed()) {
           menuList = menuList.filter((menu) => menu.menuId !== DS_RIGHT_CLICK_MENU_ITEM.MENU_BROWSE_SCHEMA_CREATE);
+        }
+        // Hide entries the user has no data auth for on this node; the backend rejects them anyway.
+        // Catalog/schema actions run on the parent's levels with the node title as target, so the
+        // check must use that same pair — node ids are not always the names in the auth path.
+        if (!isEnvNode && this.browseMenusNeedAuth(menuList)) {
+          const isObjectLevel = [NODE_TYPE.CATALOG, NODE_TYPE.SCHEMA].includes(this.selectedNode.nodeType);
+          const levels = isObjectLevel ? this.selectedNode._parent.levels : this.selectedNode.levels;
+          const targetName = isObjectLevel ? this.selectedNode.title : '';
+          const labels = await this.browseLoadNodeAuths(this.browseGenLevelsData(this.selectedNode, levels), targetName);
+          menuList = this.browseFilterMenusByAuth(menuList, labels);
         }
         const items = [];
         menuList.forEach((menu, menuIndex) => {

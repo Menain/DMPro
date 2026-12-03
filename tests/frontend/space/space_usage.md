@@ -4,7 +4,7 @@
 
 验证库表空间占用页(只读快照)的**权限矩阵、双方言(MySQL 8.0 / PostgreSQL 15)摘要条与库级列表主流程、表级钻取、标识符转义边界、空态与排序/过滤/分页纪律**。主要防止的回归:
 
-- 权限闸失效:无 `DM_SPACE_READ` 的账号能看到菜单/直连路由/调通接口;
+- 权限反转失效:仅登录的普通账号看不到菜单/进不了页面(本页已对所有登录账号开放);
 - 方言分派断裂:MySQL 实例发出 PG SQL(或反之)、PG 库级未列出**实例全部数据库**(把当前连接库的 schema 分解误当库级——初版形态已被冒烟否决)、PG 表级未连到目标库(rdbCatalog 丢失 → 查回默认库)、MySQL 库级未排除 4 个系统 schema;
 - 摘要口径错误:摘要条不是对**库级全量**聚合(被表名过滤/分页影响)、PG 摘要 数据/索引/表数 未显示 `-`(库级分解列物理不可得,不得显示 0);
 - 数值语义误导:MySQL 估计值未给弱化提示、PG「可回收」列未显示 `-`(PG 无 DATA_FREE 等价物);
@@ -14,8 +14,8 @@
 ## Scope
 
 - 页面:`/#/space`(`frontend/src/views/space/index.vue`)。
-- 入口:侧边栏主菜单「空间占用」(`utils/buildSidebarMenu.js`,条件 `myAuth.includes('DM_SPACE_READ') && !isDesktop`,锁分析条目之后);路由 `meta: { requiredAuth: 'DM_SPACE_READ' }`(`router/index.js` beforeEach 闸)。
-- 接口(`SpaceController`,前缀 `/api/entry/space`,均 `@RequestAuth(DM_SPACE_READ)`):
+- 入口:侧边栏主菜单「空间占用」(`utils/buildSidebarMenu.js`,条件 `!isDesktop`,对所有登录账号显示,锁分析条目之后);路由无 `requiredAuth`(`router/index.js`),仅登录即可进入。
+- 接口(`SpaceController`,前缀 `/api/entry/space`,均仅登录 `@RequestAuth(strategy = Ignore)`):
   - `POST /listInstances`:租户内 ∩ 白名单 {MySQL, PostgreSQL} ∩ 未删除的数据源 `[{dsId, dsName, dsType}]`,按名称排序(复用 B2 `SessionInstanceVO`);
   - `POST /databases`:`{dsId}` → `{branch, dbs:[{dbName, tableCount, rowEstimate, dataBytes, indexBytes, freeBytes, totalBytes}]}`;MySQL=单条 M1 聚合(全列);PG=单条 `pg_database` 共享目录查询(**实例全部非模板库**,仅 totalBytes=pg_database_size 有值,分解列 null → 前端 `-`);
   - `POST /tables`:`{dsId, dbName}` → `{dbName, tables:[{schemaName(PG only), tableName, rowEstimate, dataBytes, indexBytes, freeBytes, totalBytes}]}`;dbName 服务端校验后:MySQL 以**字符串字面量**转义拼入 M2;PG 作为 **rdbCatalog 连接参数**(DEFAULT_DATABASE 覆写)连到目标库,P2 跨 schema 全列且**永不拼入 dbName**;
@@ -32,9 +32,9 @@
   - X1(可选):白名单外数据源(MariaDB/TiDB/Oracle 等任一,环境中已有即可);
   - E1(可选,仅本地/测试实例):可构造含特殊字符库名的实例,用于 S3 转义边界(见 Test Data)。
 - 上述实例绑定的 worker 在线。
-- 账号矩阵(可用角色管理页临时授权,测后恢复):
-  - A:Manager 或 DBA 角色(默认含 DM_SPACE_READ);
-  - B:子账号,角色不授「空间占用查看」(如默认 Developers)。
+- 账号矩阵:
+  - A:主账号或任一持有数据源的子账号(本页无角色标签要求,应都能进);
+  - B:普通子账号(如默认 Developers,不授任何诊断权限)——用于验证"无标签也能进"这条已反转的结论。
 - **直连对照工具**:mysql CLI / psql(或平台 SQL 工作台)可对 M1、P1 直连执行对照 SQL(见各 Suite)。
 
 ### 直连对照 SQL(与后端下发等价,用于核对页面数字)
@@ -102,14 +102,14 @@ B4 为**只读快照**,正常主流程(S1/S2/S4/S5)在实例**既有**库表上�
 
 ### S1 Permission · 权限矩阵(P0)
 
-- 风险/目的:`DM_SPACE_READ` 菜单/路由/接口三层闸;纯只读无写端点。P0。
+- 风险/目的:本页对所有登录账号开放(菜单/路由/接口均不设角色标签),纯只读无写端点。P0。
 - 初始状态:分别以 B、A 账号登录任意主页面。
 - 步骤与预期:
-  1. 账号 B:侧边栏**无**「空间占用」入口(「会话管理」「锁分析」等其他条目不受影响);地址栏直连 `/#/space` → 被重定向到默认页,不渲染空间占用页;
-  2. 账号 B:开发者工具直接 `POST /api/entry/space/databases`(携带登录 Cookie,body `{"dsId":<M1 id>}`)→ 406,前端统一「权限异常」弹窗文案含缺失权限点;`POST /listInstances`、`POST /tables` 同;
+  1. 账号 B(普通子账号,不授任何诊断权限):侧边栏**有**「空间占用」入口(「会话管理」「锁分析」等其他条目不受影响);地址栏直连 `/#/space` 直接进入页面(不再被重定向);
+  2. 账号 B:开发者工具直接 `POST /api/entry/space/databases`(携带登录 Cookie,body `{"dsId":<M1 id>}`)→ 正常返回,不再 406;`POST /listInstances`、`POST /tables` 同;
   3. 账号 A:侧边栏出现「空间占用」(锁分析条目之后,容量/占比图形图标,不再与生产发布单、慢SQL 共用数据库图标),进入页面可选实例;
-  4. 角色管理页确认「运维诊断」类目下存在「空间占用查看」权限点(en 环境显示 Space Usage View),DBA/Manager 角色默认勾选。
-  5. 壳层(账号 A 进入 `/#/space` 后):侧边栏「空间占用」条目呈选中态(有着重底色 `is-active`),页头标题为「空间占用」(en: Space Usage),**不是**「配置」。
+  4. 角色管理页「运维诊断」类目下**不再**有「空间占用查看」权限点(en 环境原 Space Usage View);「无锁变更执行」权限的显示名中也不再带「包含:空间占用查看权限」后缀。
+  5. 壳层(任一登录账号进入 `/#/space` 后):侧边栏「空间占用」条目呈选中态(有着重底色 `is-active`),页头标题为「空间占用」(en: Space Usage),**不是**「配置」。
 - 恢复:如为测试临时授权,在角色管理页还原。
 
 ### S2 Main Flow · 摘要条 + 库级列表(P0,MySQL 与 PG 各一遍)

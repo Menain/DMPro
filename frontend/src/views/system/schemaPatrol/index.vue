@@ -63,15 +63,42 @@
         <span>{{ $t('xun-jian-chu-fa') }}: {{ detailRun.triggerType === 'AUTO' ? $t('xun-jian-chu-fa-auto') : $t('xun-jian-chu-fa-manual') }}</span>
         <span>{{ $t('xun-jian-zhuang-tai') }}: {{ statusLabel(detailRun.status) }}</span>
         <span>{{ $t('xun-jian-wei-jie-shi') }}: {{ detailRun.unexplainedCount }}</span>
-        <Button size="small" class="export-btn" :disabled="!detailItems.length" @click="handleExportDetail">
-          {{ $t('xun-jian-dao-chu') }}
-        </Button>
+        <div class="detail-header__actions">
+          <Button size="small" :loading="alignLoading" :disabled="!detailTotal" @click="handleBuildAlignSql">
+            {{ $t('xun-jian-sheng-cheng-dui-qi') }}
+          </Button>
+          <Button size="small" :loading="exportLoading" :disabled="!detailTotal" @click="handleExportDetail">
+            {{ $t('xun-jian-dao-chu') }}
+          </Button>
+        </div>
       </div>
       <Alert v-if="detailRun && detailRun.error" type="warning" class="detail-incomplete">
         <span class="detail-incomplete-title">{{ $t('xun-jian-wei-wan-cheng-yuan-yin') }}</span>
         <pre class="detail-incomplete-text">{{ detailRun.error }}</pre>
       </Alert>
-      <Table v-if="detailItems.length" :columns="itemColumns" :data="detailItems" size="small" border stripe :max-height="480">
+      <div v-if="detailPairs.length > 1" class="detail-filter">
+        <span class="detail-filter__label">{{ $t('xun-jian-ku-ying-she') }}</span>
+        <Select
+          :value="detailPairId"
+          :placeholder="$t('xun-jian-quan-bu-ku-ying-she')"
+          class="detail-filter__select"
+          size="small"
+          clearable
+          @on-change="handleDetailPairChange"
+        >
+          <Option v-for="p in detailPairs" :key="p.pairId" :value="p.pairId">{{ pairOptionLabel(p) }}</Option>
+        </Select>
+      </div>
+      <Table
+        v-if="detailItems.length"
+        :columns="itemColumns"
+        :data="detailItems"
+        size="small"
+        border
+        stripe
+        :max-height="480"
+        :loading="detailLoading"
+      >
         <template #dbPair="{ row }">
           <Tooltip :content="'Pair ' + row.pairId" transfer>
             <span>{{ pairLabel(row) }}</span>
@@ -96,13 +123,49 @@
         </template>
       </Table>
       <div v-else class="empty-tip">
-        {{ $t('xun-jian-kong-lie-biao') }}
+        {{ detailLoading ? $t('zheng-zai-jia-zai') : $t('xun-jian-kong-lie-biao') }}
       </div>
+      <div v-if="detailTotal > detailPageSize" class="detail-page-bar">
+        <Page
+          :total="detailTotal"
+          :page-size="detailPageSize"
+          :current="detailPage"
+          @on-change="handleDetailPageChange"
+          @on-page-size-change="handleDetailPageSizeChange"
+          show-sizer
+          :page-size-opts="[50, 100, 200]"
+          show-total
+          size="small"
+        />
+      </div>
+    </Modal>
+
+    <Modal v-model="alignVisible" :title="$t('xun-jian-dui-qi-sql')" :width="960" footer-hide>
+      <div v-if="alignResult" class="align-header">
+        <span>{{ $t('xun-jian-dui-qi-fan-wei') }}: {{ alignScopeLabel }}</span>
+        <span>{{ $t('xun-jian-dui-qi-biao-shu') }}: {{ alignResult.tableCount }}</span>
+        <div class="align-header__actions">
+          <Button size="small" :disabled="!alignResult.sql" @click="handleCopyAlignSql">
+            {{ $t('xun-jian-dui-qi-fu-zhi') }}
+          </Button>
+          <Button size="small" :disabled="!alignResult.sql" @click="handleDownloadAlignSql">
+            {{ $t('xun-jian-dui-qi-xia-zai') }}
+          </Button>
+        </div>
+      </div>
+      <Alert v-if="alignResult && alignResult.unsupportedCount" type="warning" class="align-unsupported">
+        {{ $t('xun-jian-dui-qi-bu-zhi-chi', [alignResult.unsupportedCount]) }}
+        <span class="align-unsupported__list">{{ alignResult.unsupportedTables.join(', ') }}</span>
+      </Alert>
+      <pre v-if="alignResult && alignResult.sql" class="align-sql">{{ alignResult.sql }}</pre>
+      <div v-else class="empty-tip">{{ $t('xun-jian-dui-qi-kong') }}</div>
     </Modal>
   </div>
 </template>
 
 <script>
+import { handleCopy } from '@/utils/clipboard';
+
 export default {
   name: 'Management_SchemaPatrol',
   data() {
@@ -116,10 +179,30 @@ export default {
       total: 0,
       detailVisible: false,
       detailRun: null,
-      detailItems: []
+      detailItems: [],
+      detailLoading: false,
+      detailPage: 1,
+      detailPageSize: 50,
+      detailTotal: 0,
+      detailPairs: [],
+      detailPairId: null,
+      exportLoading: false,
+      alignVisible: false,
+      alignLoading: false,
+      alignResult: null
     };
   },
   computed: {
+    alignScopeLabel() {
+      if (!this.detailPairId) {
+        return this.$t('xun-jian-dui-qi-quan-bu');
+      }
+      const pair = this.detailPairs.find((p) => p.pairId === this.detailPairId);
+      if (!pair) {
+        return '';
+      }
+      return this.pairOptionLabel(pair);
+    },
     runColumns() {
       return [
         {
@@ -207,16 +290,49 @@ export default {
     async handleViewDetail(row) {
       this.detailVisible = true;
       this.detailRun = row;
+      this.detailPage = 1;
+      this.detailPairId = null;
+      this.detailPairs = [];
+      await this.loadDetailItems();
+    },
+    async loadDetailItems() {
+      const runId = this.detailRun ? this.detailRun.id : null;
+      if (!runId) {
+        return;
+      }
+      this.detailLoading = true;
       this.detailItems = [];
       try {
-        const res = await this.$services.schemaPatrolRunDetail({ data: { runId: row.id } });
-        if (res.data) {
+        const res = await this.$services.schemaPatrolRunDetail({
+          data: { runId, page: this.detailPage, size: this.detailPageSize, pairId: this.detailPairId }
+        });
+        // 分页请求期间用户可能已经关掉弹窗或切到另一条记录，旧响应不能再覆盖当前状态。
+        if (res.data && this.detailRun && this.detailRun.id === runId) {
           this.detailRun = res.data.run;
+          this.detailPairs = res.data.pairs || [];
           this.detailItems = res.data.items || [];
+          this.detailTotal = res.data.total || 0;
         }
       } catch (e) {
         this.$Message.error(e.message || 'Failed to load detail');
+      } finally {
+        this.detailLoading = false;
       }
+    },
+    handleDetailPairChange(pairId) {
+      // clearable 清空时组件回传 ''，后端 Long 会绑定失败，这里统一归一成 null（= 全部库映射）。
+      this.detailPairId = pairId === '' || pairId === undefined ? null : pairId;
+      this.detailPage = 1;
+      this.loadDetailItems();
+    },
+    handleDetailPageChange(page) {
+      this.detailPage = page;
+      this.loadDetailItems();
+    },
+    handleDetailPageSizeChange(size) {
+      this.detailPageSize = size;
+      this.detailPage = 1;
+      this.loadDetailItems();
     },
     formatTime(t) {
       if (!t) return '';
@@ -224,6 +340,9 @@ export default {
     },
     pairLabel(row) {
       return `${row.preDbName} ↔ ${row.prodDbName}`;
+    },
+    pairOptionLabel(pair) {
+      return `${pair.preDbName} ↔ ${pair.prodDbName}`;
     },
     formatJson(json) {
       try {
@@ -266,7 +385,45 @@ export default {
       };
       return map[explainClass] ? this.$t(map[explainClass]) : '';
     },
-    handleExportDetail() {
+    async fetchAllDetailItems() {
+      const runId = this.detailRun ? this.detailRun.id : null;
+      if (!runId) {
+        return [];
+      }
+      // 详情已分页，导出仍要覆盖整轮巡检结果：按页拉取直到取满 total。
+      const pageSize = 200;
+      const all = [];
+      let page = 1;
+      let total = Infinity;
+      while (all.length < total) {
+        // 导出跟随当前库映射筛选，避免"看到的是一对库、导出的却是全部"。
+        const res = await this.$services.schemaPatrolRunDetail({
+          data: { runId, page, size: pageSize, pairId: this.detailPairId }
+        });
+        if (!res.data) {
+          break;
+        }
+        const items = res.data.items || [];
+        total = res.data.total || 0;
+        if (!items.length) {
+          break;
+        }
+        all.push(...items);
+        page += 1;
+      }
+      return all;
+    },
+    async handleExportDetail() {
+      let items;
+      try {
+        this.exportLoading = true;
+        items = await this.fetchAllDetailItems();
+      } catch (e) {
+        this.$Message.error(e.message || 'Failed to export detail');
+        return;
+      } finally {
+        this.exportLoading = false;
+      }
       const header = [
         this.$t('xun-jian-ku-ying-she'),
         this.$t('xun-jian-biao-ming'),
@@ -275,7 +432,7 @@ export default {
         this.$t('xun-jian-jie-shi-yin-yong'),
         this.$t('xun-jian-ming-xi')
       ];
-      const rows = this.detailItems.map((it) => [
+      const rows = items.map((it) => [
         this.pairLabel(it),
         it.tableName || '',
         this.diffLabel(it.diffClass),
@@ -292,6 +449,40 @@ export default {
       const link = document.createElement('a');
       link.href = window.URL.createObjectURL(blob);
       link.download = `schema-patrol-run-${runId}-${ts}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(link.href);
+    },
+    async handleBuildAlignSql() {
+      const runId = this.detailRun ? this.detailRun.id : null;
+      if (!runId) {
+        return;
+      }
+      this.alignLoading = true;
+      try {
+        const res = await this.$services.schemaPatrolAlignSql({
+          data: { runId, pairId: this.detailPairId }
+        });
+        this.alignResult = res.data;
+        this.alignVisible = true;
+      } catch (e) {
+        this.$Message.error(e.message || 'Failed to build alignment SQL');
+      } finally {
+        this.alignLoading = false;
+      }
+    },
+    handleCopyAlignSql() {
+      handleCopy(this.alignResult.sql);
+      this.$Message.success(this.$t('xun-jian-dui-qi-fu-zhi-cheng-gong'));
+    },
+    handleDownloadAlignSql() {
+      const blob = new Blob([this.alignResult.sql], { type: 'text/plain;charset=utf-8' });
+      const runId = this.detailRun ? this.detailRun.id : 'unknown';
+      const ts = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
+      const link = document.createElement('a');
+      link.href = window.URL.createObjectURL(blob);
+      link.download = `schema-align-run-${runId}-${ts}.sql`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -357,6 +548,11 @@ export default {
   padding: 24px;
   color: #999;
 }
+.detail-page-bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 0 0;
+}
 .detail-header {
   display: flex;
   align-items: center;
@@ -368,8 +564,23 @@ export default {
     font-size: 13px;
     color: #555;
   }
-  .export-btn {
+  .detail-header__actions {
     margin-left: auto;
+    display: flex;
+    gap: 8px;
+  }
+}
+.detail-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  .detail-filter__label {
+    font-size: 13px;
+    color: #555;
+  }
+  .detail-filter__select {
+    width: 320px;
   }
 }
 .detail-json {
@@ -396,6 +607,44 @@ export default {
     max-height: 140px;
     overflow: auto;
   }
+}
+.align-header {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-bottom: 12px;
+  span {
+    font-size: 13px;
+    color: #555;
+  }
+  .align-header__actions {
+    margin-left: auto;
+    display: flex;
+    gap: 8px;
+  }
+}
+.align-unsupported {
+  margin-bottom: 12px;
+  .align-unsupported__list {
+    display: block;
+    margin-top: 4px;
+    font-size: 12px;
+    color: #555;
+    word-break: break-all;
+  }
+}
+.align-sql {
+  background: #f5f5f5;
+  padding: 12px;
+  border-radius: 4px;
+  font-family: Menlo, Monaco, 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  max-height: 520px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0;
 }
 // Classic always-visible scrollbars in the detail table's scroll region —
 // overlay scrollbars auto-hide and are hard to grab with the mouse.

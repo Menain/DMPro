@@ -54,8 +54,9 @@ import lombok.extern.slf4j.Slf4j;
  * Lock-free DDL (gh-ost) controller (B6 S4, design 09-17-online-ddl-activation §4.1 — all POST
  * per the platform REST convention the design's GET wording maps onto).
  * <p>
- * The whole surface is gated by {@code DM_GHOST_EXEC} (CAT_DM_OPS; includes DM_SPACE_READ for
- * the launch form's datasource/db cascade). Channel-C obligations are discharged: mutating
+ * The whole surface is gated by {@code DM_GHOST_EXEC} (CAT_DM_OPS). The launch form's
+ * datasource/db cascade reuses the space endpoints, which are login-only, so the label no longer
+ * needs a cascade grant. Channel-C obligations are discharged: mutating
  * operations (execute / pause / resume / stop / drop) write an operation audit row on the
  * SUCCESS path only (the B2 kill precedent — the service returns the audit payload, the
  * controller logs it; resource = DATASOURCE with the datasource id as resId, so the

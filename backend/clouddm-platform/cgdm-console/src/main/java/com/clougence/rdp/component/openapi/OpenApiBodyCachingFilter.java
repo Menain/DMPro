@@ -23,6 +23,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 /**
  * Wraps every {@code /api/open/*} request with {@link CachedBodyHttpServletRequest} so the
@@ -45,10 +46,26 @@ public class OpenApiBodyCachingFilter implements Filter {
         if (request instanceof HttpServletRequest httpRequest) {
             String uri = httpRequest.getRequestURI();
             if (uri != null && uri.startsWith(this.openApiUriPrefix)) {
-                chain.doFilter(new CachedBodyHttpServletRequest(httpRequest), response);
+                if (httpRequest.getContentLengthLong() > CachedBodyHttpServletRequest.MAX_BODY_BYTES) {
+                    rejectTooLarge(response);
+                    return;
+                }
+                try {
+                    chain.doFilter(new CachedBodyHttpServletRequest(httpRequest), response);
+                } catch (RequestBodyTooLargeException e) {
+                    // 无 Content-Length（chunked）时在读取阶段才发现超限
+                    rejectTooLarge(response);
+                }
                 return;
             }
         }
         chain.doFilter(request, response);
+    }
+
+    private void rejectTooLarge(ServletResponse response) throws IOException {
+        if (response instanceof HttpServletResponse httpResponse) {
+            httpResponse.setStatus(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE);
+            httpResponse.getWriter().write("{}");
+        }
     }
 }

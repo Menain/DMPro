@@ -59,12 +59,12 @@ public class OpenApiHttpClient {
     public String doJsonPost(String uri, String content) throws Exception {
         Response response = null;
         try {
-            // D-09 (MCP→open API forwarding, hard-cut 5-param contract): the bytes digested for
-            // BodyDigest are exactly the bytes sent as the request body (the RequestBody is built
-            // from this same array), so the server's OpenApiSessionManager digest recomputation
-            // over the cached raw body compares like with like.
+            // D-09 (MCP→open API forwarding, hard-cut signature contract): the bytes digested
+            // for BodyDigest are exactly the bytes sent as the request body (the RequestBody is
+            // built from this same array), so the server's OpenApiSessionManager digest
+            // recomputation over the cached raw body compares like with like.
             byte[] bodyBytes = content != null ? content.getBytes(StandardCharsets.UTF_8) : new byte[0];
-            Map<String, String> commonParams = genCommonParams(bodyBytes);
+            Map<String, String> commonParams = genCommonParams("POST", uri, bodyBytes);
             String url = genFullUrl(uri, commonParams);
 
             OkHttpClient client = new OkHttpClient();
@@ -88,24 +88,31 @@ public class OpenApiHttpClient {
     }
 
     protected String genFullUrl(String uri, Map<String, String> commonParams) {
-        String paramStr = OpenApiSigner.genSortedParamsStr(commonParams);
+        // HttpMethod/Path 只参与签名，不随请求发送；服务端从真实请求重新推导二者。
+        Map<String, String> wireParams = new HashMap<>(commonParams);
+        wireParams.remove("HttpMethod");
+        wireParams.remove("Path");
+        String paramStr = OpenApiSigner.genSortedParamsStr(wireParams);
         return "http://" + host + uri + "?" + paramStr;
     }
 
-    protected Map<String, String> genCommonParams(byte[] body) {
+    protected Map<String, String> genCommonParams(String httpMethod, String uri, byte[] body) {
         String nonce = Generators.timeBasedGenerator().generate().toString();
         Map<String, String> commonParams = new HashMap<>();
         commonParams.put("SignatureMethod", SIGNATURE_METHOD);
         commonParams.put("SignatureNonce", nonce);
         commonParams.put("AccessKeyId", accessKey);
-        // Server-side hard cut to the 5-param signature set (OpenApiSessionManager.preHandle;
+        // Server-side hard cut to the 7-parameter signature set (OpenApiSessionManager.preHandle;
         // docs/governance/openapi-orchestration.md §3): Timestamp = epoch millis as a decimal
         // string (±5min freshness window), BodyDigest = SHA-256 lowercase hex of the request
-        // body bytes. Both are computed through OpenApiSigner — the very helpers the server
-        // validation uses (single source of truth, no parallel re-implementation). The old
-        // 3-param shape is rejected by the server's COMMON_PARAMS_HAS_EMTPY guard (HTTP 499).
+        // body bytes, HttpMethod/Path bind the signature to the concrete route. Both are
+        // computed through OpenApiSigner — the very helpers the server validation uses (single
+        // source of truth, no parallel re-implementation). Older shapes are rejected by the
+        // server's COMMON_PARAMS_HAS_EMTPY / signature guard (HTTP 499/497).
         commonParams.put("Timestamp", String.valueOf(System.currentTimeMillis()));
         commonParams.put("BodyDigest", OpenApiSigner.digestBody(body));
+        commonParams.put("HttpMethod", httpMethod);
+        commonParams.put("Path", uri);
 
         String paramStr = OpenApiSigner.composeStringToSign(commonParams);
         String signature = OpenApiSigner.signString(paramStr, secretKey);

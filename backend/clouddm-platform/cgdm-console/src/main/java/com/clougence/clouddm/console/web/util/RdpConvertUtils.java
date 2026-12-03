@@ -141,6 +141,7 @@ public class RdpConvertUtils {
         vo.setUsername(userDO.getUsername());
         vo.setAccount(userDO.getAccount());
         vo.setPhone(userDO.getPhone());
+        vo.setAvatar(userDO.getAvatar());
         if (userDO.getAccountType() == AccountType.PRIMARY_ACCOUNT) {
             vo.setLoginAccount(userDO.getUsername());
         } else {

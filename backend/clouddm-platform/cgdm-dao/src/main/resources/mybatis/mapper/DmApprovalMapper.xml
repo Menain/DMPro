@@ -586,6 +586,63 @@
         LIMIT 20
     </select>
 
+    <!-- Auto-advance duty scan window only. Filtering in SQL is the point: the shared
+         listUnFinishTicketIdList (approval sweep) must stay broad, but the PRE_DDL duty
+         must never let unrelated WAIT_APPROVAL/WAIT_EXEC/RUNNING rows occupy the 20-slot
+         window forever. ticket_info is validated first so a legacy/invalid payload cannot
+         make JSON_EXTRACT fail the scan. -->
+    <select id="listPreDdlWaitApprovalTicketIdList" resultType="java.lang.Long">
+        SELECT
+            id
+        FROM
+            dm_approval
+        WHERE
+            appro_biz = 'DM_CHANGE'
+            AND ticket_status = 'WAIT_APPROVAL'
+            AND deleted = false
+            AND DATE_SUB(NOW(), INTERVAL 5 SECOND) <![CDATA[ >= ]]> gmt_modified
+            AND CASE
+                    WHEN JSON_VALID(ticket_info)
+                    THEN JSON_UNQUOTE(JSON_EXTRACT(ticket_info, '$.ticketType'))
+                END = 'PRE_DDL'
+        ORDER BY gmt_modified ASC
+        LIMIT 20
+    </select>
+
+    <select id="listPreDdlWaitConfirmTicketIdList" resultType="java.lang.Long">
+        SELECT
+            id
+        FROM
+            dm_approval
+        WHERE
+            appro_biz = 'DM_CHANGE'
+            AND ticket_status = 'WAIT_CONFIRM'
+            AND deleted = false
+            AND DATE_SUB(NOW(), INTERVAL 5 SECOND) <![CDATA[ >= ]]> gmt_modified
+            AND CASE
+                    WHEN JSON_VALID(ticket_info)
+                    THEN JSON_UNQUOTE(JSON_EXTRACT(ticket_info, '$.ticketType'))
+                END = 'PRE_DDL'
+        ORDER BY gmt_modified ASC
+        LIMIT 20
+    </select>
+
+    <select id="countActiveByBindDsId" resultType="int">
+        SELECT COUNT(1)
+        FROM dm_approval
+        WHERE bind_ds_id = #{dsId}
+          AND deleted = false
+          AND ticket_status NOT IN ('REJECTED', 'FINISHED', 'CLOSED', 'CANCELED', 'FAILED')
+    </select>
+
+    <select id="countActiveByOwnerUid" resultType="int">
+        SELECT COUNT(1)
+        FROM dm_approval
+        WHERE owner_uid = #{uid}
+          AND deleted = false
+          AND ticket_status NOT IN ('REJECTED', 'FINISHED', 'CLOSED', 'CANCELED', 'FAILED')
+    </select>
+
     <select id="listFinishedTicketIdList" resultType="java.lang.Long">
         SELECT
             id

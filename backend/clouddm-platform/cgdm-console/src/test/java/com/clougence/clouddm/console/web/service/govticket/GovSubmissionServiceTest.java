@@ -48,6 +48,7 @@ public class GovSubmissionServiceTest {
     @Mock(answer = org.mockito.Answers.RETURNS_DEEP_STUBS) private DataSourceDal datasources;
     @Mock(answer = org.mockito.Answers.RETURNS_DEEP_STUBS) private AuthDal auth;
     @Mock private DmAuthServiceForBiz dataAuth;
+    @Mock private com.clougence.clouddm.console.web.component.auth.DmResAuthService dmResAuthService;
     @Mock private DmEnvParamService envParams;
     @Mock private ProjectOwnershipService ownership;
     @Mock private NamingDao namingDao;
@@ -76,6 +77,8 @@ public class GovSubmissionServiceTest {
         applicant = new DmAuthUserDO();
         applicant.setDingtalkUserId("ding-user"); applicant.setDingtalkDeptId("123");
         when(auth.userMapper().queryByUid(UID)).thenReturn(applicant);
+        when(dmResAuthService.listResByUserContainAnyAuth(eq(UID), eq(com.clougence.clouddm.sdk.security.auth.AuthKind.DataSource)))
+            .thenReturn(List.of(10L, 20L));
         when(envParams.querySqlTicketInfoParam(PUID, 200L)).thenReturn(
             DmEnvParamTicketDesVO.builder().openTicket(true).type(ApprovalType.External.name()).build());
         when(namingDao.genApprovalBizId()).thenReturn("ticket-biz");
@@ -124,6 +127,14 @@ public class GovSubmissionServiceTest {
     @Test
     public void foreignTenantDatasourceIsRejectedBeforePersistence() {
         prodDs.setUid("other-tenant");
+        assertRejected(request("PROD_DML", "DIRECT"));
+    }
+
+    @Test
+    public void datasourceWithoutAnyAuthorizationIsRejectedBeforePersistence() {
+        when(dmResAuthService.listResByUserContainAnyAuth(eq(UID),
+            eq(com.clougence.clouddm.sdk.security.auth.AuthKind.DataSource)))
+            .thenReturn(java.util.Collections.emptyList());
         assertRejected(request("PROD_DML", "DIRECT"));
     }
 

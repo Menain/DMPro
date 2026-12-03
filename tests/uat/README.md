@@ -24,6 +24,7 @@
 | `e7-dingtalk-bridge.md` | E7 钉钉桥接(dingtalk_bridge.md 章节路由索引+6 项增量核对,不复制) | M2 交付(索引+6 增量核对,F1 口径=收编手册不重写) |
 | `e8-audit-permission.md` | E8 审计与权限(C8 四列/详情端点/retention/导出 15 列 + ROLLBACK_MATERIAL 行 + 五角色矩阵 + GOV_*_OVERRIDE 双标签拒绝面) | M2 交付(16 用例,F1 区间 15~20) |
 | `e9-openapi.md` | E9 开放 API(15 端点全集×签名/租户隔离/守卫三维抽查;additive 面 externalRound/skipOutbound/ledger-list;5A 交叉 e7) | M2 交付(11 用例,F1 区间 10~15) |
+| `full-regression.md` | 交付前全功能回归手册(0~19 章 + 附录 A~D,118 用例;UI 操作与 API 调用双路径,含 P0 最小验收集与一天执行顺序;§19 为 2026-12-03 上线包专项) | 2026-12-03 更新;独立于九域 115 条计数,面向上线前自测 |
 
 九域划分出处:survey E 节(E1~E9 入口清单,9/9 域均具备「前端页面+后端 API+权限点」三要素)。
 

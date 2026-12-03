@@ -58,21 +58,21 @@ import jakarta.servlet.http.HttpServletResponse;
 
 /**
  * D-09 (task 10-25-mcp-openapi-signature-align, W5 batch 4): the MCP→open-API forwarding client
- * must sign with the CURRENT hard-cut 5-parameter contract. Before the fix {@code
+ * must sign with the CURRENT hard-cut 7-parameter contract. Before the fix {@code
  * OpenApiHttpClient.genCommonParams} emitted only SignatureMethod/SignatureNonce/AccessKeyId, so
  * every {@code tools/call} forward was rejected by {@link OpenApiSessionManager#preHandle} at the
  * COMMON_PARAMS_HAS_EMTPY guard (HTTP 499) — tools could be listed but never invoked.
  *
  * <p>Coverage shape (three sections):
  * <ul>
- * <li>A — client param-shape pins: all five signed params + Signature present; Timestamp = decimal
+ * <li>A — client param-shape pins: all seven signed params + Signature present; Timestamp = decimal
  * epoch millis inside the ±5min window; BodyDigest = SHA-256 lowercase hex over the exact wire
  * bytes (known-answer literal + same-source {@link OpenApiSigner#digestBody} assertion);</li>
- * <li>B — real-interceptor interop: the client output passes the UNMODIFIED server interceptor
+ * <li>B — real-interceptor interop: the client output passes the real server interceptor
  * (zero server-side diff — the pre-fix legacy 3-param shape and a tampered body are pinned as the
  * discriminating 499/497 negatives);</li>
  * <li>C — {@code McpToolsController.handleToolCall} forwarding shape over a hand-written JDK
- * HttpServer stub: the wire request (actual query + actual body bytes) satisfies the 5-param
+ * HttpServer stub: the wire request (actual query + actual body bytes) satisfies the 7-param
  * contract and the digest is taken over the bytes actually sent.</li>
  * </ul>
  *
@@ -105,17 +105,19 @@ public class OpenApiHttpClientSignatureTest {
     // A. client param-shape pins (prd A1)
     // ==================================================================================
 
-    /** Five signed params + Signature all present; Timestamp/BodyDigest conventions pinned. */
+    /** Seven signed params + Signature all present; Timestamp/BodyDigest/Method/Path conventions pinned. */
     @Test
-    public void genCommonParams_fiveParamShape_timestampAndDigestConventions() {
-        Map<String, String> params = client().genCommonParams(TICKET_BODY.getBytes(StandardCharsets.UTF_8));
+    public void genCommonParams_signedParamShape_timestampDigestAndRouteConventions() {
+        Map<String, String> params = client().genCommonParams("POST", APPROVE_URI, TICKET_BODY.getBytes(StandardCharsets.UTF_8));
 
-        assertEquals("exactly the 5 signed params + Signature", 6, params.size());
+        assertEquals("exactly the 7 signed params + Signature", 8, params.size());
         assertEquals(TEST_AK, params.get("AccessKeyId"));
         assertEquals("HmacSHA1", params.get("SignatureMethod"));
         assertNotNull(params.get("SignatureNonce"));
         assertFalse(params.get("SignatureNonce").isBlank());
         assertNotNull(params.get("Signature"));
+        assertEquals("POST", params.get("HttpMethod"));
+        assertEquals(APPROVE_URI, params.get("Path"));
 
         // Timestamp: decimal epoch-millis string, parseable, inside the server's ±5min window
         String ts = params.get("Timestamp");
@@ -134,10 +136,10 @@ public class OpenApiHttpClientSignatureTest {
         assertTrue("digest must be 64-char lowercase hex", digest.matches("[0-9a-f]{64}"));
     }
 
-    /** The client Signature is verifiable by the exact server-side 5-param recomputation. */
+    /** The client Signature is verifiable by the exact server-side recomputation. */
     @Test
-    public void genCommonParams_signatureMatchesServerSideFiveParamRecomputation() {
-        Map<String, String> params = client().genCommonParams(TICKET_BODY.getBytes(StandardCharsets.UTF_8));
+    public void genCommonParams_signatureMatchesServerSideRecomputation() {
+        Map<String, String> params = client().genCommonParams("POST", APPROVE_URI, TICKET_BODY.getBytes(StandardCharsets.UTF_8));
 
         // recompute precisely the way OpenApiSessionManager.preHandle does (same key set, same helpers)
         Map<String, String> paramToSign = new HashMap<>();
@@ -146,24 +148,26 @@ public class OpenApiHttpClientSignatureTest {
         paramToSign.put("AccessKeyId", params.get("AccessKeyId"));
         paramToSign.put("Timestamp", params.get("Timestamp"));
         paramToSign.put("BodyDigest", params.get("BodyDigest"));
+        paramToSign.put("HttpMethod", "POST");
+        paramToSign.put("Path", APPROVE_URI);
         String regenSignature = OpenApiSigner.signString(OpenApiSigner.composeStringToSign(paramToSign), TEST_SK);
 
-        assertEquals("client signature must verify under the server's 5-param recomputation",
+        assertEquals("client signature must verify under the server's recomputation",
             regenSignature, params.get("Signature"));
     }
 
     /** Empty and null bodies resolve to the canonical empty digest (server's null/empty convention). */
     @Test
     public void genCommonParams_emptyAndNullBody_canonicalEmptyDigest() {
-        assertEquals(EMPTY_BODY_DIGEST, client().genCommonParams(new byte[0]).get("BodyDigest"));
-        assertEquals(EMPTY_BODY_DIGEST, client().genCommonParams(null).get("BodyDigest"));
+        assertEquals(EMPTY_BODY_DIGEST, client().genCommonParams("POST", APPROVE_URI, new byte[0]).get("BodyDigest"));
+        assertEquals(EMPTY_BODY_DIGEST, client().genCommonParams("POST", APPROVE_URI, null).get("BodyDigest"));
     }
 
     /** Multibyte content: the digest is taken over the UTF-8 wire bytes (server caches raw bytes). */
     @Test
     public void genCommonParams_utf8MultibyteBody_digestOverUtf8WireBytes() {
         String content = "{\"approver\":\"张三\",\"comment\":\"同意发布\"}";
-        Map<String, String> params = client().genCommonParams(content.getBytes(StandardCharsets.UTF_8));
+        Map<String, String> params = client().genCommonParams("POST", APPROVE_URI, content.getBytes(StandardCharsets.UTF_8));
 
         String digest = params.get("BodyDigest");
         assertEquals("digest over the UTF-8 wire bytes (same-source server algorithm)",
@@ -178,15 +182,17 @@ public class OpenApiHttpClientSignatureTest {
         paramToSign.put("AccessKeyId", params.get("AccessKeyId"));
         paramToSign.put("Timestamp", params.get("Timestamp"));
         paramToSign.put("BodyDigest", digest);
+        paramToSign.put("HttpMethod", "POST");
+        paramToSign.put("Path", APPROVE_URI);
         assertEquals(OpenApiSigner.signString(OpenApiSigner.composeStringToSign(paramToSign), TEST_SK),
             params.get("Signature"));
     }
 
-    /** The full URL query carries all six params, lexicographically sorted (AccessKeyId first). */
+    /** The URL query carries the six wire params, lexicographically sorted (AccessKeyId first). */
     @Test
-    public void genFullUrl_carriesAllSixParams_sortedQuery() {
+    public void genFullUrl_carriesWireParams_sortedQuery() {
         OpenApiHttpClient client = client();
-        Map<String, String> params = client.genCommonParams(TICKET_BODY.getBytes(StandardCharsets.UTF_8));
+        Map<String, String> params = client.genCommonParams("POST", APPROVE_URI, TICKET_BODY.getBytes(StandardCharsets.UTF_8));
         String url = client.genFullUrl(APPROVE_URI, params);
 
         assertTrue(url.startsWith("http://" + HOST + APPROVE_URI + "?"));
@@ -194,6 +200,8 @@ public class OpenApiHttpClientSignatureTest {
         for (String key : new String[] { "AccessKeyId", "Signature", "SignatureMethod", "SignatureNonce", "Timestamp", "BodyDigest" }) {
             assertTrue("query must carry " + key, query.contains(key + "="));
         }
+        assertFalse("HttpMethod is derived server-side, never sent", query.contains("HttpMethod="));
+        assertFalse("Path is derived server-side, never sent", query.contains("Path="));
         assertTrue("params are lexicographically sorted — AccessKeyId first", query.startsWith("AccessKeyId="));
     }
 
@@ -228,6 +236,7 @@ public class OpenApiHttpClientSignatureTest {
     private HttpServletRequest stubRequest(Map<String, String> params, byte[] body) throws Exception {
         HttpServletRequest raw = mock(HttpServletRequest.class);
         when(raw.getRequestURI()).thenReturn(APPROVE_URI);
+        when(raw.getMethod()).thenReturn("POST");
         for (Map.Entry<String, String> entry : params.entrySet()) {
             when(raw.getParameter(entry.getKey())).thenReturn(entry.getValue());
         }
@@ -269,13 +278,13 @@ public class OpenApiHttpClientSignatureTest {
     @Test
     public void clientOutput_passesRealOpenApiSessionManager_identityAttributesSet() throws Exception {
         byte[] bodyBytes = TICKET_BODY.getBytes(StandardCharsets.UTF_8);
-        Map<String, String> params = client().genCommonParams(bodyBytes);
+        Map<String, String> params = client().genCommonParams("POST", APPROVE_URI, bodyBytes);
 
         HttpServletRequest raw = stubRequest(params, bodyBytes);
         CachedBodyHttpServletRequest cached = new CachedBodyHttpServletRequest(raw);
         HttpServletResponse response = mock(HttpServletResponse.class);
 
-        assertTrue("the 5-param client output must pass the real interceptor",
+        assertTrue("the 7-param client output must pass the real interceptor",
             realManager().preHandle(cached, response, new Object()));
 
         verify(raw).setAttribute(DmUserService.UID, "uid-mcp-forward-test");
@@ -290,7 +299,7 @@ public class OpenApiHttpClientSignatureTest {
      */
     @Test
     public void bodyTamperedAfterSigning_realInterceptorRejects497() throws Exception {
-        Map<String, String> params = client().genCommonParams(TICKET_BODY.getBytes(StandardCharsets.UTF_8));
+        Map<String, String> params = client().genCommonParams("POST", APPROVE_URI, TICKET_BODY.getBytes(StandardCharsets.UTF_8));
         byte[] tamperedBody = "{\"ticketId\":999}".getBytes(StandardCharsets.UTF_8);
 
         HttpServletRequest raw = stubRequest(params, tamperedBody);
@@ -303,10 +312,31 @@ public class OpenApiHttpClientSignatureTest {
     }
 
     /**
-     * The pre-fix defect pinned end-to-end: the legacy 3-param shape (SignatureMethod/Nonce/AK
-     * only — what genCommonParams emitted before D-09) hits the real interceptor's
-     * COMMON_PARAMS_HAS_EMTPY guard (499). This is exactly why tools/call always failed pre-fix;
-     * the hard cut stays in force (server zero diff).
+     * 路由绑定判别臂：签名按 A 路径生成，请求改投 B 路径 → 真实拦截器 497。
+     */
+    @Test
+    public void signatureForOnePath_replayedOnAnotherPath_realInterceptorRejects497() throws Exception {
+        byte[] bodyBytes = TICKET_BODY.getBytes(StandardCharsets.UTF_8);
+        Map<String, String> params = client().genCommonParams("POST", APPROVE_URI, bodyBytes);
+
+        HttpServletRequest raw = mock(HttpServletRequest.class);
+        when(raw.getRequestURI()).thenReturn("/api/open/dbchange/tickets/reject");
+        when(raw.getMethod()).thenReturn("POST");
+        for (Map.Entry<String, String> entry : params.entrySet()) {
+            when(raw.getParameter(entry.getKey())).thenReturn(entry.getValue());
+        }
+        when(raw.getInputStream()).thenReturn(servletInputStream(bodyBytes));
+        CachedBodyHttpServletRequest cached = new CachedBodyHttpServletRequest(raw);
+        HttpServletResponse response = mock(HttpServletResponse.class);
+        when(response.getWriter()).thenReturn(new PrintWriter(new StringWriter()));
+
+        assertFalse(realManager().preHandle(cached, response, new Object()));
+        verify(response).setStatus(SIGNATURE_ERROR);
+    }
+
+    /**
+     * 预修复缺陷端到端固定：legacy 3-param shape（仅 SignatureMethod/Nonce/AK）命中真实拦截器
+     * 的 COMMON_PARAMS_HAS_EMTPY 守卫（499）。
      */
     @Test
     public void legacyThreeParamShape_realInterceptorRejects499() throws Exception {
@@ -357,8 +387,6 @@ public class OpenApiHttpClientSignatureTest {
         });
         server.start();
         try {
-            String host = "127.0.0.1:" + server.getAddress().getPort();
-
             McpToolsController controller = new McpToolsController();
             Map<String, String> toolApi = new HashMap<>();
             toolApi.put("dbchange_ticket_approve", APPROVE_URI);
@@ -366,6 +394,8 @@ public class OpenApiHttpClientSignatureTest {
             ConsoleConfig config = new ConsoleConfig();
             config.setOpenApiTimeout(30);
             ReflectionTestUtils.setField(controller, "config", config);
+            // Forwarding must use the configured local port, never the client-supplied Host header.
+            ReflectionTestUtils.setField(controller, "serverPort", server.getAddress().getPort());
 
             Map<String, Object> arguments = new LinkedHashMap<>();
             arguments.put("ticketId", 100);
@@ -375,13 +405,13 @@ public class OpenApiHttpClientSignatureTest {
             ReflectionTestUtils.setField(callParams, "arguments", arguments);
             String expectedBody = Json.toJson(callParams.getArguments());
 
-            McpResponse resp = ReflectionTestUtils.invokeMethod(controller, "handleToolCall", "req-1", host, TEST_AK, TEST_SK, callParams);
+            McpResponse resp = ReflectionTestUtils.invokeMethod(controller, "handleToolCall", "req-1", TEST_AK, TEST_SK, callParams);
 
             // the forward reached the tool API carrying the exact arguments JSON as the body
             assertEquals(APPROVE_URI, capturedPath.get());
             assertEquals(expectedBody, new String(capturedBody.get(), StandardCharsets.UTF_8));
 
-            // wire-level 5-param contract (server-side recomputation over the RECEIVED bytes)
+            // wire-level 7-param contract (server-side recomputation over the RECEIVED bytes)
             Map<String, String> query = capturedQuery.get();
             assertEquals(TEST_AK, query.get("AccessKeyId"));
             assertEquals("HmacSHA1", query.get("SignatureMethod"));
@@ -399,7 +429,9 @@ public class OpenApiHttpClientSignatureTest {
             paramToSign.put("AccessKeyId", query.get("AccessKeyId"));
             paramToSign.put("Timestamp", query.get("Timestamp"));
             paramToSign.put("BodyDigest", query.get("BodyDigest"));
-            assertEquals("wire Signature must verify under the server's 5-param recomputation",
+            paramToSign.put("HttpMethod", "POST");
+            paramToSign.put("Path", capturedPath.get());
+            assertEquals("wire Signature must verify under the server's recomputation",
                 OpenApiSigner.signString(OpenApiSigner.composeStringToSign(paramToSign), TEST_SK),
                 query.get("Signature"));
 

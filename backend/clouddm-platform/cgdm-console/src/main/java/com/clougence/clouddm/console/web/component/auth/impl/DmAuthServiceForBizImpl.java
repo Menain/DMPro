@@ -19,10 +19,13 @@ import static com.clougence.clouddm.sdk.security.auth.def.SecDataAuthLabel.RDP_D
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.springframework.stereotype.Service;
 
@@ -283,6 +286,47 @@ public class DmAuthServiceForBizImpl implements DmAuthServiceForBiz {
         } else {
             throw new IllegalArgumentException("Unsupported auth kind:" + authKind);
         }
+    }
+
+    @Override
+    public Set<String> listResPathAuthLabels(String puid, String uid, long resID, AuthKind authKind, DsResPath resPath) {
+        if (authKind != AuthKind.DataSource) {
+            throw new IllegalArgumentException("Unsupported auth kind:" + authKind);
+        }
+
+        DmDsDO dsDO = this.dsDal.dsMapper().queryDsIdentityById(resID);
+        if (dsDO == null) {
+            throw new IllegalArgumentException(DmI18nUtils.getMessage(I18nRdpMsgKeys.DS_CHECK_NOT_EXIST_ERROR.name()));
+        }
+
+        // Mirror checkDsAuth: these two grants short-circuit every per-label check, so they open all labels.
+        if (dsDO.getUid().equals(uid)) {
+            return new HashSet<>(this.authServiceForManage.getDataAuthLabel().stream().map(AuthInfo::getKey).collect(Collectors.toList()));
+        }
+        List<DmAuthResDO> globalAuth = this.authServiceForManage.listEffectiveGlobalAuth(uid, AuthKind.DataSource);
+        if (CollectionUtils.isNotEmpty(globalAuth)) {
+            return globalAuth.stream().filter(DmAuthResDO::isEffective).flatMap(a -> a.getAuthLabels() == null
+                                                                                                    ? Stream.empty()
+                                                                                                    : a.getAuthLabels().stream()).collect(Collectors.toSet());
+        }
+
+        if (!dsDO.getUid().equals(puid)) {
+            throw new IllegalArgumentException(DmI18nUtils.getMessage(I18nRdpMsgKeys.DS_IS_NOT_BELONG_YOU_PRIMARY_ERROR.name(), dsDO.getId()));
+        }
+
+        String path = resPath.getResPath();
+        Set<String> labels = new HashSet<>();
+        List<DmAuthResDO> dsAuthDOs = this.authDal.resMapper().queryByPathLike(dsDO.getId(), uid, AuthKind.DataSource, Collections.singletonList(path));
+        for (DmAuthResDO dsAuthDO : dsAuthDOs) {
+            if (dsAuthDO.getAuthLabels() == null || !dsAuthDO.isEffective()) {
+                continue;
+            }
+            // Same spread as checkDsAuth: a grant applies when it covers the node or sits under it.
+            if (dsAuthDO.getResPath().startsWith(path) || path.startsWith(dsAuthDO.getResPath())) {
+                labels.addAll(dsAuthDO.getAuthLabels());
+            }
+        }
+        return labels;
     }
 
     private boolean checkDsAuth(String puid, String uid, DmDsDO dsDO, DsResPath resPath, String dataAuthLabel) {

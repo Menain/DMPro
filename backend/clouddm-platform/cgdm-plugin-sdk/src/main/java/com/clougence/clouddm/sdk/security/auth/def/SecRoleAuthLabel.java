@@ -243,29 +243,20 @@ public interface SecRoleAuthLabel {
     String GOV_ROUTE_OVERRIDE              = "GOV_ROUTE_OVERRIDE";
 
     // ================================ CAT_DM_OPS ==============================================
-
-    @AuthLabel(order = 0, category = CAT_DM_OPS, i18nKey = AUTH_KEY_DM_SESSION_READ, tag = { SecSysRole.DBA_ROLE_NAME,
-                                                                                             SecSysRole.ADMIN_ROLE_NAME })
-    String DM_SESSION_READ                 = "DM_SESSION_READ";
-
-    @AuthLabel(order = 1, category = CAT_DM_OPS, i18nKey = AUTH_KEY_DM_SESSION_KILL, include = { DM_SESSION_READ }, tag = { SecSysRole.DBA_ROLE_NAME })
-    String DM_SESSION_KILL                 = "DM_SESSION_KILL";
-
-    @AuthLabel(order = 2, category = CAT_DM_OPS, i18nKey = AUTH_KEY_DM_LOCK_READ, tag = { SecSysRole.DBA_ROLE_NAME,
-                                                                                          SecSysRole.ADMIN_ROLE_NAME })
-    String DM_LOCK_READ                    = "DM_LOCK_READ";
-
-    @AuthLabel(order = 3, category = CAT_DM_OPS, i18nKey = AUTH_KEY_DM_SPACE_READ, tag = { SecSysRole.DBA_ROLE_NAME,
-                                                                                           SecSysRole.ADMIN_ROLE_NAME })
-    String DM_SPACE_READ                   = "DM_SPACE_READ";
+    //
+    // Session / lock / space diagnostics carry no role label: read-only observation is open to
+    // every logged-in account (login-only @RequestAuth), and session kill is reserved for the
+    // primary account and maintainers via AuthStrategy.RefPrimaryOrMaintainer. The old
+    // DM_SESSION_READ / DM_SESSION_KILL / DM_LOCK_READ / DM_SPACE_READ labels were removed
+    // together with their i18n keys; stored grants on custom roles are inert orphans.
 
     /**
      * Lock-free DDL (gh-ost, B6): gates the whole /ghost surface (precheck + execute + control +
-     * old-table drop). {@code include = DM_SPACE_READ} because the launch form's datasource/db
-     * cascade reuses the space endpoints (design 09-17-online-ddl-activation §5) — a custom role
-     * granted only GHOST_EXEC must still be able to feed the cascade and read the B4 size caliber.
+     * old-table drop). No longer includes DM_SPACE_READ — the space endpoints became login-only
+     * when the diagnostics domain was opened to all accounts, so the launch form's datasource/db
+     * cascade needs no cascade grant any more.
      */
-    @AuthLabel(order = 4, category = CAT_DM_OPS, i18nKey = AUTH_KEY_DM_GHOST_EXEC, include = { DM_SPACE_READ }, tag = { SecSysRole.DBA_ROLE_NAME,
-                                                                                                                        SecSysRole.ADMIN_ROLE_NAME })
+    @AuthLabel(order = 4, category = CAT_DM_OPS, i18nKey = AUTH_KEY_DM_GHOST_EXEC, tag = { SecSysRole.DBA_ROLE_NAME,
+                                                                                            SecSysRole.ADMIN_ROLE_NAME })
     String DM_GHOST_EXEC                   = "DM_GHOST_EXEC";
 }

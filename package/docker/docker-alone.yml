@@ -24,6 +24,37 @@ services:
       DB_DATABASE: cdmgr
       DB_USERNAME: root
       DB_PASSWORD: 123456
+      # Browser origins allowed to call the API; use the real domain in production.
+      CONSOLE_CROSS_ORIGINS: "*"
+      CLOUDDM_REPORT_ENABLED: "false"
+      CLOUDDM_UPGRADE_ENABLED: "false"
+    healthcheck:
+      # 200 = 就绪；404 = 初始化/升级向导模式（InitApplication 不带业务控制器），
+      # 这两种都不该重启；503 = 元数据库不可达，本容器内置 MySQL，重启可恢复。
+      test: ["CMD-SHELL", "c=$$(curl -s -o /dev/null -m 4 -w '%{http_code}' http://127.0.0.1:8222/healthcheck); [ \"$$c\" = 200 ] || [ \"$$c\" = 404 ]"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # 首次启动要初始化内置 MySQL 数据目录，比纯 JVM 启动慢，留足窗口。
+      start_period: 180s
+    labels:
+      # 只让 autoheal 处理带该标签的容器，避免误重启无关服务。
+      autoheal: "true"
+
+  # Compose 的 healthcheck 只负责把容器标成 healthy/unhealthy，不会重启容器；
+  # restart: always 只处理进程退出。unhealthy 后的主动重启由这个 watchdog 完成。
+  # 镜像需能从部署环境访问；内网请替换为内部仓库中的同一镜像。
+  autoheal:
+    image: willfarrell/autoheal:1.2.0
+    container_name: cgdm-autoheal
+    restart: always
+    environment:
+      AUTOHEAL_CONTAINER_LABEL: autoheal
+      AUTOHEAL_INTERVAL: "30"
+      # 容器启动后先观察 5 分钟，避开首次启动与向导期。
+      AUTOHEAL_START_PERIOD: "300"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
 
 volumes:
   cgdm_alone_conf:

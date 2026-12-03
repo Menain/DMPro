@@ -436,6 +436,7 @@ public class GovOpenApiLedgerListTest {
         ReflectionTestUtils.setField(consoleService, "ticketDbStmtDal", stmtDal);
         ReflectionTestUtils.setField(consoleService, "approvalDal", consoleApprovalDal);
         ReflectionTestUtils.setField(consoleService, "prodReleaseDal", releaseDal);
+        ReflectionTestUtils.setField(consoleService, "ledgerExclusionMapper", mock(com.clougence.clouddm.platform.dal.mapper.prodrelease.DmGovLedgerExclusionMapper.class));
         ReflectionTestUtils.setField(consoleService, "dbPairDal", pairDal);
         ReflectionTestUtils.setField(consoleService, "dsDal", dsDal);
 

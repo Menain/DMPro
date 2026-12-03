@@ -508,10 +508,12 @@ public class SchemaPatrolServiceImplTest {
         SchemaPatrolServiceImpl.PairResult result = service.patrolPair(pair, RUN_ID);
 
         assertFalse(result.partial);
-        // 3 ONLY_PRE + 1 ONLY_PROD all emitted despite limit=1, with zero live fetches
+        // 3 ONLY_PRE + 1 ONLY_PROD all emitted despite limit=1
         List<DmGovSchemaPatrolItemDO> items = captureItems();
         assertEquals(4, items.size());
-        verify(dsSchemaService, never()).realTimeFetchSelectObject(any(), any(), anyString());
+        // ONLY_PROD 需要读生产侧结构才能生成 CREATE DDL；ONLY_PRE 只需表名，不读结构。
+        verify(dsSchemaService, times(1)).realTimeFetchSelectObject(eq(prodDsDO), any(), eq("p1"));
+        verify(dsSchemaService, never()).realTimeFetchSelectObject(eq(preDsDO), any(), anyString());
     }
 
     // ==================== Group 4: Read-only red line ====================

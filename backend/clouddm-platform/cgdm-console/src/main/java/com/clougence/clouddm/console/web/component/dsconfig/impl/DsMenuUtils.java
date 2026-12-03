@@ -21,6 +21,7 @@ import com.clougence.clouddm.base.metadata.ui.DsFeatureIDs;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsMenu;
 import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
 import com.clougence.clouddm.console.web.global.i18n.UiMenus18nKey;
+import com.clougence.clouddm.console.web.service.browse.model.GenerateSqlDataAuthEnum;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -133,6 +134,11 @@ public class DsMenuUtils implements DsFeatureIDs {
 
             dsMenu.setI18n(DmI18nUtils.getMessage(UiMenus18nKey.findMenuI18n(menuID)));
             dsMenu.setNeedTarget(NEED_TARGET_MENU_IDS.contains(menuID));
+
+            // Same table the backend enforces on /browse/actions/doAction — the client filters
+            // menu entries by this label so it never shows an operation the user cannot run.
+            GenerateSqlDataAuthEnum authEnum = GenerateSqlDataAuthEnum.valueOfCode(menuID);
+            dsMenu.setDataAuth(authEnum == null ? null : authEnum.getDataAuth());
 
             DS_MENU_CACHE.put(menuID, dsMenu);
             return dsMenu;

@@ -194,9 +194,12 @@ export default {
     };
   },
   computed: {
-    ...mapState(['myAuth']),
+    ...mapState(['userInfo']),
+    // 只读诊断对所有账号开放，终止会话是写操作，只对主账号与维护者开放（后端 /session/kill
+    // 用 RefPrimaryOrMaintainer 再校验一次，前端隐藏按钮只是体验层）。
     canKill() {
-      return this.myAuth.includes('DM_SESSION_KILL');
+      const info = this.userInfo || {};
+      return info.accountType === 'PRIMARY_ACCOUNT' || info.isMaintainer === true;
     },
     selectedDsName() {
       const inst = this.instanceList.find((i) => i.dsId === this.selectedDsId);

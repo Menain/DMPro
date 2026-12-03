@@ -256,7 +256,7 @@ public class DingBridgeCancelNotifyTest {
         DingBridgeOutboundService bridge = mock(DingBridgeOutboundService.class);
         ApprovalFlowServiceImpl flowService = buildFlowService(bridge, ApprovalStatus.WAIT_APPROVAL);
 
-        flowService.cancelTicket(PUID, APPROVAL_ID, "canceled at console");
+        flowService.cancelTicket(PUID, UID, APPROVAL_ID, "canceled at console");
 
         verify(bridge).notifyCancelFlow(PUID, APPROVAL_ID, DingBridgeOutboundService.REASON_LOCAL_CANCELED);
     }
@@ -277,7 +277,7 @@ public class DingBridgeCancelNotifyTest {
         ApprovalFlowServiceImpl flowService = buildFlowService(bridge, ApprovalStatus.CANCELED);
 
         try {
-            flowService.cancelTicket(PUID, APPROVAL_ID, "too late");
+            flowService.cancelTicket(PUID, UID, APPROVAL_ID, "too late");
             fail("Expected ErrorMessageException on terminal ticket");
         } catch (RuntimeException expected) {
             // checkInProgress rejects terminal tickets — the transition (and thus the hook) never runs
@@ -291,7 +291,7 @@ public class DingBridgeCancelNotifyTest {
         when(bridge.notifyCancelFlow(anyString(), anyLong(), anyString())).thenThrow(new RuntimeException("boom"));
         ApprovalFlowServiceImpl flowService = buildFlowService(bridge, ApprovalStatus.WAIT_APPROVAL);
 
-        flowService.cancelTicket(PUID, APPROVAL_ID, "canceled at console"); // must not throw
+        flowService.cancelTicket(PUID, UID, APPROVAL_ID, "canceled at console"); // must not throw
 
         ApprovalStateService stateService = (ApprovalStateService) ReflectionTestUtils.getField(flowService, "approvalStateService");
         verify(stateService).finalizeApproval(eq(APPROVAL_ID), eq(ApprovalStatus.CANCELED), anyString());

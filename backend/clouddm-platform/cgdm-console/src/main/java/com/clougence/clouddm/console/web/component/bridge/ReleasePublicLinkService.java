@@ -192,11 +192,14 @@ public class ReleasePublicLinkService implements UnifiedPostConstruct {
             if (registered == null || registered.getReleaseId() == null || registered.getReleaseId() <= 0) {
                 throw invalidTemporaryToken();
             }
+            if (registered.getExpireAt() == null || System.currentTimeMillis() >= registered.getExpireAt().getTime()) {
+                throw invalidTemporaryToken();
+            }
             DmProdReleaseDO registeredRelease = releaseDal.releaseMapper().queryById(registered.getReleaseId());
             if (registeredRelease == null || !registered.getPrimaryUid().equals(registeredRelease.getPrimaryUid())) {
                 throw invalidTemporaryToken();
             }
-            return releaseService.getDetail(registered.getPrimaryUid(), registered.getReleaseId());
+            return publicView(releaseService.getDetail(registered.getPrimaryUid(), registered.getReleaseId()));
         }
         DmProdReleaseDO release = releaseDal.releaseMapper().queryById(releaseId);
         if (release == null || !approvalIdEquals(release, approvalId) || round <= 0 || StringUtils.isBlank(token)) {
@@ -219,7 +222,31 @@ public class ReleasePublicLinkService implements UnifiedPostConstruct {
         if (!MessageDigest.isEqual(expected, provided)) {
             throw invalidLink();
         }
-        return releaseService.getDetail(release.getPrimaryUid(), releaseId);
+        return publicView(releaseService.getDetail(release.getPrimaryUid(), releaseId));
+    }
+
+    /**
+     * Public links are for reviewing the SQL and its execution status, not the data returned by
+     * SELECT statements. Drop the per-unit result payload (columns/rows) before serialization.
+     */
+    private ProdReleaseDetailVO publicView(ProdReleaseDetailVO detail) {
+        if (detail == null || detail.getStmtGroups() == null) {
+            return detail;
+        }
+        for (ProdReleaseDetailVO.StmtGroup group : detail.getStmtGroups()) {
+            if (group.getStmts() == null) {
+                continue;
+            }
+            for (ProdReleaseDetailVO.StmtEntry stmt : group.getStmts()) {
+                if (stmt.getExecution() == null || stmt.getExecution().getUnits() == null) {
+                    continue;
+                }
+                for (var unit : stmt.getExecution().getUnits()) {
+                    unit.setResult(null);
+                }
+            }
+        }
+        return detail;
     }
 
     private boolean approvalIdEquals(DmProdReleaseDO release, long approvalId) {

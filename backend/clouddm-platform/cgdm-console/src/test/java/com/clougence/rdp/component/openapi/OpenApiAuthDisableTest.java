@@ -214,6 +214,8 @@ public class OpenApiAuthDisableTest {
         when(request.getParameter("Signature")).thenReturn("wrong-signature");
         when(request.getParameter("SignatureMethod")).thenReturn("HmacSHA256");
         when(request.getParameter("SignatureNonce")).thenReturn("nonce-2");
+        when(request.getParameter("Timestamp")).thenReturn(String.valueOf(System.currentTimeMillis()));
+        when(request.getParameter("BodyDigest")).thenReturn(OpenApiSigner.digestBody(new byte[0]));
         when(response.getWriter()).thenReturn(new PrintWriter(new StringWriter()));
     }
 

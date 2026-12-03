@@ -19,19 +19,6 @@ const isDevelopment = process.env.NODE_ENV === 'development';
 
 console.log(PRODUCT, HOST, indexHtml);
 
-// Take out the host so that it can be later injected into the world.
-const getHostFromUrl = (url) => {
-  try {
-    const urlObj = new URL(url);
-    return urlObj.host;
-  } catch (e) {
-    // If not complete URL, try to extract it directly
-    return url.replace(/^https?:\/\//, '');
-  }
-};
-
-const DM_HOST = getHostFromUrl(LOCAL_HOST_DM);
-
 // const isDev = process.env.NODE_ENV === 'dev' || 'development';
 // const isProd = process.env.NODE_ENV === 'prod' || 'production';
 
@@ -204,9 +191,6 @@ module.exports = {
         $: 'jquery',
         jQuery: 'jquery',
         'windows.jQuery': 'jquery'
-      }),
-      new webpack.DefinePlugin({
-        'process.env.VUE_APP_DM_HOST': JSON.stringify(DM_HOST)
       })
     ],
     module: {

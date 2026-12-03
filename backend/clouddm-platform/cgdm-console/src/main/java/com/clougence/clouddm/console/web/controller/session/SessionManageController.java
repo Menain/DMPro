@@ -15,8 +15,8 @@
  */
 package com.clougence.clouddm.console.web.controller.session;
 
-import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.DM_SESSION_KILL;
-import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.DM_SESSION_READ;
+import static com.clougence.clouddm.console.web.global.jwtsession.RequestAuth.AuthStrategy.Ignore;
+import static com.clougence.clouddm.console.web.global.jwtsession.RequestAuth.AuthStrategy.RefPrimaryOrMaintainer;
 
 import java.util.List;
 
@@ -49,9 +49,11 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * DBA session management controller (B2, design 09-17-session-management).
  * <p>
- * Read endpoints are gated by {@code DM_SESSION_READ}; the kill endpoint is a high-risk write
- * gated by {@code DM_SESSION_KILL} plus the operation-password second factor (global switch
- * controlled), and every successful kill is explicitly written to the operation audit
+ * Read endpoints are login-only ({@code AuthStrategy.Ignore}): observing live sessions is a
+ * diagnostics capability available to every account that can see the tenant's datasources. The
+ * kill endpoint is a high-risk write reserved for the primary account and maintainers
+ * ({@code AuthStrategy.RefPrimaryOrMaintainer}) plus the operation-password second factor (global
+ * switch controlled), and every successful kill is explicitly written to the operation audit
  * (PermissionGroupController pattern).
  */
 @RestController
@@ -64,7 +66,7 @@ public class SessionManageController {
     @Resource
     private RdpOpAuditService    rdpOpAuditService;
 
-    @RequestAuth(DM_SESSION_READ)
+    @RequestAuth(strategy = Ignore)
     @RequestMapping(value = "/listInstances", method = RequestMethod.POST)
     public ResWebData<List<SessionInstanceVO>> listInstances(HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -72,7 +74,7 @@ public class SessionManageController {
         return ResWebDataUtils.buildSuccess(sessionManageService.listInstances(puid, uid));
     }
 
-    @RequestAuth(DM_SESSION_READ)
+    @RequestAuth(strategy = Ignore)
     @RequestMapping(value = "/list", method = RequestMethod.POST)
     public ResWebData<DbSessionListVO> list(@Valid @RequestBody SessionListFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -80,7 +82,7 @@ public class SessionManageController {
         return ResWebDataUtils.buildSuccess(sessionManageService.list(puid, uid, fo));
     }
 
-    @RequestAuth(value = DM_SESSION_KILL, checkOpPassword = true)
+    @RequestAuth(strategy = RefPrimaryOrMaintainer, checkOpPassword = true)
     @RequestMapping(value = "/kill", method = RequestMethod.POST)
     public ResWebData<?> kill(@Valid @RequestBody SessionKillFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);

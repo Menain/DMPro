@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -103,7 +104,7 @@ public class GovAutoAdvanceServiceImpl implements GovAutoAdvanceService {
     @Override
     public void advancePreTickets() {
         DmApprovalMapper mapper = this.approvalDal.approvalMapper();
-        List<Long> ticketIds = mapper.listUnFinishTicketIdList();
+        List<Long> ticketIds = mapper.listPreDdlWaitApprovalTicketIdList();
         for (Long ticketId : ticketIds) {
             try {
                 this.advanceOneTicket(ticketId);
@@ -111,6 +112,51 @@ public class GovAutoAdvanceServiceImpl implements GovAutoAdvanceService {
                 log.error("[GovAutoAdvance] error advancing ticket {}", ticketId, e);
             }
         }
+
+        // Compensation: SYSTEM auto-approve and auto-confirm are separate transactions. If the
+        // confirm step failed after the approve committed, the ticket sits in WAIT_CONFIRM and
+        // the WAIT_APPROVAL scan above never sees it again. Only tickets already marked by
+        // SYSTEM_APPROVE (and without SYSTEM_CONFIRM) are eligible; an external approve that
+        // intentionally stops at WAIT_CONFIRM has no SYSTEM_APPROVE event and stays untouched.
+        List<Long> confirmIds = mapper.listPreDdlWaitConfirmTicketIdList();
+        for (Long ticketId : confirmIds) {
+            try {
+                this.advanceConfirmOne(ticketId);
+            } catch (Exception e) {
+                log.error("[GovAutoAdvance] error compensating confirm for ticket {}", ticketId, e);
+            }
+        }
+    }
+
+    private void advanceConfirmOne(long ticketId) {
+        DmApprovalDO ticket = this.approvalDal.approvalMapper().queryById(ticketId);
+        if (ticket == null || ticket.getApproBiz() != ApprovalBiz.DM_CHANGE
+            || ticket.getTicketStatus() != ApprovalStatus.WAIT_CONFIRM) {
+            return;
+        }
+        ApprovalMO mo = parseTicketInfo(ticket.getTicketInfo());
+        if (mo == null || !"PRE_DDL".equals(mo.getTicketType())) {
+            return;
+        }
+
+        List<DmDbChangeEventDO> events = this.dbChangeEventDal.eventMapper().queryByTicketId(ticketId);
+        boolean systemApproved = false;
+        for (DmDbChangeEventDO event : events) {
+            if (GovEventType.SYSTEM_CONFIRM.name().equals(event.getEventType())) {
+                return;
+            }
+            if (GovEventType.SYSTEM_APPROVE.name().equals(event.getEventType())) {
+                systemApproved = true;
+            }
+        }
+        if (!systemApproved) {
+            return;
+        }
+
+        // Push gmt_modified before retrying so a repeatedly failing confirm does not spin
+        // every scheduler tick.
+        this.approvalDal.approvalMapper().updateModified(ticketId);
+        this.systemAutoConfirmForV2(ticket, this.resolveChangeType(ticketId));
     }
 
     private void advanceOneTicket(long ticketId) {
@@ -189,6 +235,7 @@ public class GovAutoAdvanceServiceImpl implements GovAutoAdvanceService {
         ApprovalMO ticketMO = parseTicketInfo(ticket.getTicketInfo());
 
         int position = 0;
+        List<Map<String, Object>> dispatchFailures = new ArrayList<>();
         for (DmTicketDbStmtDO group : groups) {
             final int groupPosition = position++;
             String execStatus = group.getExecStatus();
@@ -217,7 +264,30 @@ public class GovAutoAdvanceServiceImpl implements GovAutoAdvanceService {
                     });
             } catch (Exception e) {
                 log.error("[GovAutoAdvance] Failed to create group job for ticket {}, group {}", ticketId, group.getId(), e);
+                String message = StringUtils.defaultIfBlank(e.getMessage(), e.getClass().getSimpleName());
+                if (message.length() > 500) {
+                    message = message.substring(0, 500);
+                }
+                this.ticketDbStmtDal.stmtMapper().updateExecStatus(group.getId(), "FAILED", message);
+                Map<String, Object> failure = new LinkedHashMap<>();
+                failure.put("groupId", group.getId());
+                failure.put("message", message);
+                dispatchFailures.add(failure);
             }
+        }
+
+        if (!dispatchFailures.isEmpty()) {
+            DmDbChangeEventDO eventDO = new DmDbChangeEventDO();
+            eventDO.setTicketId(ticketId);
+            eventDO.setEventType(GovEventType.SYSTEM_DISPATCH_FAILED.name());
+            eventDO.setFromStatus(ApprovalStatus.WAIT_EXEC.name());
+            eventDO.setToStatus(ApprovalStatus.WAIT_EXEC.name());
+            eventDO.setOperatorUid(SYSTEM_OPERATOR);
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("changeType", changeType.name());
+            data.put("failures", dispatchFailures);
+            eventDO.setEventData(JsonUtils.toJson(data));
+            this.dbChangeEventDal.eventMapper().insert(eventDO);
         }
 
         // Step-times fix (2026-09-12): v2 group jobs carry no dependOnBizId, so the legacy

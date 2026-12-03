@@ -22,6 +22,7 @@ import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseCreateF
 import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReturnFO;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReturnStmtFO;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseResubmitFO;
+import com.clougence.clouddm.console.web.model.vo.DmPageVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.ProdReleaseDetailVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.ProdReleaseListVO;
 import com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO;
@@ -103,8 +104,9 @@ public interface ProdReleaseService {
     /**
      * List releases for a tenant (paginated, tenant-filtered by primary_uid).
      * days: null or <=0 means no time filter; otherwise only releases with gmt_create >= now-days are returned.
+     * finished: true = 已完结 (DONE/REJECTED/CANCELLED，含整单退回的 RETURNED), false = 未完结, null = 不分完结状态.
      */
-    List<ProdReleaseListVO> listReleases(String puid, String status, Integer days, int page, int size);
+    DmPageVO<ProdReleaseListVO> listReleases(String puid, String status, Integer days, Boolean finished, int page, int size);
 
     /**
      * Get release detail (stmts grouped by prod DB, status, event timeline).

@@ -194,6 +194,7 @@ public class ProdReleaseResubmitTest {
         DmAuthServiceForBiz dmAuthServiceForBiz = mock(DmAuthServiceForBiz.class);
 
         ReflectionTestUtils.setField(service, "prodReleaseDal", prodReleaseDal);
+        ReflectionTestUtils.setField(service, "ledgerExclusionMapper", mock(com.clougence.clouddm.platform.dal.mapper.prodrelease.DmGovLedgerExclusionMapper.class));
         ReflectionTestUtils.setField(service, "dbChangeEventDal", dbChangeEventDal);
         ReflectionTestUtils.setField(service, "ticketDbStmtDal", ticketDbStmtDal);
         ReflectionTestUtils.setField(service, "approvalDal", approvalDal);

@@ -1,6 +1,6 @@
 # CloudDM 对外 API 接口文档(Open API Reference)
 
-> 本文档按当前控制器列出 29 个 `/api/open/*` HTTP 路由，涵盖治理编排（18 个）、数据查询（1 个）和数据源管理（10 个）。接口是否可调用还取决于目标部署配置及账号权限。
+> 本文档按当前控制器列出 35 个 `/api/open/*` 路径（36 个路由，`ledger/list` 同时支持 GET/POST），涵盖治理编排（24 个路径 / 25 个路由）、数据查询（1 个）和数据源管理（10 个）。接口是否可调用还取决于目标部署配置及账号权限。
 > 每个接口均给出:调用方式、请求字段、请求/响应示例、错误语义。
 >
 > 配套文档:
@@ -14,7 +14,7 @@
 1. [总体说明](#1-总体说明)
 2. [认证与签名(必读)](#2-认证与签名必读)
 3. [响应信封与错误码](#3-响应信封与错误码)
-4. [治理编排接口 `/api/open/dbchange/*`(18 个)](#4-治理编排接口-apiopendbchange15-个)
+4. [治理编排接口 `/api/open/dbchange/*`(24 个路径 / 25 个路由)](#4-治理编排接口-apiopendbchange24-个路径--25-个路由)
 5. [数据查询接口 `/api/open/query/*`(1 个)](#5-数据查询接口-apiopenquery1-个)
 6. [数据源接口 `/api/open/datasource/*`(10 个)](#6-数据源接口-apiopendatasource10-个)
 7. [MCP 通道(简述)](#7-mcp-通道简述)
@@ -32,11 +32,13 @@ https://<your-host>/api/open
 
 开放接口通常为 **POST**，请求体为 JSON(`Content-Type: application/json`)；`datasource/updateaccountandpassword` 使用 multipart/form-data（见 §6.8）。台账 `/dbchange/ledger/list` 另支持 GET 查询参数，以及独立的钉钉连接器 HMAC-SHA256 认证与 keyList/valueList 响应，见 §4.15 和[连接器对接说明](../integration/dingtalk-ledger-connector.md)。
 
+**请求体上限**：`/api/open/*` 与 `/api/mcp/*` 的请求体在过滤器层统一限制为 **10 MB**（`CachedBodyHttpServletRequest.MAX_BODY_BYTES`）。超过时在认证前直接返回 **HTTP 413**，响应体为 `{}`；chunked 请求在读取过程中超限同样返回 413。若前面还有 nginx 或网关，其 `client_max_body_size` 必须不小于该值（例如 `64m`），否则会先被代理拒绝。注意 `syncQuery` 的 `queryString` 另有 2 MB 字符的业务限制，见 §5.1。
+
 ### 1.2 接口分组
 
 | 分组 | 前缀 | 数量 | 用途 | 是否需要开启 MCP 配置 |
 |---|---|---|---|---|
-| 治理编排 | `/api/open/dbchange` | 18 | 变更工单/生产发布单全生命周期(查询、代提交、审批命令、执行、退回、重提) | 否 |
+| 治理编排 | `/api/open/dbchange` | 24 个路径 / 25 个路由 | 变更工单/生产发布单全生命周期(查询、代提交、审批命令、执行、退回、重提) | 否 |
 | 数据查询 | `/api/open/query` | 1 | 同步执行 SQL 查询/查询计划 | 否 |
 | 数据源 | `/api/open/datasource` | 10 | 数据源元数据浏览、查询配置、账号密码维护、数据源删除 | 浏览类 5 个需要(见 §6 说明);管理类 5 个不需要 |
 
@@ -51,7 +53,7 @@ https://<your-host>/api/open
 
 ## 2. 认证与签名(必读)
 
-> **版本提示**:自 2026-09 起 `/api/open/*` 采用 **5 参数签名(硬切)**。旧 3 参数签名(缺 `Timestamp`/`BodyDigest`)一律返回 499 拒绝,无兼容分支。
+> **版本提示**:自 2026-09 起 `/api/open/*` 采用 **7 参数签名(硬切)**:6 个线上公共参数之外,待签名集合还包含服务端从真实请求推导的 `HttpMethod` 与 `Path`。旧 3 参数签名(缺 `Timestamp`/`BodyDigest`)、或未签方法与路径的签名一律被拒绝,无兼容分支。
 
 ### 2.1 六个公共参数
 
@@ -84,10 +86,10 @@ BodyDigest = lowercase_hex( SHA-256( 原始请求体字节 ) )
 
 **第 2 步:构造待签名字符串**
 
-取以下 **5 个参数**(不含 `Signature` 本身),按参数名**字典序**排序,对每个 key 和 value 分别做 percent-encoding(规则:`URLEncoder.encode(v, "UTF-8")` 后将 `+` 替换为 `%20`、`*` 替换为 `%2A`、`%7E` 还原为 `~`),再用 `&` 连接:
+取以下 **7 个参数**(不含 `Signature` 本身):线上 5 个公共参数 `AccessKeyId`、`SignatureMethod`、`SignatureNonce`、`Timestamp`、`BodyDigest`,加上 **`HttpMethod`**(实际请求方法,如 `POST`)与 **`Path`**(服务端收到的请求路径,不含 query,如 `/api/open/dbchange/tickets`)——后两者不随请求发送,由客户端按实际发出的方法和路径参与签名,服务端从收到的请求重新推导,签名不能换路径或方法重放。按参数名**字典序**排序,对每个 key 和 value 分别做 percent-encoding(规则:`URLEncoder.encode(v, "UTF-8")` 后将 `+` 替换为 `%20`、`*` 替换为 `%2A`、`%7E` 还原为 `~`),再用 `&` 连接:
 
 ```
-AccessKeyId=<AK>&BodyDigest=<digest>&SignatureMethod=HmacSHA1&SignatureNonce=<nonce>&Timestamp=<epoch-millis>
+AccessKeyId=<AK>&BodyDigest=<digest>&HttpMethod=POST&Path=%2Fapi%2Fopen%2Fdbchange%2Ftickets&SignatureMethod=HmacSHA1&SignatureNonce=<nonce>&Timestamp=<epoch-millis>
 ```
 
 将上面拼好的字符串**整体再做一次同样的 percent-encoding**,得到最终待签名字符串 `stringToSign`。
@@ -113,6 +115,7 @@ String nonce  = UUID.randomUUID().toString();
 String ts     = String.valueOf(System.currentTimeMillis());
 String digest = sha256Hex(body.getBytes(StandardCharsets.UTF_8));   // 小写 hex
 
+String path = "/api/open/dbchange/tickets/approve";
 Map<String,String> params = new TreeMap<>();
 params.put("AccessKeyId", ak);
 params.put("SignatureMethod", "HmacSHA1");
@@ -120,15 +123,20 @@ params.put("SignatureNonce", nonce);
 params.put("Timestamp", ts);
 params.put("BodyDigest", digest);
 
+// HttpMethod/Path 只参与签名,不放入 query
+Map<String,String> signed = new TreeMap<>(params);
+signed.put("HttpMethod", "POST");
+signed.put("Path", path);
+
 // 排序 + 逐项 percentEncode + & 连接 + 整体 percentEncode
-String sorted = params.entrySet().stream()
+String sorted = signed.entrySet().stream()
     .map(e -> pct(e.getKey()) + "=" + pct(e.getValue()))
     .collect(Collectors.joining("&"));
 String stringToSign = pct(sorted);
 
 String signature = base64(hmacSha1(stringToSign.getBytes(UTF_8), sk.getBytes(UTF_8)));
 
-String url = "https://<your-host>/api/open/dbchange/tickets/approve"
+String url = "https://<your-host>" + path
     + "?AccessKeyId=" + enc(ak)
     + "&SignatureMethod=HmacSHA1"
     + "&SignatureNonce=" + enc(nonce)
@@ -164,7 +172,12 @@ def call(path: str, payload: dict) -> dict:
         "Timestamp": str(int(time.time() * 1000)),
         "BodyDigest": hashlib.sha256(body_bytes).hexdigest(),
     }
-    sorted_qs = "&".join(f"{pct(k)}={pct(v)}" for k, v in sorted(params.items()))
+    signed = {
+        **params,
+        "HttpMethod": "POST",
+        "Path": path,
+    }
+    sorted_qs = "&".join(f"{pct(k)}={pct(v)}" for k, v in sorted(signed.items()))
     string_to_sign = pct(sorted_qs)
     params["Signature"] = base64.b64encode(
         hmac.new(SK.encode(), string_to_sign.encode(), hashlib.sha1).digest()
@@ -189,7 +202,7 @@ print(call("/api/open/dbchange/tickets/detail", {"ticketId": 100}))
 |---|---|---|
 | 499 | 公共参数缺失 | 6 参数任一为空(含旧 3 参数签名) |
 | 498 | 用户不存在 | `AccessKeyId` 未匹配到任何账号 |
-| 497 | 签名错误 | 签名不符 / `Timestamp` 偏移超 5 分钟 / `BodyDigest` 与实际 body 不符 |
+| 497 | 签名错误 | 签名不符(含 `HttpMethod`/`Path` 与签名不一致) / `Timestamp` 偏移超 5 分钟 / `BodyDigest` 与实际 body 不符 / `SignatureNonce` 5 分钟内重复(重放) |
 
 排查建议:
 - 497 优先核对 `BodyDigest` 是否对"实际发送字节"计算、待签名字符串是否做了**两次** percent-encoding(逐项一次 + 整体一次)、SK 是否正确;
@@ -204,12 +217,12 @@ print(call("/api/open/dbchange/tickets/detail", {"ticketId": 100}))
 
 通过签名校验后,HTTP 状态码恒为 **200**,结果由信封中的 `code` 表达:
 
-**ResWebData**(dbchange 全部、query、datasource 浏览类):
+**ResWebData**(dbchange 除 `ledger/preview` 外的接口、query、datasource 浏览类):
 
 ```json
 {
   "code": "1",
-  "msg": null,
+  "msg": "request success",
   "data": { },
   "permission": true,
   "requestId": null
@@ -221,7 +234,7 @@ print(call("/api/open/dbchange/tickets/detail", {"ticketId": 100}))
 ```json
 {
   "code": "1",
-  "msg": null,
+  "msg": "request success",
   "data": { },
   "requestId": "019937ab-…(时间有序 UUID,用于服务端日志对账)"
 }
@@ -229,16 +242,18 @@ print(call("/api/open/dbchange/tickets/detail", {"ticketId": 100}))
 
 | 字段 | 说明 |
 |---|---|
-| `code` | `"1"` = 成功;`"0"` = 业务失败 |
-| `msg` | 业务失败时的错误信息(服务端已按请求 locale 国际化) |
+| `code` | `"1"` = 成功;业务失败通常为 `"1001"`(通用业务错误)、`"10001"`(系统异常)、`"10301"`(无权限/跨租户)、`"10302"`(数据不存在);Bean Validation 失败为 `"0"`;部分入口显式指定其他 code |
+| `msg` | 成功时固定为 `request success`;失败时为错误文案,参数校验失败时为 JSON 数组字符串(如 `["ticketId is required"]`) |
 | `data` | 业务数据,失败时为 null;各接口的 data 结构见对应章节 |
-| `requestId` | 服务端生成的请求追踪 ID(ResApiData 一定返回;排障时提供给平台方) |
+| `requestId` | 服务端生成的请求追踪 ID(大多数 ResApiData 成功响应返回;listDs 无权限空列表等少数路径不返回;排障时提供给平台方) |
+
+> 异常处理器统一返回 `ResWebData`,因此 `ResApiData` 接口报错时响应体会包含 `permission` 字段且可能不含 `requestId`。`ledger/preview` 始终返回裸对象(无信封);`ledger/list` 的钉钉连接器 HMAC 模式返回裸 `{keyList,valueList}`。
 
 ### 3.2 业务错误示例
 
 ```json
 {
-  "code": "0",
+  "code": "1001",
   "msg": "当前工单状态不满足该操作(工单 100,当前状态 WAIT_CONFIRM,命令 approve)",
   "data": null
 }
@@ -255,15 +270,15 @@ print(call("/api/open/dbchange/tickets/detail", {"ticketId": 100}))
 
 ### 3.4 参数校验错误
 
-请求体字段缺失/非法(`@NotNull`/`@NotBlank`/`@NotEmpty` 校验失败)时返回 `code="0"`,`msg` 为具体校验信息(如 `ticketId is required`)。
+请求体字段缺失/非法(`@NotNull`/`@NotBlank`/`@NotEmpty` 校验失败)时返回 `code="0"`,`msg` 为 JSON 数组字符串,例如 `["ticketId is required"]`。注意并非所有 FO 都声明了 Bean Validation 注解:`syncQuery` 的 `queryString`、`listLevels` 的 `levels`、`listLeaf` 的 `levels` 等字段缺失时不会走此分支,而是返回 `code="10001"` 的通用错误或按空层级处理,调用方应自行保证传参完整。
 
 ---
 
-## 4. 治理编排接口 `/api/open/dbchange/*`(18 个)
+## 4. 治理编排接口 `/api/open/dbchange/*`(24 个路径 / 25 个路由)
 
 > 面向外部编排引擎(自建审批流)的工单全生命周期接口。编排时序、幂等/守卫语义详见[治理编排对接指南](../governance/openapi-orchestration.md);本章为逐接口字段级参考。
 >
-> **通道约束**:命令类接口(§4.5–§4.14)仅服务 **External 审批通道**的工单/发布单(环境参数 `SQL_TICKET_INFO.type = "External"`);对 Internal/钉钉通道工单下发命令返回 `GOV_OPEN_COMMAND_CHANNEL_MISMATCH`。读类接口(§4.1–§4.4)无通道限制。
+> **通道约束**:强制 **External 审批通道**的命令为 `tickets/approve`、`tickets/reject`、`tickets/cancel`、`tickets/execute`、`releases/execute`(对 Internal/钉钉通道工单下发时返回 `GOV_OPEN_COMMAND_CHANNEL_MISMATCH` 并记录拒绝事件);`tickets/submit`、`tickets/resubmit`、`tickets/return`、`releases/create`、`releases/create-by-token`、`releases/return`、`releases/resubmit` 等不附加 External 限制。读类接口(§4.1–§4.4)无通道限制。
 >
 > 所有命令都有**严格前置状态守卫**:状态不满足 → 业务错误、零副作用;重放/乱序无害(如重复 approve 第二次因状态已迁移被拒)。
 
@@ -291,6 +306,7 @@ print(call("/api/open/dbchange/tickets/detail", {"ticketId": 100}))
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
+| `projectId` / `projectName` / `projectGroupId` / `projectGroupName` | long/string/long/string | 主项目与项目组归属快照(历史未归属为 null) |
 | `ticketId` | long | 工单 ID(后续所有接口的路由键) |
 | `ticketType` | string | `PRE_DDL` / `PROD_DML` |
 | `approvalMode` | string | `DIRECT`：进入台账后自动创建单工单 RELEASE；`VIA_RELEASE`：仅进入台账，由外部流程后续调用 releases/create |
@@ -331,6 +347,7 @@ print(call("/api/open/dbchange/tickets/detail", {"ticketId": 100}))
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
+| `execution` | object | 执行单位视图(`planId`/`revision`/`units[]` 等);未进入执行计划时为 null。修订时从中读取 `expectedRevision` 和 `resumeFromUnitId` |
 | `groupId` | long | 语句组 ID(resubmit 时定位修改目标) |
 | `pairId` | long | 库映射对 ID |
 | `dsId` | long | 执行侧数据源 ID |
@@ -356,6 +373,7 @@ print(call("/api/open/dbchange/tickets/detail", {"ticketId": 100}))
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
+| `projectId` / `projectName` / `projectGroupId` / `projectGroupName` | long/string/long/string | 主项目与项目组归属快照(历史未归属为 null) |
 | `ticketId` / `bizId` / `ticketTitle` / `ticketType` / `ticketStatus` | — | 基础信息(bizId 为业务标识) |
 | `serviceName` / `description` / `statusMessage` | string | 服务名 / 描述 / 状态补充信息 |
 | `approType` | string | 审批通道:`Internal` / `DingTalk` / `External` 等 |
@@ -374,17 +392,23 @@ print(call("/api/open/dbchange/tickets/detail", {"ticketId": 100}))
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `id` / `releaseNo` / `title` / `status` | — | 发布单标识与状态(`APPROVING`/`APPROVED`/`EXECUTING`/`DONE`/`PARTIAL_FAILED`/`REJECTED`/`CANCELLED`/`RETURNED`) |
+| `projectId` / `projectName` / `projectGroupId` / `projectGroupName` | long/string/long/string | 创建时冻结的主项目与项目组归属 |
+| `id` / `releaseNo` / `title` / `status` | — | 发布单标识与状态(`APPROVING`/`APPROVED`/`EXECUTING`/`PAUSING`/`PAUSED`/`REVISING`/`DONE`/`PARTIAL_FAILED`/`REJECTED`/`CANCELLED`/`RETURNED`) |
+| `executionMode` / `executionTicketOrder` / `activeTicketId` | — | `AUTO`/`PER_TICKET_CONFIRM`、逐工单确认顺序、当前活动工单 ID |
 | `approvalId` | long | 发布单对应的审批工单 ID(**对发布单下发 approve/execute 等命令时用这个 ID 作为 ticketId**) |
 | `executeStatus` | string | 成功的发布单语句快照行数/当前快照总行数，例如 `33/100`；失败与执行中不计入分子，快照删除后为 `0/0`。不是逐条 SQL 序号 |
-| `creatorUid` / `gmtCreate` / `gateResult` / `returnReason` | — | 创建人 / 时间 / 门禁结果 / 退回原因 |
-| `sourceTickets` | SourceTicketEntry[] | 源工单:`ticketId`、`ticketTitle`、`ticketType`、`ticketStatus`、`available`(是否仍可合并)、`unavailableReason` |
-| `stmtGroups` | StmtGroup[] | 按生产库分组的语句:`prodDsId`、`prodDbName`、`stmts[]`(id、seq、sqlContent、hash、sourceTicketId、sourceStmtId、sourceTicketType、execStatus、execDetail、gmtCreate) |
+| `executionUnitProgress` | string | 自动成功执行单位数/执行单位总数；人工核实跳过的单位不单独计数 |
+| `creatorUid` / `creatorDisplayName` / `gmtCreate` / `gateResult` / `returnReason` | — | 创建人 / 创建人显示名 / 时间 / 门禁结果 / 退回原因 |
+| `approvalProgress` | object | 审批流投影(仅控制台详情填充;OpenAPI 公网视图不包含审批身份) |
+| `sourceTickets` / `includedTickets` | SourceTicketEntry[] | 源工单 / 已包含工单:`ticketId`、`ticketTitle`、`ticketType`、`ticketStatus`、`executionUnitCount`、`preEnvironmentVerified`、`available`(是否仍可合并)、`unavailableReason` |
+| `stmtGroups` | StmtGroup[] | 按生产库分组的语句:`prodDsId`、`prodDbName`、`stmts[]`(id、seq、sqlContent、hash、sourceTicketId、sourceStmtId、sourceTicketType、sourceOwnerUid、execStatus、execDetail、gmtCreate、planHash、segments[]、`execution` 执行单位视图) |
 | `events` | EventEntry[] | 事件流水(同 §4.3 结构) |
 
 ### 4.5 审批通过 — `POST /api/open/dbchange/tickets/approve`
 
 **前置状态**:工单(或发布单审批工单)处于 `WAIT_APPROVAL`。通过后 → `WAIT_CONFIRM`。此接口只同步审批通过结果，**不会自动启动 SQL 执行**。若外部项目希望审批通过后立即执行，须按业务需要在本接口成功后另行调用 `POST /api/open/dbchange/tickets/execute`；也可停留在 `WAIT_CONFIRM` 等待控制台人工确认。发布单同时转为 `APPROVED`。
+
+**四眼原则**:AK 所属账号不能审批自己提交的工单；命中时返回 `GOV_APPROVAL_SELF_APPROVAL_FORBIDDEN`。外部编排以服务账号代审批时，服务账号与工单 owner 必须是不同账号。
 
 **请求字段**(`DbChangeTicketCommandFO`,以下 5 个命令接口 §4.5–§4.9 共用):
 
@@ -461,7 +485,7 @@ print(call("/api/open/dbchange/tickets/detail", {"ticketId": 100}))
 | `ticketType` | string | 是 | `PRE_DDL` / `PROD_DML` |
 | `ticketTitle` | string | 是 | 工单标题 |
 | `groups` | GroupInput[] | 是 | 语句组,每组 `{pairId, sqlContent}`;`pairId` 为库映射对(dm_db_pair)ID,`sqlContent` 支持多条语句(分号分隔) |
-| `approvalMode` | string | 否 | `DIRECT` 或 `VIA_RELEASE`；两者都先进入 `WAIT_RELEASE`，区别是是否自动创建 RELEASE |
+| `approvalMode` | string | 否 | `DIRECT`(默认)或 `VIA_RELEASE`；两者都先进入 `WAIT_RELEASE`，区别是是否自动创建 RELEASE。`PRE_DDL` 只允许 `DIRECT`，传 `VIA_RELEASE` 会被拒绝 |
 | `projectGroupId` | long | 是 | 项目组/产品线 ID；从 ownership/list 读取。父项目与名称由服务端确定，停用项不能提交 |
 | `submissionKey` | string | 否 | 最长 64 字符，同一申请人同一提交重试须复用；相同内容返回原 ticketId，同键不同内容拒绝。修改表单后使用新键 |
 | `description` | string | PROD_DML 是 | 生产变更说明，非空且最多 2048 字符；PRE_DDL 可选 |
@@ -532,7 +556,7 @@ DIRECT 自动发布的 `releaseId` 在后台通过后才生成；从 `tickets/de
 
 ### 执行结果核实与失联恢复（新增）
 
-- `POST /api/open/dbchange/execution/verify`：`{planId,expectedRevision,unitId,decision,reason}`，decision 为 APPLIED / NOT_APPLIED / PARTIAL。仅 UNKNOWN 可核实；说明必填。
+- `POST /api/open/dbchange/execution/verify`：`{planId,expectedRevision,unitId,decision,reason}`，decision 为 APPLIED / NOT_APPLIED / PARTIAL。仅状态为 `UNKNOWN`、`RUNNING` 或 `FAILED` 的执行单位可核实（错误结果也可能已经生效，只能由申请人确认）；`reason` 必填。
 - `POST /api/open/dbchange/execution/recover`：`{planId,expectedRevision,reason}`。取得原 Worker 停止及派发隔离证明后解除失联执行占用；不会把未知结果自动判定为未生效。
 - 使用本文 AK/SK 签名，租户隔离；返回 `execution` 同形的执行详情。修订、核实不自动触发新发布审批或执行。
 - `executeStatus` 仍为成功快照数/快照总数；新增 `executionUnitProgress` 为自动成功单位数/总数，人工核实跳过单独计数。
@@ -548,7 +572,7 @@ DIRECT 自动发布的 `releaseId` 在后台通过后才生成；从 `tickets/de
 | `ticketIds` | long[] | 是 | 一个或多个符合资格、属于调用方租户的源工单 ID（PRE_DDL 或 VIA_RELEASE PROD_DML） |
 | `creatorAccount` | string | 否 | 创建者平台账号,缺省为 AK 所属账号自身;须属调用方租户 |
 | `title` | string | 否 | 发布单标题,缺省自动生成 |
-| `changeDesc` | string | External 通道且未跳过出站时必填 | 申请人填写的变更说明，最长 2048 字符 |
+| `changeDesc` | string | 否 | 申请人填写的变更说明，最长 2048 字符。OpenAPI 建单固定按已出站处理(`skipOutbound=true`)，因此不做 External 必填校验 |
 | `publicLinkToken` | string | 否 | autoOps 预生成的 16 位大小写字母及数字 token；无需预注册，传入后在建单事务内绑定该发布单 |
 | `executionMode` | string | 否 | `AUTO`（默认）：多库按原执行链全自动推进；`PER_TICKET_CONFIRM`：按源工单创建时间逐单执行，每次执行请求仅确认一张工单，完成后暂停；最后一张成功后 DONE |
 | `skipOutbound` | boolean | 否 | 兼容字段。OpenAPI 建发布单均视为钉钉流程已创建：不再次发起，并将出站状态记录为已发起 |
@@ -559,7 +583,7 @@ DIRECT 自动发布的 `releaseId` 在后台通过后才生成；从 `tickets/de
 { "ticketIds": [100, 101], "creatorAccount": "release_bot", "title": "2026-09-17 生产发布", "skipOutbound": true }
 ```
 
-申请人的钉钉 userId 和首个有效部门由本项目从 OIDC 账号信息取得，不接受调用方指定。External 通道需要出站时缺身份或说明会在本地拒绝创建。风险取所选工单最高级，单张缺失按 LOW；本地创建成功不代表钉钉流程已创建。
+OpenAPI 建单固定 `skipOutbound=true`：审批流程视为已由外部创建，本接口不再发起钉钉出站，审批工单出站状态直接为 `STARTED`。`skipOutbound` 仅为兼容字段，传 false 也不会再次发起。风险取所选工单最高级，单张缺失按 LOW。
 
 **响应 data**:`OpenDbChangeReleaseCreateVO`
 
@@ -630,7 +654,7 @@ DIRECT 自动发布的 `releaseId` 在后台通过后才生成；从 `tickets/de
 
 ### 4.15 查询可合并变更台账 — GET / POST /api/open/dbchange/ledger/list
 
-选中工单后可调用 `POST /api/open/dbchange/ledger/preview`，请求 `{"ticketIds":["51","12"]}`，返回原始对象 `{"riskLevel":"高","ticketLink":"https://<public-host>/#/public/tickets?token=..."}`。支持台账相同 HMAC 认证和原 AK/SK 认证；最多 50 个不重复的正整数 ID。影响等级取所选工单最高级（低/中/高/极高）；工单集合一致且未过期则直接复用已有汇总链接，集合比较忽略顺序和租户去重维度，身份与工单访问仍校验。链接有效期为首次生成起 3 天，不因重复查询延期。链接展示全部选中工单的当前 SQL 内容和状态；不创建发布单或占用台账。公网只读详情为 `GET /api/entry/public/tickets/detail?token=...`。部署需启动升级自动创建 `dm_ticket_selection_link` 表，详细契约见[连接器对接说明](../integration/dingtalk-ledger-connector.md)。
+选中工单后可调用 `POST /api/open/dbchange/ledger/preview`，请求 `{"ticketIds":[51,12]}`（数字 ID），返回原始对象 `{"riskLevel":"高","ticketLink":"https://<public-host>/#/public/tickets?token=..."}`。支持台账相同 HMAC 认证和原 AK/SK 认证；`ticketIds` 必填 1~50 个不重复的正整数，全部工单须属于同一项目组且仍在未合并台账中(已转发布单的工单会报“no longer available”)。影响等级取所选工单最高级（低/中/高/极高）；工单集合一致且未过期则直接复用已有汇总链接，集合比较忽略顺序和租户去重维度，身份与工单访问仍校验。链接有效期为首次生成起 3 天，不因重复查询延期。链接展示全部选中工单的当前 SQL 内容和状态；不创建发布单或占用台账。公网只读详情为 `GET /api/entry/public/tickets/detail?token=...`。部署需启动升级自动创建 `dm_ticket_selection_link` 表，详细契约见[连接器对接说明](../integration/dingtalk-ledger-connector.md)。
 
 以下完整响应与分页字段适用于原有 AK/SK 调用。钉钉连接器使用 `X-Ddpaas-Signature-Timestamp`、`X-Ddpaas-Signature` 两个请求头，签名为 `Base64(HMAC-SHA256(apiSecret, timestamp))`，允许 ±15 分钟时差；只对该路径的 GET/POST 生效。HMAC 模式必传 `involvesDatabaseChange`（`true/false` 或 `是/否`），为否时直接返回 `{"keyList":[],"valueList":[]}`，不读取台账；为是时必传 `projectName`（主项目名称）、`projectGroupName`（该主项目下的项目组/产品线名称），去除首尾空白后按当前名称精确匹配，缺失、不存在或存在歧义时报业务错误。返回该项目组全部可选工单的对象 `{"keyList":["工单ID字符串"],"valueList":["工单标题"]}`，两个数组长度一致，同一索引对应同一工单；无匹配台账时返回两个空数组。无响应信封、无分页、无 SQL 内容。查询身份由管理员配置的绑定账号决定，不能由请求参数指定。部署、签名样例及后续 `ticketIds + publicLinkToken` 建单与绑定契约见[连接器对接说明](../integration/dingtalk-ledger-connector.md)。
 
@@ -676,7 +700,7 @@ DIRECT 自动发布的 `releaseId` 在后台通过后才生成；从 `tickets/de
 
 **可选预注册：**仍支持以 AK/SK 调用 `POST /api/open/dbchange/releases/public-link/register`，正文 `{"token":"..."}`，返回相同格式的固定 URL；后续创建发布单时传同一 `publicLinkToken`。碰撞时重新生成 token。预注册可提前检查 token 是否可用，但不是建单绑定的前置步骤。
 
-所有新 token 计划保留 3 天，从预注册或直接绑定/自动签发时计时，绑定和重试不延长保留时间，由每日清理任务删除。删除前即使过了计划到期时间仍可访问，删除后失效。服务端保存 SHA-256 摘要用于查询、租户、发布单 ID、创建/到期时间，并使用平台加密服务保存 token 密文以复用原链接；不保存明文。
+所有新 token 保留 3 天，从预注册或直接绑定/自动签发时计时，绑定和重试不延长保留时间；到达 `expireAt` 后立即失效（读取时校验当前时间，不依赖清理任务），过期记录再由每日清理任务删除。服务端保存 SHA-256 摘要用于查询、租户、发布单 ID、创建/到期时间，并使用平台加密服务保存 token 密文以复用原链接；不保存明文。
 
 临时访问接口为 `GET /api/entry/public/release/detail?token=<token>`，无需登录；不需要另外传 releaseId。公网 HTTPS 域名由“集成 → 审批引擎 → OpenCDM 公网地址”配置，未配置时 OpenCDM 不向桥接服务发送链接。
 
@@ -714,8 +738,8 @@ releases/create → 审批工单 WAIT_APPROVAL(发布单 APPROVING)
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `levels` | string[] | 是 | 目标库层级路径,自顶向下:`["<环境数字ID>", "<数据源数字ID>", "<Catalog>", "<Schema>"]`(层级数依数据源类型而定,MySQL 类为 环境/数据源/库) |
-| `queryType` | string | 是 | 仅支持 `RequestQuery`(执行查询)/ `RequestPlan`(查询计划);其他值报参数错误 |
-| `queryString` | string | 是 | SQL,支持多条(分号分隔,SQL Server 用 GO) |
+| `queryType` | string | 是 | 仅支持 `RequestQuery`(执行查询)/ `RequestPlan`(查询计划);其他值返回 `code="10001"` 通用错误 |
+| `queryString` | string | 是 | SQL,支持多条(分号分隔,SQL Server 用 GO);长度上限 **2 MB 字符**,超过返回业务错误 |
 | `queryForce` | boolean | 否 | 规则检查告警后是否强制执行;首次调用建议 false,根据返回的 ruleCheck 结果决定 |
 
 **请求示例**:
@@ -736,7 +760,7 @@ releases/create → 审批工单 WAIT_APPROVAL(发布单 APPROVING)
 | `script` | string | 实际执行的 SQL(可能经脱敏/安全改写) |
 | `original` | string | 原始 SQL;与 script 对比可知改写内容 |
 | `rewriteTags` | string[] | 改写类型标签 |
-| `ruleCheckLevel` | string | 规则检查最高级别(如 Warn/Error) |
+| `ruleCheckLevel` | string | 规则检查最高级别:`PASS` / `SUGGEST` / `TICKET` / `FAILURE`(严重度依次升高) |
 | `ruleCheckList` | object[] | 规则检查明细 |
 | `resultId` | string | 结果集 ID |
 | `columnList` / `columnType` | string[] | 列名 / 列类型 |
@@ -746,7 +770,18 @@ releases/create → 审批工单 WAIT_APPROVAL(发布单 APPROVING)
 | `receiveMode` / `cacheFile` | string | 结果接收模式 / 大结果集缓存文件标识 |
 | `msgList` | object[] | 执行过程消息(错误/告警/控制台输出) |
 
-**错误场景**(均为 `code="0"` 信封):查询超时(`Query timeout(54 sec) in CloudDM`)、执行异常(msg 含根因与堆栈)、queryType 非法。
+**授权与拦截链路**(按顺序):`DM_QUERY_CONSOLE` 角色(主账号自动通过)→ 目标数据源 `DM_DAUTH_QUERY` → SQL 解析出的表/列对象级授权 → 治理 V2(当前库命中已启用的 `dm_db_pair` 预发侧时，DDL 直接拒绝并返回 `CONSOLE_QUERY_GOV_DDL_REJECT`，DML 放行并跳过环境只读检查)→ 安全规则检查与脱敏改写。
+
+**重要**:角色、数据源/对象授权、治理 V2、规则检查被拒绝时，HTTP 仍为 200 且 `code="1"`，错误在 `msgList[].entities[]`(`level=Error`)，规则拦截级别在 `ruleCheckLevel`。调用方必须检查 `msgList` 与 `ruleCheckLevel`，不能只看 `code`。只有查询超时、执行异常、queryType 非法等才返回错误信封。
+
+**限制与行为**:
+
+- 固定会话参数:`autoCommit=true`、`readOnly=false`、隔离级别 `DEFAULT`、`ReceiveMode.PAGE_FULL`；不支持 `BEGIN/COMMIT/ROLLBACK`、`USE`、会话切换等事务控制;
+- 结果一次性返回，默认最多 **3000 行 / 200 MB**(部署配置 `onlineMaxRecordCount` / `onlineMaxResultSetMegaByte`)、分页拉取大小 30；超限会截断并给出 Warn;
+- 多语句查询只返回一组 `resultId/columnList/columnType`，取最后一个结果集的值；`rows` 为各结果集行拼接，`fetchCount` 为最后一个结果集的行数;
+- HTTP 最长等待 **54 秒**；超时返回 `code="0"` 的 `Query timeout(54 sec) in CloudDM`，但**不会取消**后台查询，结果也无法再取回。
+
+**错误场景**:查询超时/中断、执行异常(响应 `code="0"`，msg 含根因)返回普通错误信封;`queryType` 非法返回 `code="10001"`。
 
 ---
 
@@ -784,11 +819,13 @@ releases/create → 审批工单 WAIT_APPROVAL(发布单 APPROVING)
 
 **请求字段**(`DmApiDsDetailFO`):`dataSourceId`(long,必填,数字 ID)。
 
-**响应 data**(`ResApiData`):`ApiDataSourceVO` — 含 `id`、`dataSourceType`、`host`、`instanceId`、`instanceDesc`、`version`、`owner`、`uid`、`accountName`(连接账号名)、`hasPassword`、`lifeCycleState`、`securityType`、`schemaJson` 等。**无权限/不存在 → data 为 null**。
+**响应 data**(`ResApiData`):`ApiDataSourceVO` — 含 `id`、`dataSourceType`、`host`、`instanceId`、`instanceDesc`、`version`、`owner`、`uid`、`accountName`(连接账号名)、`lifeCycleState`、`securityType` 等。`hasPassword`/`schemaJson` 当前虽在 VO 中定义但未赋值(分别恒为 false/null)。
+
+**可见性**:同租户但无该数据源权限 → 成功信封且 `data=null`;数据源不存在 → `code="10302"`;跨租户 → `code="10301"`(均为 HTTP 200 错误信封)。
 
 ### 6.4 层级浏览 — `POST /api/open/datasource/listLevels`
 
-按 `levels` 深度返回对应层级列表:**空数组 → 环境列表;1 个元素(环境ID)→ 该环境下数据源列表;≥2 个元素 → 逐级下钻**(Catalog/Schema/…/表)。数据权限自动过滤。
+按 `levels` 深度返回对应层级列表:**空数组 → 环境列表;1 个元素(环境ID)→ 该环境下数据源列表;≥2 个元素 → 逐级下钻**(Catalog/Schema/…/表)。环境/数据源层按“拥有任一权限”过滤;**下钻到 ≥2 级以及 `listLeaf` 需要目标数据源 `DM_DAUTH_QUERY`，不满足时返回错误信封而非空列表**。
 
 **请求字段**(`DmApiDsLevelsFO`):
 
@@ -835,7 +872,7 @@ releases/create → 审批工单 WAIT_APPROVAL(发布单 APPROVING)
 
 **请求字段**(`ApiUpdateDsDescFO`):`dataSourceId`(long,必填)、`instanceDesc`(string,必填,新备注)。
 
-**响应 data**(`ResApiData`):null。
+**响应 data**(`ResApiData`):服务端 `requestId` 字符串;信封的 `requestId` 字段不返回(`@JsonInclude(NON_NULL)` 省略)。
 
 ### 6.8 更新连接账号密码 — `POST /api/open/datasource/updateaccountandpassword`
 
@@ -843,13 +880,15 @@ releases/create → 审批工单 WAIT_APPROVAL(发布单 APPROVING)
 
 | 部分 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `DataSourceUpdateData` | form 字段(JSON 字符串) | 是 | `UpdateSecurityInfoFO` 序列化:`dataSourceId`(long,必填)、`userName`(string,必填)、`password`、`accessKey`/`secretKey`(云数据源)、`securityType`、`clientTrustStorePassword`、`securityFilePassword`/`secretFilePassword`/`clientSecurityFilePassword` 等 |
-| `securityFile` | 文件 | 否 | 安全证书文件(如 keystore) |
-| `secretFile` | 文件 | 否 | 私钥/密文文件 |
+| `DataSourceUpdateData` | form 字段(JSON 字符串) | 是 | `UpdateSecurityInfoFO` 序列化:`dataSourceId`(long,必填)、`userName`(非 AK/SK 连接时的账号)、`password`、`accessKey`/`secretKey`(云数据源)、`securityType` 等 |
+| `securityFile` | 文件 | 否 | 安全证书文件(如 keystore);当前实现接收后未使用,为预留字段 |
+| `secretFile` | 文件 | 否 | 私钥/密文文件;当前实现接收后未使用,为预留字段 |
+
+> `clientTrustStorePassword`、`securityFilePassword`、`secretFilePassword`、`clientSecurityFilePassword` 等字段当前实现也未使用；服务端实际只按 `securityType` 选择 AK/SK 或 `userName/password`。该接口的 JSON 部分未启用 Bean Validation，`userName` 是否必填取决于连接方式，请按实际凭据类型传参。
 
 > **签名注意**:`BodyDigest` 必须对**实际发送的整个 multipart body 字节**计算(含 boundary)。建议先用 HTTP 客户端序列化出最终 body 字节,再计算摘要并签名。
 
-**响应 data**(`ResApiData`):null。
+**响应 data**(`ResApiData`):服务端 `requestId` 字符串;信封的 `requestId` 字段不返回。
 
 ### 6.9 查询数据源扩展配置 — `POST /api/open/datasource/querydsconfig`
 
@@ -864,7 +903,7 @@ releases/create → 审批工单 WAIT_APPROVAL(发布单 APPROVING)
 | `id` / `configName` / `configGroup` / `description` | 配置标识与分组说明 |
 | `configValue` / `defaultValue` | 当前值 / 默认值 |
 | `valueRequire` / `valueValidRegex` | 是否必填 / 值校验正则 |
-| `readOnly` / `isSecret` / `lazy` / `needCreated` | 只读 / 密文(secret 字段查询时不回显明文)/ 懒加载 / 尚未创建 |
+| `readOnly` / `secret` / `lazy` / `needCreated` | 只读 / 密文(`secret=true` 时查询不回显明文)/ 懒加载 / 尚未创建。Java 字段名为 `isSecret`，JSON 键名为 `secret` |
 
 ### 6.10 写入数据源扩展配置 — `POST /api/open/datasource/upsertdsconfig`
 
@@ -892,17 +931,19 @@ releases/create → 审批工单 WAIT_APPROVAL(发布单 APPROVING)
 
 ## 7. MCP 通道(简述)
 
-平台另提供 **MCP(Model Context Protocol)通道**供 AI 客户端接入,端点前缀 `/api/mcp`(JSON-RPC:`initialize`、`tools/list`、`tools/call`),将 §5/§6 的浏览与查询接口(以及 dbchange 读接口)暴露为 MCP tools。
+平台另提供 **MCP(Model Context Protocol)通道**供 AI 客户端接入,端点为 `/api/mcp/clouddm`(同时接受 POST/GET,JSON-RPC:`initialize`、`ping`、`tools/list`、`tools/call`)。除 §5/§6 的查询与数据源接口外,治理编排中标注 `@McpTool` 的接口也会暴露为 MCP tools,其中既包括 `tickets`、`tickets/statements`、`tickets/detail`、`releases/detail`、`ledger/list` 等读接口,也包括 `tickets/approve`、`tickets/reject`、`tickets/cancel`、`tickets/return`、`tickets/execute`、`tickets/submit`、`tickets/resubmit`、`releases/create`、`releases/resubmit`、`releases/return` 等写/命令接口;这些工具的鉴权、状态守卫、通道约束与 `/api/open` 同名接口一致。`execution/verify`、`execution/recover`、`releases/confirm`、`releases/execute`、`releases/create-by-token`、`ledger/preview`、`ownership/list`、`releases/public-link/register` 不暴露为 MCP tools。
 
 与 `/api/open` 的差异:
 
-| 项 | `/api/open/*` | `/api/mcp` |
+| 项 | `/api/open/*` | `/api/mcp/clouddm` |
 |---|---|---|
-| 签名 | **5 参数**(含 Timestamp + BodyDigest,±5min 防重放) | **旧 3 参数**(AccessKeyId/Signature/SignatureMethod/SignatureNonce) |
+| 签名 | **7 参数**(5 线上参数 + 服务端推导的 HttpMethod/Path;±5min、nonce 防重放) | **7 参数**,与 `/api/open` 一致(HTTP 方法/路径同样绑定签名) |
 | 开关 | dbchange/query 无开关;datasource 浏览类受 `dmEnableMCP` | 受 `dmEnableMCP` |
 | 面向 | 外部系统集成(编排引擎、脚本) | AI 助手/MCP 客户端 |
 
 普通系统集成请使用本文档的 `/api/open/*` 通道;MCP 接入方式另行参见平台 AI 集成文档。
+
+`/api/mcp/*` 与 `/api/open/*` 使用相同的 **10 MB** 请求体上限(过滤器层),超过返回 HTTP 413;两套通道各自注册过滤器,互不影响。
 
 ---
 
@@ -943,15 +984,15 @@ releases/create → 审批工单 WAIT_APPROVAL(发布单 APPROVING)
 
 ---
 
-*文档基于 2026-09-17 代码(main 分支)生成;字段与错误语义以服务端实现为准。*
+> 以下 §4.17–§4.21 为治理接口的补充语义（项目归属、逐库修订、确认执行、库映射归属、逐工单确认），按增量维护放在文末；正文 §4.1–§4.16 仍为逐接口字段级参考。
 
 
-### 4.16 项目归属字典 — `POST /api/open/dbchange/ownership/list`
+### 4.17 项目归属字典 — `POST /api/open/dbchange/ownership/list`
 
 使用同一 AK/SK 签名认证，请求体 `{}`。返回 `data.projects` 与 `data.groups`：
 
 ```json
-{"projects":[{"id":1,"code":"LINGQI","name":"灵启项目","enabled":true}],"groups":[{"id":11,"projectId":1,"code":"PRODUCT_A","name":"实际产品线名称","enabled":true}]}
+{"projects":[{"id":1,"code":"LINGQI","name":"灵启项目","enabled":true,"gmtCreate":"2026-11-01 10:00:00","gmtModified":"2026-11-01 10:00:00"}],"groups":[{"id":11,"projectId":1,"code":"PRODUCT_A","name":"实际产品线名称","enabled":true,"gmtCreate":"2026-11-01 10:00:00","gmtModified":"2026-11-01 10:00:00"}]}
 ```
 
 组由管理员维护；示例 ID 和名称仅用于说明，必须以接口返回值为准。新工单必须选择组与其主项目均启用的记录。字典停用不删除历史引用，不自动改写工单名称快照。
@@ -965,12 +1006,12 @@ OpenCDM 调 autoOps 的 `flows/create` 增加 `context.projectId`、`projectName
 OpenCDM 调 autoOps 的 `flows/create` 另有顶层 `ticketTitles` 字段（任务 11-14，仅 RELEASE 流有值）：本次发布合并的来源工单标题纯字符串数组，按发布单语句行的工单首现顺序去重，已删/空标题跳过。最多 100 项；超限取前 99 条并在末位追加固定文案 `等共 N 个工单`（N 为去重后总数）。标题全部无法解析或查询降级时发 `null`；TICKET 流同样为显式 `null`（非省略键，autoOps 侧解析须容忍 null 与缺省）。用于钉钉审批表单展示工单清单；不改变 `(bizType,bizId)` 幂等键与既有字段语义。
 
 
-### 逐数据库修订的状态说明
+### 4.18 逐数据库修订的状态说明
 
 新执行模型工单可以通过 `tickets/resubmit` 每次提交一个失败数据库组。本次先进入 PRECHECK_PENDING；后台通过后当前组改为 PENDING，但仍有 FAILED 组时，工单回到 REVISION，本次不发起审批或执行；调用方应继续提交其他失败组。所有失败组修订完成后才进入相应审批/发布或 PRE 验证链。每次仍须携带该组的 expectedRevision、resumeFromUnitId、replacementSql；不能提交成功前缀或把第一个数据库的 SQL 当作整单内容。此前数据库的生产修订意图和完整风险材料会保留。
 
 
-### 生产发布单确认与执行（显式分步）
+### 4.19 生产发布单确认与执行（显式分步）
 
 使用现有 AK/SK 签名鉴权，两个接口均为 POST，参数均为 `{"releaseId": 16}`：
 
@@ -990,7 +1031,7 @@ OpenCDM 调 autoOps 的 `flows/create` 另有顶层 `ticketTitles` 字段（任�
 同一生产数据库允许多个发布单同时创建、提交、重提和执行，发布单之间不设置库级互斥。每个发布单仍需独立完成审批确认和执行触发，同一来源 SQL 组不可重复合并；单内顺序及执行前预检保持生效。
 
 
-### 库映射归属与工单候选
+### 4.20 库映射归属与工单候选
 
 库映射管理的创建、修改请求使用 `projectId`（必填主项目）和 `projectGroupId`（可选项目组/产品线），已移除服务列表与 `serviceIds` 绑定。只设置主项目表示其下项目组共用；设置组时必须属于该主项目，且新增/修改所选归属必须启用。
 
@@ -999,7 +1040,7 @@ OpenCDM 调 autoOps 的 `flows/create` 另有顶层 `ticketTitles` 字段（任�
 历史读取接口中的 `serviceId/serviceName` 仅保留旧工单数据读取，不再作为新提交字段或页面筛选条件。既有映射升级后需管理员手工指定归属；不按旧服务名推断项目，不追改旧工单快照。
 
 
-### 发布单逐工单确认执行
+### 4.21 发布单逐工单确认执行
 
 创建发布单可传 `executionMode: "PER_TICKET_CONFIRM"`，省略则为 `AUTO`。已存在发布单按 AUTO 处理，创建后的执行模式不在执行请求中改变。控制台从变更台账创建发布单时也可选择。退回重提保留模式，并按最终来源重新固定执行顺序。
 
@@ -1018,3 +1059,7 @@ OpenCDM 调 autoOps 的 `flows/create` 另有顶层 `ticketTitles` 字段（任�
 部署更新前后端并重启，启动迁移 `V202611110001__release_ticket_confirmation` 为 `dm_prod_release` 增加执行模式、顺序与当前工单字段。无需更新插件或数据库驱动。
 
 钉钉/autoOps 调用方需主动传递此模式，并将 PAUSED / EXEC_PAUSE 视作等待下一次人工确认：保留当前流程绑定和只读链接，展示下一工单的确认入口。现有 autoOps 执行卡片点击去重和仅允许 APPROVED 的执行状态判断需要同步适配；不能在后台轮询 PAUSED 时自动调用 execute，也不能把暂停当完成或失败。此仓库未修改 autoOps。
+
+---
+
+*文档基于 2026-12-03 代码（main 分支）核对；字段与错误语义以服务端实现为准。*

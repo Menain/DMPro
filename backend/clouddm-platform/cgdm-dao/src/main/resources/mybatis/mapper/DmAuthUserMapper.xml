@@ -29,6 +29,7 @@
         <result column="bind_account" property="bindAccount"/>
         <result column="dingtalk_user_id" property="dingtalkUserId"/>
         <result column="dingtalk_dept_id" property="dingtalkDeptId"/>
+        <result column="avatar" property="avatar"/>
         <result column="allow_local" property="allowLocal"/>
         <result column="disable" property="disable"/>
         <result column="parent_id" property="parentId"/>
@@ -75,6 +76,7 @@
         bind_account,
         dingtalk_user_id,
         dingtalk_dept_id,
+        avatar,
         allow_local,
         disable,
         parent_id,
@@ -731,6 +733,15 @@
         SET
             dingtalk_user_id = COALESCE(#{dingtalkUserId}, dingtalk_user_id),
             dingtalk_dept_id = COALESCE(#{dingtalkDeptId}, dingtalk_dept_id)
+        WHERE
+            uid = #{uid}
+    </update>
+
+    <update id="updateAvatar">
+        UPDATE
+            dm_auth_user
+        SET
+            avatar = #{avatar}
         WHERE
             uid = #{uid}
     </update>

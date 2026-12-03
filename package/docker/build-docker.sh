@@ -7,6 +7,7 @@
 #   ./build-docker.sh VERSION --platform=all        # build x86_64+arm64, save tars
 #   ./build-docker.sh VERSION --platform=x86_64     # build x86_64 only, save tar
 #   ./build-docker.sh VERSION --platform=arm64      # build arm64 only, save tar
+#   ./build-docker.sh VERSION --mirror-host HOST    # override package mirror domain
 #
 # Output:
 #   docker image clougence/cgdm-{service}:{arch}-{VERSION}   (always loaded locally)
@@ -28,12 +29,19 @@ shift || true
 
 PLATFORMS=()
 PLATFORM_SPECIFIED=0
+# 基础镜像内所有下载源（apt）走该镜像域名；VPC 外构建时换成
+# mirrors.cloud.tencent.com。
+MIRROR_HOST="${CGDM_MIRROR_HOST:-mirrors.tencentyun.com}"
 
 for arg in "$@"; do
   case "$arg" in
     --platform=all)    PLATFORMS=(x86_64 arm64); PLATFORM_SPECIFIED=1 ;;
     --platform=x86_64) PLATFORMS=(x86_64); PLATFORM_SPECIFIED=1 ;;
     --platform=arm64)  PLATFORMS=(arm64); PLATFORM_SPECIFIED=1 ;;
+    --mirror-host)
+      MIRROR_HOST="${2:?--mirror-host requires a value}"
+      shift 2
+      ;;
     -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "unknown argument: $arg"; exit 1 ;;
   esac
@@ -95,6 +103,7 @@ build_service_image() {
   docker buildx build \
     --platform="$(docker_platform "$plat")" \
     --tag "$tag" \
+    --build-arg "MIRROR_HOST=$MIRROR_HOST" \
     --file "$dockerfile" \
     --load \
     "$ctx"

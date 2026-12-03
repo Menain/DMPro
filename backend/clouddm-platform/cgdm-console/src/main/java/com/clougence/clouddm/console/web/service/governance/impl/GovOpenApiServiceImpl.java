@@ -32,6 +32,8 @@ import com.clougence.clouddm.console.web.component.approval.impl.ApprovalProvide
 import com.clougence.clouddm.console.web.component.approval.model.ApprovalMO;
 import com.clougence.clouddm.console.web.component.approval.model.ExternalCommandMeta;
 import com.clougence.clouddm.console.web.component.auth.DmResAuthService;
+import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
+import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseDetailFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseReturnFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeTicketCommandFO;
@@ -351,6 +353,12 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
     @Override
     public void approveTicket(String puid, String uid, DbChangeTicketCommandFO fo) {
         DmApprovalDO ticket = resolveTicketForCommand(puid, fo.getTicketId());
+        // Four-eyes for the OpenAPI command channel too: the AK principal that submits a ticket
+        // must not be the principal that approves it. (An external engine acting as a service
+        // account is a different principal; the human identity it carries is informational.)
+        if (uid.equals(ticket.getOwnerUid())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_APPROVAL_SELF_APPROVAL_FORBIDDEN.name()));
+        }
         ExternalCommandMeta meta = buildCommandMeta(uid, fo);
         approvalProviderService.applyExternalApprovalResult(puid, ticket.getId(), ApprovalInstanceStatus.COMPLETED, meta);
     }

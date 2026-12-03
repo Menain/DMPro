@@ -11,7 +11,7 @@
 
 - 页面与路由:`views/session/index.vue`(`/session`)、`views/lockAnalysis/index.vue`(`/lockAnalysis`)、`views/space/index.vue`(`/space`)、`views/slowSql/index.vue`(`/slowSql`)(survey E6);
 - 后端:`SessionManageController`/`LockAnalysisController`/`SpaceController`/`SlowSqlController`;OpsDiagnosticExecutor(通道 C,无独立 UI,被 E5 复用=设计使然);
-- 权限点:DM_SESSION_READ/DM_SESSION_KILL、DM_LOCK_READ、DM_SPACE_READ;慢 SQL=login-only(DM_SLOW_SQL_READ gate 已移除,cloud-integration spec);
+- 权限点:四页全部 login-only(会话/锁分析/空间的 DM_*_READ 标签已随「对所有人开放」移除);会话终止 kill 仅主账号与维护者(RefPrimaryOrMaintainer),其余账号按钮不可见、接口 406;慢 SQL 同为 login-only(cloud-integration spec);
 - 契约权威:`.trellis/spec/backend/ops-diagnostics.md`(kill 保护矩阵/方言白名单/PG 严格白名单)、`cloud-integration.md`(慢 SQL 代理);
 - 不覆盖:无锁任务内的探针行为(→e5)、审计行(→e8 KILL_DB_SESSION 注册面仅 E6-05 抽查)。
 
@@ -22,7 +22,7 @@
 ## Preconditions
 
 - MySQL 8.0+PG 15 测试实例各一(可制造会话/锁样本);慢 SQL 面:腾讯云 DBbrain 代理凭据已配(系统凭据键 isSecret,值不入记录;不可得→E6-04 SKIP);
-- 账号:DM_SESSION_READ/KILL+DM_LOCK_READ+DM_SPACE_READ 持有者;无标签对照账号(拒绝面)。
+- 账号:主账号或维护者(kill 面);普通子账号(验证四页均可进入);普通子账号直调 `/session/kill` 的拒绝面。
 
 ## Test Data
 
@@ -38,7 +38,7 @@
 
 - 出处:tests/frontend/session/session_manage.md(既有流程,套件权威);ops-diagnostics spec(kill 保护矩阵=服务端权威,前端隐藏不代替);survey E6。
 - Purpose:会话列表(双方言)、筛选、kill 主链回归;kill 保护面(受保护会话服务端拒绝)抽查。
-- Steps:1)按 session_manage.md 选套执行(MySQL+PG 两源);2)E6-D02 kill→成功+KILL_DB_SESSION 审计行(→e8 检索面);3)受保护会话 kill 尝试→服务端拒绝文案(矩阵口径);4)无 DM_SESSION_KILL 账号→按钮不可见+API 直调拒绝。
+- Steps:1)按 session_manage.md 选套执行(MySQL+PG 两源);2)E6-D02 kill→成功+KILL_DB_SESSION 审计行(→e8 检索面);3)受保护会话 kill 尝试→服务端拒绝文案(矩阵口径);4)非管理员账号→页面可进、列表可见,但「终止」按钮不可见且 API 直调 406。
 - Expected:按既有文档预期;kill 审计注册面正常(3-place registration,spec)。
 - 证据:日期____|执行人____|结果____|证据指针____|豁免____
 

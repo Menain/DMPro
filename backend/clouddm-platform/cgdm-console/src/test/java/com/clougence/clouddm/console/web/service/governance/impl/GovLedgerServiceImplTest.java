@@ -45,6 +45,7 @@ import com.clougence.clouddm.platform.dal.mapper.datasource.DmDsMapper;
 import com.clougence.clouddm.platform.dal.mapper.dbpair.DmDbPairMapper;
 import com.clougence.clouddm.platform.dal.mapper.dbpair.DmDbServiceMapper;
 import com.clougence.clouddm.platform.dal.mapper.govticket.DmTicketDbStmtMapper;
+import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmGovLedgerExclusionMapper;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseMapper;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseStmtMapper;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus;
@@ -53,6 +54,7 @@ import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
 import com.clougence.clouddm.platform.dal.model.dbpair.DmDbPairDO;
 import com.clougence.clouddm.platform.dal.model.dbpair.DmDbServiceDO;
 import com.clougence.clouddm.platform.dal.model.govticket.DmTicketDbStmtDO;
+import com.clougence.clouddm.platform.dal.model.prodrelease.DmGovLedgerExclusionDO;
 import com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO;
 import com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO;
 import com.clougence.utils.JsonUtils;
@@ -82,6 +84,7 @@ public class GovLedgerServiceImplTest {
     private DmDbPairMapper          pairMapper;
     private DataSourceDal          dsDal;
     private DmDsMapper              dsMapper;
+    private DmGovLedgerExclusionMapper ledgerExclusionMapper;
 
     private static final String PUID = "puid-001";
 
@@ -126,11 +129,15 @@ public class GovLedgerServiceImplTest {
         dsMapper = mock(DmDsMapper.class);
         when(dsDal.dsMapper()).thenReturn(dsMapper);
 
+        ledgerExclusionMapper = mock(DmGovLedgerExclusionMapper.class);
+        when(ledgerExclusionMapper.selectList(any())).thenReturn(Collections.emptyList());
+
         ReflectionTestUtils.setField(service, "ticketDbStmtDal", ticketDbStmtDal);
         ReflectionTestUtils.setField(service, "approvalDal", approvalDal);
         ReflectionTestUtils.setField(service, "prodReleaseDal", prodReleaseDal);
         ReflectionTestUtils.setField(service, "dbPairDal", dbPairDal);
         ReflectionTestUtils.setField(service, "dsDal", dsDal);
+        ReflectionTestUtils.setField(service, "ledgerExclusionMapper", ledgerExclusionMapper);
     }
 
     // ==================== positive: aggregated fields + serviceName ====================
@@ -181,6 +188,29 @@ public class GovLedgerServiceImplTest {
 
         verify(serviceMapper, times(1)).selectBatchIds(anyCollection());
         verify(approvalMapper, times(1)).selectBatchIds(anyCollection());
+    }
+
+    // ==================== administrator exclusion: removed tickets leave the ledger ====================
+
+    @Test
+    public void list_skipsTicketRemovedByAdministrator() {
+        long ticketId = 120L;
+        long stmtId = 220L;
+
+        DmTicketDbStmtDO stmt = buildStmt(stmtId, ticketId, 30L, 10L, "pre_db", "SUCCESS");
+        when(ticketStmtMapper.selectList(any())).thenReturn(List.of(stmt));
+        when(approvalMapper.selectBatchIds(anyCollection()))
+            .thenReturn(List.of(buildTicket(ticketId, ApprovalStatus.FINISHED, "PRE_DDL", 5L)));
+        when(releaseStmtMapper.queryBySourceStmtId(stmtId)).thenReturn(null);
+
+        DmGovLedgerExclusionDO exclusion = new DmGovLedgerExclusionDO();
+        exclusion.setTicketId(ticketId);
+        exclusion.setRevoked(0);
+        when(ledgerExclusionMapper.selectList(any())).thenReturn(List.of(exclusion));
+
+        List<GovLedgerTicketVO> result = service.list(PUID);
+
+        assertTrue(result.isEmpty());
     }
 
     // ==================== B6 M3 过渡明示: ghostRouted additive flag ====================

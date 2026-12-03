@@ -5,8 +5,19 @@
 FROM cloudcanal-registry.cn-shanghai.cr.aliyuncs.com/clougence/eclipse-temurin:17-jre-noble
 
 ARG DEBIAN_FRONTEND=noninteractive
+# 所有下载源走腾讯云镜像；mirrors.tencentyun.com 仅在 VPC 内可解析，
+# 外部构建机用 --build-arg MIRROR_HOST=mirrors.cloud.tencent.com 覆盖。
+ARG MIRROR_HOST=mirrors.tencentyun.com
 
-RUN apt-get update \
+# 基础镜像的 apt 源指向 archive/security.ubuntu.com（arm64 为 ports.ubuntu.com），
+# 在腾讯云内网不可达，必须在 apt-get update 之前替换。
+RUN set -eux; \
+    base="https://${MIRROR_HOST}/ubuntu"; \
+    case "$(dpkg --print-architecture)" in arm64|armhf) base="https://${MIRROR_HOST}/ubuntu-ports" ;; esac; \
+    for f in $(find /etc/apt -type f \( -name '*.sources' -o -name '*.list' \)); do \
+        sed -i -E "s#https?://(archive|security|ports)\.ubuntu\.com/ubuntu(-ports)?#${base}#g" "$f"; \
+    done; \
+    apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl fontconfig tzdata vim \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /docker-entrypoint-init

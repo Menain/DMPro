@@ -24,7 +24,8 @@ import lombok.Setter;
  * Single statement row produced by GovStmtSplitService — ready for stmt_version insert.
  * stmtIndex starts at 1 (aligns with dm_exec_auto_task.exec_order, design D3).
  * changeType is the per-statement classification (DDL or DML); MIXED only when a single
- * statement's parsed types contain both DDL and DML (rare but possible).
+ * statement's parsed types contain both DDL and DML (rare but possible). A read-only metadata
+ * statement carries no changeType and is flagged readOnly instead.
  */
 @Getter
 @Setter
@@ -34,4 +35,6 @@ public class GovStmtRow {
     private String      stmtText;
     private String      stmtHash;
     private ChangeType  changeType;
+    /** A METADATA read (DESC/DESCRIBE TABLE, SHOW …) riding along with the ticket's changes. */
+    private boolean     readOnly;
 }

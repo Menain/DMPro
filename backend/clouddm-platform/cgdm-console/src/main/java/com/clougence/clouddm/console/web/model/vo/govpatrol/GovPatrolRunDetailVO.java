@@ -24,6 +24,10 @@ import lombok.Setter;
 @Setter
 public class GovPatrolRunDetailVO {
 
-    private GovPatrolRunVO      run;
+    private GovPatrolRunVO        run;
+    /** One page of diff items; {@link #total} is the row count under the current pair filter. */
     private List<GovPatrolItemVO> items;
+    private long                  total;
+    /** Db mappings that produced items in this run — options for the detail filter. */
+    private List<GovPatrolPairVO> pairs;
 }

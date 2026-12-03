@@ -28,6 +28,13 @@ public class DsMenu {
     private String  menuId;
     private String  i18n;
     private boolean needTarget;
+    /**
+     * Data auth label this menu entry executes under (DM_QUERY / DM_DML / DM_DDL / ...), or
+     * null for menu entries that do not run SQL. The client hides an entry when the user holds
+     * no such grant on the node's path, so the menu never offers an operation the backend would
+     * then reject.
+     */
+    private String  dataAuth;
     //private int    shortcutKey;
 
     @Override
@@ -36,6 +43,7 @@ public class DsMenu {
         r.setMenuId(this.menuId);
         r.setI18n(this.i18n);
         r.setNeedTarget(this.needTarget);
+        r.setDataAuth(this.dataAuth);
         return r;
     }
 }

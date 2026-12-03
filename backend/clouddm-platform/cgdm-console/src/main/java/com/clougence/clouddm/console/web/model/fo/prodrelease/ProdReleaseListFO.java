@@ -24,6 +24,8 @@ public class ProdReleaseListFO {
 
     private String  status;
     private Integer days;
+    /** true = 已完结 (DONE/REJECTED/CANCELLED/RETURNED), false = 未完结, null = 两者都要. */
+    private Boolean finished;
     private int     page  = 1;
     private int     size  = 20;
 }

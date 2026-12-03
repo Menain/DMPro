@@ -82,6 +82,7 @@ public class ReleasePublicLinkServiceTest {
     private DmReleasePublicTokenDO bound() {
         DmReleasePublicTokenDO row = new DmReleasePublicTokenDO();
         row.setPrimaryUid("tenant"); row.setReleaseId(16L); row.setTokenCipher("encrypted:" + TOKEN);
+        row.setExpireAt(new Date(System.currentTimeMillis() + 86400_000L));
         return row;
     }
 
@@ -169,10 +170,10 @@ public class ReleasePublicLinkServiceTest {
         assertInvalid(() -> service.getDetail(16, 44, 2, expiry, token));
     }
 
-    @Test public void expiredDbTokenStaysReadableUntilDailyCleanup() throws Exception {
+    @Test public void expiredDbTokenIsRejected() throws Exception {
         DmReleasePublicTokenDO row = bound(); row.setExpireAt(new Date(0));
         when(tokens.queryByHash(hash(TOKEN))).thenReturn(row);
-        service.getDetail(0, 0, 0, 0, TOKEN);
-        verify(details).getDetail("tenant", 16L);
+        assertInvalid(() -> service.getDetail(0, 0, 0, 0, TOKEN));
+        verifyNoInteractions(details);
     }
 }

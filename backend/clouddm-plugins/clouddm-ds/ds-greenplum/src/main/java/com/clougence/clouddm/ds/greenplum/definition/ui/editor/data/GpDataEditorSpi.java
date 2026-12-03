@@ -56,9 +56,9 @@ public class GpDataEditorSpi extends PgDataEditorSpi {
     protected StringBuilder buildWhere(Dialect dialect, RdbTable tableMeta, Map<String, String> data) {
         StringBuilder sb = new StringBuilder();
         sb.append("ctid = '");
-        sb.append(data.get("ctid"));
+        sb.append(requireCtid(data.get("ctid")));
         sb.append("' and gp_segment_id = ");
-        sb.append(data.get("gp_segment_id"));
+        sb.append(requireSegmentId(data.get("gp_segment_id")));
         return sb;
     }
 }

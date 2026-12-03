@@ -22,6 +22,7 @@
         </Select>
       </template>
       <template #right>
+        <Button v-if="isAdministrator" class="ledger-excluded-btn" @click="openExclusions">{{ $t('gov-ledger-excluded-open') }}</Button>
         <Button type="primary" :disabled="!canCreateRelease" :loading="creating" @click="handleShowCreateModal">
           {{ $t('gov-ledger-create-release') }}
         </Button>
@@ -31,6 +32,7 @@
         <Table
           size="small"
           border
+          :height="tableHeight"
           :loading="listLoading"
           :columns="ledgerColumns"
           :data="filteredTickets"
@@ -47,6 +49,9 @@
             <Tag v-else-if="row.ticketType === 'PRE_DDL'" color="primary">{{ $t('gov-v2-type-pre-ddl') }}</Tag>
             <span v-else>-</span>
           </template>
+          <template #action="{ row }">
+            <Button v-if="isAdministrator" type="text" size="small" @click="openExclude(row)">{{ $t('gov-ledger-exclude') }}</Button>
+          </template>
         </Table>
       </template>
     </TableListLayout>
@@ -61,6 +66,7 @@
     </Modal>
     <Modal
       v-model="createModalVisible"
+      class-name="ledger-create-modal"
       :title="$t('gov-ledger-create-release-title')"
       :ok-text="$t('gov-ledger-confirm-create')"
       :cancel-text="$t('gov-ledger-cancel')"
@@ -68,37 +74,41 @@
       @on-ok="handleCreateRelease"
     >
       <div class="ledger-create-form">
-        <div class="ledger-create-summary">
-          <div class="ledger-create-summary-row">
-            <span class="ledger-create-label">{{ $t('gov-ledger-selected-count') }}</span>
-            <span>{{ selectedTickets.length }}</span>
+        <div class="ledger-create-row">
+          <span class="ledger-create-label">{{ $t('gov-ledger-selected-count') }}</span>
+          <span class="ledger-create-box ledger-create-box--count">{{ selectedTickets.length }}</span>
+        </div>
+        <div class="ledger-create-row">
+          <span class="ledger-create-label">{{ $t('gov-ledger-target-dbs') }}</span>
+          <div class="ledger-create-db-list">
+            <span v-for="db in targetProdDbs" :key="db" class="ledger-create-box">{{ db }}</span>
           </div>
-          <div class="ledger-create-summary-row">
-            <span class="ledger-create-label">{{ $t('gov-ledger-target-dbs') }}</span>
-            <div class="ledger-create-target-dbs">
-              <Tag v-for="db in targetProdDbs" :key="db" size="small">{{ db }}</Tag>
+        </div>
+        <div class="ledger-create-row">
+          <span class="ledger-create-label">{{ $t('release-execution-mode') }}</span>
+          <RadioGroup v-model="createExecutionMode" class="ledger-create-modes">
+            <div v-for="opt in executionModeOptions" :key="opt.value" class="ledger-create-mode">
+              <Radio :label="opt.value">{{ opt.text }}</Radio>
+              <p v-if="createExecutionMode === opt.value" class="ledger-create-mode__hint">{{ opt.hint }}</p>
             </div>
+          </RadioGroup>
+        </div>
+        <div class="ledger-create-row ledger-create-row--top">
+          <span class="ledger-create-label">{{ $t('gov-ledger-release-title-label') }}</span>
+          <div class="ledger-create-field">
+            <Input v-model="createTitle" :placeholder="$t('gov-ledger-title-optional')" maxlength="255" />
+            <p class="ledger-create-hint">{{ $t('gov-ledger-title-hint') }}</p>
           </div>
         </div>
-        <div class="ledger-create-title-input">
-          <label>{{ $t('release-execution-mode') }}</label>
-          <Select v-model="createExecutionMode">
-            <Option value="AUTO">{{ $t('release-execution-auto') }}</Option>
-            <Option value="PER_TICKET_CONFIRM">{{ $t('release-execution-per-ticket') }}</Option>
-          </Select>
-          <p>{{ $t('release-execution-mode-hint') }}</p>
-        </div>
-        <div class="ledger-create-title-input">
-          <Input v-model="createTitle" :placeholder="$t('gov-ledger-title-placeholder')" maxlength="255" />
-        </div>
-        <div class="ledger-create-title-input">
+        <div class="ledger-create-row ledger-create-row--top">
+          <span class="ledger-create-label">{{ $t('gov-release-change-desc-label') }}</span>
           <Input
             v-model="createChangeDesc"
             type="textarea"
             :rows="3"
             :maxlength="2048"
             show-word-limit
-            :placeholder="$t('gov-release-change-desc-placeholder')"
+            :placeholder="$t('gov-ledger-change-desc-placeholder')"
           />
         </div>
         <Alert v-if="selectedHasGhostRouted" type="warning" show-icon>
@@ -109,6 +119,42 @@
           {{ $t('gov-ledger-dml-batch-replay-hint') }}
         </Alert>
       </div>
+    </Modal>
+
+    <Modal :model-value="!!excludeTarget" :title="$t('gov-ledger-exclude-title')" :mask-closable="!excluding" @on-cancel="excludeTarget = null">
+      <p class="ledger-exclude-hint">{{ $t('gov-ledger-exclude-hint') }}</p>
+      <p v-if="excludeTarget" class="ledger-exclude-ticket">{{ excludeTarget.ticketId }} {{ excludeTarget.ticketTitle }}</p>
+      <Input
+        v-model="excludeReason"
+        type="textarea"
+        :rows="3"
+        :maxlength="1024"
+        show-word-limit
+        :placeholder="$t('gov-ledger-exclude-reason-placeholder')"
+      />
+      <template #footer>
+        <Button :disabled="excluding" @click="excludeTarget = null">{{ $t('qu-xiao') }}</Button>
+        <Button type="error" :loading="excluding" :disabled="!excludeReason.trim()" @click="submitExclude">
+          {{ $t('gov-ledger-exclude-confirm') }}
+        </Button>
+      </template>
+    </Modal>
+
+    <Modal v-model="exclusionsVisible" :title="$t('gov-ledger-excluded-title')" width="900" footer-hide>
+      <div class="ledger-exclusion-toolbar">
+        <p class="ledger-exclude-hint">{{ $t('gov-ledger-excluded-hint') }}</p>
+        <Select v-model="exclusionsRange" style="width: 150px" @on-change="loadExclusions">
+          <Option v-for="option in exclusionRangeOptions" :key="option.value" :value="option.value" :label="option.label" />
+        </Select>
+      </div>
+      <Table size="small" border :loading="exclusionsLoading" :columns="exclusionColumns" :data="exclusions">
+        <template #action="{ row }">
+          <Button type="text" size="small" :loading="restoringId === row.ticketId" @click="submitRestore(row)">
+            {{ $t('gov-ledger-restore') }}
+          </Button>
+        </template>
+      </Table>
+      <div v-if="!exclusions.length && !exclusionsLoading" class="ledger-exclude-empty">{{ $t('gov-ledger-excluded-empty') }}</div>
     </Modal>
   </div>
 </template>
@@ -141,11 +187,41 @@ export default {
       createTitle: '',
       createChangeDesc: '',
       createExecutionMode: 'AUTO',
-      creating: false
+      creating: false,
+      excludeTarget: null,
+      excludeReason: '',
+      excluding: false,
+      exclusionsVisible: false,
+      exclusions: [],
+      exclusionsLoading: false,
+      exclusionsRange: 'WEEK',
+      restoringId: null,
+      tableHeight: 0
     };
   },
   computed: {
     ...mapState(['userInfo']),
+    isAdministrator() {
+      return Boolean(this.userInfo?.isMaintainer === true || this.userInfo?.maintainer === true || this.userInfo?.accountType === 'PRIMARY_ACCOUNT');
+    },
+    exclusionColumns() {
+      return [
+        { title: this.$t('gov-ledger-ticket-id'), key: 'ticketId', width: 90 },
+        { title: this.$t('gov-ledger-ticket-title'), key: 'ticketTitle', minWidth: 160, ellipsis: true, tooltip: true },
+        { title: this.$t('gov-ledger-exclude-reason'), key: 'reason', minWidth: 180, ellipsis: true, tooltip: true },
+        { title: this.$t('gov-ledger-exclude-operator'), key: 'operatorUid', width: 120 },
+        { title: this.$t('gov-ledger-exclude-time'), key: 'gmtCreate', width: 160 },
+        { title: '', slot: 'action', width: 90, fixed: 'right' }
+      ];
+    },
+    exclusionRangeOptions() {
+      return [
+        { value: 'WEEK', label: this.$t('gov-ledger-exclude-range-week') },
+        { value: 'MONTH', label: this.$t('gov-ledger-exclude-range-month') },
+        { value: 'HALF_YEAR', label: this.$t('gov-ledger-exclude-range-half-year') },
+        { value: 'ALL', label: this.$t('gov-ledger-exclude-range-all') }
+      ];
+    },
     canCreateRelease() {
       return this.selectedTickets.length > 0 && !this.creating;
     },
@@ -233,7 +309,18 @@ export default {
         },
         { title: this.$t('gov-ledger-executor'), key: 'ownerUid', width: 130 },
         { title: this.$t('gov-ledger-exec-time'), key: 'gmtCreate', width: 170, render: (h, params) => this.formatDateTime(params.row.gmtCreate) },
-        { title: this.$t('gov-ledger-sql-summary'), key: 'sqlSummary', minWidth: 200, ellipsis: true, tooltip: true }
+        { title: this.$t('gov-ledger-sql-summary'), key: 'sqlSummary', minWidth: 200, ellipsis: true, tooltip: true },
+        { title: this.$t('gov-ledger-action'), slot: 'action', width: 120, align: 'center', fixed: 'right' }
+      ];
+    },
+    executionModeOptions() {
+      return [
+        { value: 'AUTO', text: this.$t('release-execution-auto'), hint: this.$t('release-execution-auto-hint') },
+        {
+          value: 'PER_TICKET_CONFIRM',
+          text: this.$t('release-execution-per-ticket'),
+          hint: this.$t('release-execution-per-ticket-hint')
+        }
       ];
     },
     targetProdDbs() {
@@ -260,8 +347,18 @@ export default {
   },
   mounted() {
     this.loadList();
+    this.$nextTick(this.updateTableHeight);
+    window.addEventListener('resize', this.updateTableHeight);
+  },
+  beforeUnmount() {
+    window.removeEventListener('resize', this.updateTableHeight);
   },
   methods: {
+    updateTableHeight() {
+      const box = this.$el.querySelector('.table-container');
+      if (!box) return;
+      this.tableHeight = Math.max(box.clientHeight, 320);
+    },
     changeOwnershipFilter(value) {
       this.ownershipFilter = value;
       this.unassignedOnly = false;
@@ -365,6 +462,54 @@ export default {
         this.creating = false;
       }
     },
+    openExclude(row) {
+      this.excludeTarget = row;
+      this.excludeReason = '';
+    },
+    async submitExclude() {
+      if (this.excluding || !this.excludeTarget || !this.excludeReason.trim()) return;
+      this.excluding = true;
+      try {
+        const res = await this.$services.govLedgerExclude({
+          data: { ticketId: this.excludeTarget.ticketId, reason: this.excludeReason.trim() }
+        });
+        if (res.success) {
+          this.$Message.success(this.$t('gov-ledger-exclude-success'));
+          this.excludeTarget = null;
+          await this.loadList();
+        }
+      } finally {
+        this.excluding = false;
+      }
+    },
+    async openExclusions() {
+      this.exclusionsVisible = true;
+      await this.loadExclusions();
+    },
+    async loadExclusions() {
+      this.exclusionsLoading = true;
+      try {
+        const res = await this.$services.govLedgerExclusions({ data: { range: this.exclusionsRange } });
+        if (res.success) {
+          this.exclusions = res.data || [];
+        }
+      } finally {
+        this.exclusionsLoading = false;
+      }
+    },
+    async submitRestore(row) {
+      this.restoringId = row.ticketId;
+      try {
+        const res = await this.$services.govLedgerRestore({ data: { ticketId: row.ticketId } });
+        if (res.success) {
+          this.$Message.success(this.$t('gov-ledger-restore-success'));
+          await this.loadExclusions();
+          await this.loadList();
+        }
+      } finally {
+        this.restoringId = null;
+      }
+    },
     formatDateTime(dt) {
       if (!dt) return '-';
       const ts = typeof dt === 'number' ? dt : Date.parse(dt);
@@ -384,39 +529,126 @@ export default {
     font-size: 13px;
     word-break: break-all;
   }
+}
 
+// Modal 默认传送到 body 下，样式不能挂在 .db-change-ledger 里，改用弹窗自己的类名。
+.ledger-create-modal {
   .ledger-create-form {
     display: flex;
     flex-direction: column;
     gap: 16px;
   }
 
-  .ledger-create-summary {
-    background: var(--surface-soft, #f8fafc);
-    padding: 12px 16px;
-    border-radius: 10px;
+  .ledger-create-row {
     display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .ledger-create-summary-row {
-    display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 12px;
     font-size: 14px;
+
+    > .ivu-input-wrapper,
+    > .ivu-input,
+    > .ivu-radio-group {
+      flex: 1;
+      min-width: 0;
+    }
+
+    &--top {
+      align-items: flex-start;
+    }
   }
 
   .ledger-create-label {
-    min-width: 100px;
-    color: var(--muted, #41454d);
+    width: 96px;
+    color: var(--text-secondary);
     flex-shrink: 0;
+    line-height: 32px;
   }
 
-  .ledger-create-target-dbs {
+  .ledger-create-field {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .ledger-create-hint {
+    margin: 6px 0 0;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--text-tertiary);
+  }
+
+  /* 只框住取值本身，不加底色：层次靠留白和标题，不靠色块。 */
+  .ledger-create-box {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border-light);
+    border-radius: 6px;
+    background: transparent;
+    font-size: 14px;
+    line-height: 20px;
+    word-break: break-all;
+
+    &--count {
+      min-width: 64px;
+    }
+  }
+
+  /* 目标生产库一行一个，按列排开。 */
+  .ledger-create-db-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    justify-items: start;
+    min-width: 0;
+  }
+
+  .ledger-create-modes {
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
     gap: 4px;
   }
+
+  .ledger-create-mode {
+    &__hint {
+      margin: 2px 0 6px 24px;
+      font-size: 13px;
+      line-height: 20px;
+      color: var(--text-tertiary);
+    }
+  }
+}
+
+// 与创建弹窗同理：弹窗渲染在 body 下，样式挂在页面根类之外。
+.ledger-excluded-btn {
+  margin-right: 8px;
+}
+.ledger-exclude-hint {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-tertiary);
+}
+.ledger-exclusion-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+
+  .ledger-exclude-hint {
+    margin: 0;
+  }
+}
+.ledger-exclude-ticket {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+.ledger-exclude-empty {
+  padding: 24px 0;
+  text-align: center;
+  color: var(--text-tertiary);
 }
 </style>

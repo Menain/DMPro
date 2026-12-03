@@ -136,17 +136,21 @@ public class OpenApiSigner {
     }
 
     /**
-     * Composes the canonical string-to-sign for the 5-parameter signature set
-     * (AccessKeyId, SignatureMethod, SignatureNonce, Timestamp, BodyDigest). Convenience
-     * wrapper around {@link #composeStringToSign(Map)} for callers that build the map inline.
+     * Composes the canonical string-to-sign for the full signature set
+     * (AccessKeyId, SignatureMethod, SignatureNonce, Timestamp, BodyDigest, HttpMethod, Path).
+     * HttpMethod/Path are not sent by the client: both sides derive them from the actual
+     * request, so a signature cannot be replayed against a different route or verb.
      */
-    public static String composeStringToSign(String accessKeyId, String signatureMethod, String signatureNonce, String timestamp, String bodyDigest) {
+    public static String composeStringToSign(String accessKeyId, String signatureMethod, String signatureNonce, String timestamp, String bodyDigest,
+                                             String httpMethod, String path) {
         Map<String, String> paramToSign = new java.util.HashMap<>();
         paramToSign.put("AccessKeyId", accessKeyId);
         paramToSign.put("SignatureMethod", signatureMethod);
         paramToSign.put("SignatureNonce", signatureNonce);
         paramToSign.put("Timestamp", timestamp);
         paramToSign.put("BodyDigest", bodyDigest);
+        paramToSign.put("HttpMethod", httpMethod);
+        paramToSign.put("Path", path);
         return composeStringToSign(paramToSign);
     }
 }

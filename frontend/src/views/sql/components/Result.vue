@@ -62,8 +62,24 @@
         <div ref="resultInfoMessages" class="result-info-messages sql-editor-typography">
           <div v-for="(info, index) in tab.executeInfo" :key="index" class="result-info">
             <div class="info info--query" v-if="info.resultType === 'QueryScript'">
-              <div class="level">{{ info.line }}</div>
-              <ExecutionSqlText class="message" :sql="info.script" />
+              <div class="info--query__header">
+                <span class="level">{{ info.line }}</span>
+                <span class="info--query__title">{{ statementTitle(info) }}</span>
+                <span class="info--query__time">{{ info.time }}</span>
+              </div>
+              <div class="info--query__body"><ExecutionSqlText class="message" :sql="info.script" /></div>
+            </div>
+            <div class="info info--statement" v-else-if="info.statementSeq">
+              <template v-if="info.statementSuccess === false">
+                <div class="info--statement__cost">{{ $t('hao-shi') }}：{{ info.costMs }} ms</div>
+                <div class="info--statement__result">
+                  {{ $t('zhi-xing-jie-guo') }}：
+                  <span class="info--statement__error">{{ info.message }}</span>
+                </div>
+              </template>
+              <div v-else class="info--statement__result">
+                {{ statementSummary(info) }}
+              </div>
             </div>
             <div
               class="info"
@@ -898,6 +914,18 @@ export default {
       }
     },
     //
+    // 语句块标题：【执行 SQL N】。序号由后端在下发语句时带下来，切库、多语句批量都按提交顺序递增。
+    statementTitle(info) {
+      return this.$t('zhi-xing-sql-xu-hao', [info.statementSeq || 1]);
+    },
+    // 成功摘要。查询语句没有影响行数（后端不回该字段），只显示成功与耗时。
+    statementSummary(info) {
+      const cost = `${info.costMs} ms`;
+      if (info.affectedRows === null || info.affectedRows === undefined) {
+        return `${this.$t('zhi-xing-jie-guo')}：${this.$t('cheng-gong')}，${this.$t('hao-shi')}：${cost}`;
+      }
+      return `${this.$t('zhi-xing-jie-guo')}：${this.$t('cheng-gong')}，${this.$t('ying-xiang-xing-shu')}：${info.affectedRows} ${this.$t('xing')}，${this.$t('hao-shi')}：${cost}`;
+    },
     handleMessageAppend(curTab) {
       if (curTab.result.active !== 'message') {
         return;
@@ -2076,6 +2104,61 @@ export default {
           align-items: flex-start;
           min-width: 0;
 
+          // 语句块：标题行（库> / 【执行 SQL N】/ 时间）+ 浅灰底 SQL 文本，块之间留出间距。
+          &.info--query {
+            display: block;
+            margin: 6px 0 8px;
+
+            &:first-child {
+              margin-top: 0;
+            }
+
+            .info--query__header {
+              display: flex;
+              align-items: baseline;
+              flex-wrap: wrap;
+              margin-bottom: 4px;
+            }
+
+            .level {
+              margin-right: 6px;
+              color: #183995;
+              white-space: pre;
+            }
+
+            .info--query__title {
+              margin-right: 8px;
+              color: var(--text-primary);
+            }
+
+            .info--query__time {
+              color: var(--text-secondary);
+              white-space: nowrap;
+            }
+
+            .info--query__body {
+              padding: 6px 8px;
+              border-radius: 4px;
+              background: var(--bg-tertiary);
+            }
+          }
+
+          // 语句执行结果：成功为普通墨色，失败只把报错正文标红。
+          &.info--statement {
+            display: block;
+            margin-bottom: 8px;
+            color: var(--text-primary);
+
+            .info--statement__cost {
+              margin-bottom: 2px;
+            }
+
+            .info--statement__error {
+              color: #a8071a;
+              word-break: break-all;
+            }
+          }
+
           .level {
             flex: 0 0 auto;
             margin-right: 6px;
@@ -2480,6 +2563,15 @@ export default {
   .result-container .result-info-container .result-info-messages .result-info .info {
     .level {
       color: #9cdcfe;
+    }
+
+    // 语句块的灰底在暗色主题下要用更深一档的表面色，否则会和消息列表背景糊在一起。
+    &.info--query .info--query__body {
+      background: var(--bg-tertiary);
+    }
+
+    .info--statement__error {
+      color: #f48771;
     }
 
     .message.Warn,

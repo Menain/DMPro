@@ -30,6 +30,7 @@ import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.api.sidecar.session.execute.ResultList;
 import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
 import com.clougence.clouddm.base.metadata.ds.DataSourceType;
+import com.clougence.clouddm.console.web.component.auth.DmAuthServiceForBiz;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
 import com.clougence.clouddm.console.web.component.opsdiag.DiagOpts;
 import com.clougence.clouddm.console.web.component.opsdiag.DiagResultUtils;
@@ -46,9 +47,12 @@ import com.clougence.clouddm.console.web.model.vo.session.DbSessionVO;
 import com.clougence.clouddm.console.web.model.vo.session.SessionInstanceVO;
 import com.clougence.clouddm.console.web.model.vo.session.SessionKillAuditObj;
 import com.clougence.clouddm.console.web.model.vo.session.SessionProtectedReason;
+import com.clougence.clouddm.console.web.util.RdpAuthUtils;
 import com.clougence.clouddm.platform.dal.access.DataSourceDal;
 import com.clougence.clouddm.platform.dal.model.LifeCycleState;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
+import com.clougence.clouddm.sdk.security.auth.AuthKind;
+import com.clougence.clouddm.sdk.security.auth.def.SecDataAuthLabel;
 import com.clougence.utils.StringUtils;
 
 import jakarta.annotation.Resource;
@@ -137,6 +141,22 @@ public class SessionManageServiceImpl implements SessionManageService {
     private DmDsConfigService        dmDsConfigService;
     @Resource
     private OpsDiagnosticExecutor    diagnosticExecutor;
+    @Resource
+    private DmAuthServiceForBiz      dmAuthServiceForBiz;
+
+    /**
+     * 会话诊断包含其他用户的连接与 SQL 文本，只有拥有该数据源查询权限（或全局权限/主账号）的
+     * 账号才可见；无权限的数据源在实例列表中直接过滤，直接查询则拒绝。
+     */
+    private boolean canViewSessions(String puid, String uid, long dsId) {
+        try {
+            return dmAuthServiceForBiz.checkResPathChildrenWithoutError(puid, uid, dsId, AuthKind.DataSource, RdpAuthUtils.genEmptyResPath(),
+                SecDataAuthLabel.DM_DAUTH_QUERY);
+        } catch (Exception e) {
+            log.warn("session view authorization check failed, uid={}, dsId={}", uid, dsId, e);
+            return false;
+        }
+    }
 
     // ==================================================================================
     // listInstances
@@ -150,7 +170,7 @@ public class SessionManageServiceImpl implements SessionManageService {
             return result;
         }
         for (DmDsDO dsDO : dsList) {
-            if (!isUsable(dsDO) || !SUPPORTED.contains(dsDO.getDataSourceType())) {
+            if (!isUsable(dsDO) || !SUPPORTED.contains(dsDO.getDataSourceType()) || !canViewSessions(puid, uid, dsDO.getId())) {
                 continue;
             }
             SessionInstanceVO vo = new SessionInstanceVO();
@@ -174,6 +194,9 @@ public class SessionManageServiceImpl implements SessionManageService {
     @Override
     public DbSessionListVO list(String puid, String uid, SessionListFO fo) {
         DmDsDO dsDO = requireOwnedSupportedDs(puid, fo == null ? null : fo.getDsId());
+        if (!canViewSessions(puid, uid, dsDO.getId())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nRdpMsgKeys.AUTH_NO_AUTH_ERROR.name(), SecDataAuthLabel.DM_DAUTH_QUERY));
+        }
         DataSourceConfig dsConfig = dmDsConfigService.fetchDsConfigFromExists(dsDO.getId());
         return runInSessionWithTimeout(uid, dsDO, dsConfig, session -> doList(session, dsDO, dsConfig));
     }

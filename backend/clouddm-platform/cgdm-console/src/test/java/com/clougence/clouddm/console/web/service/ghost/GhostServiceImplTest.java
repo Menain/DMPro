@@ -60,6 +60,7 @@ import com.clougence.clouddm.console.web.component.execute.QueryService;
 import com.clougence.clouddm.console.web.component.execute.ToolsService;
 import com.clougence.clouddm.console.web.component.execute.asyntask.AsyncTaskConfig;
 import com.clougence.clouddm.console.web.component.opsdiag.OpsDiagnosticExecutor;
+import com.clougence.clouddm.console.web.service.security.AuditService;
 import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
 import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
 import com.clougence.clouddm.console.web.model.fo.ghost.GhostExecuteFO;
@@ -231,6 +232,7 @@ public class GhostServiceImplTest {
         when(dsMapper.queryByDataSourceId(DS_ID)).thenAnswer(inv -> ownedDs);
 
         ReflectionTestUtils.setField(diagnosticExecutor, "queryService", queryService);
+        ReflectionTestUtils.setField(diagnosticExecutor, "auditService", mock(AuditService.class));
         ReflectionTestUtils.setField(service, "dsDal", dsDal);
         ReflectionTestUtils.setField(service, "dmDsConfigService", dmDsConfigService);
         ReflectionTestUtils.setField(service, "diagnosticExecutor", diagnosticExecutor);

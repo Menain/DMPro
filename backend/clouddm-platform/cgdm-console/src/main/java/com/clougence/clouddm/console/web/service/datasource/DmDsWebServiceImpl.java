@@ -54,8 +54,10 @@ import com.clougence.clouddm.console.web.service.auth.RdpUserService;
 import com.clougence.clouddm.console.web.service.upload.UploadService4Certificate;
 import com.clougence.clouddm.console.web.util.RandomStrUtils;
 import com.clougence.clouddm.console.web.util.RdpConvertUtils;
+import com.clougence.clouddm.platform.dal.access.ApprovalDal;
 import com.clougence.clouddm.platform.dal.access.AuthDal;
 import com.clougence.clouddm.platform.dal.access.DataSourceDal;
+import com.clougence.clouddm.platform.dal.access.ProdReleaseDal;
 import com.clougence.clouddm.platform.dal.access.SystemDal;
 import com.clougence.clouddm.platform.dal.model.LifeCycleState;
 import com.clougence.clouddm.platform.dal.model.auth.AccountType;
@@ -99,6 +101,10 @@ public class DmDsWebServiceImpl implements DmDsWebService {
     private UploadService4Certificate  certificateUploadService;
     @Resource
     private PlatformTransactionManager transactionManager;
+    @Resource
+    private ApprovalDal                approvalDal;
+    @Resource
+    private ProdReleaseDal             prodReleaseDal;
     @Resource
     private List<RdpNotifyService>     notifyServices;
 
@@ -555,6 +561,11 @@ public class DmDsWebServiceImpl implements DmDsWebService {
     @Override
     public ResWebData<Long> delDataSource(String puid, long dsId) {
         this.dmDsService.fetchAndCheckById(dsId);
+
+        if (this.approvalDal.approvalMapper().countActiveByBindDsId(dsId) > 0
+            || this.prodReleaseDal.stmtMapper().countActiveByProdDsId(dsId) > 0) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_DS_DELETE_HAS_ACTIVE_TICKETS.name()));
+        }
 
         this.authServiceForManage.clearAuthOfRes(dsId, AuthKind.DataSource);
         this.dsDal.dsMapper().updateLifeCycleStateById(dsId, LifeCycleState.DELETED);

@@ -37,13 +37,15 @@ public final class DiagSession {
     private final String                uid;
     private final String                sessionId;
     private final DataSourceConfig      dsConfig;
+    private final long                  dsId;
     private final DiagOpts              opts;
 
-    DiagSession(OpsDiagnosticExecutor executor, String uid, String sessionId, DataSourceConfig dsConfig, DiagOpts opts) {
+    DiagSession(OpsDiagnosticExecutor executor, String uid, String sessionId, DataSourceConfig dsConfig, long dsId, DiagOpts opts) {
         this.executor = executor;
         this.uid = uid;
         this.sessionId = sessionId;
         this.dsConfig = dsConfig;
+        this.dsId = dsId;
         this.opts = opts;
     }
 
@@ -65,6 +67,9 @@ public final class DiagSession {
         if (displayChars > 0) {
             request.getResultConf().setDisplayChars(displayChars);
         }
+        // Audit row first: the sidecar reports completion by queryId (UPDATE only), and every
+        // statement on this channel is a real console/ticket action that must be recorded.
+        executor.auditStatement(dsId, uid, request);
         if (opts.isOperationLevelTimeout()) {
             // B2 granularity: the enclosing runInSession wrap already budgets create + statements + release
             return executor.executeQuery(uid, sessionId, request);

@@ -43,6 +43,12 @@ public interface DmProdReleaseStmtMapper extends BaseMapper<DmProdReleaseStmtDO>
     DmProdReleaseStmtDO queryBySourceStmtId(@Param("sourceStmtId") long sourceStmtId);
 
     /**
+     * Active (release not terminal) statements targeting a datasource. Used by the datasource
+     * deletion guard so an in-flight or retryable release cannot lose its connection config.
+     */
+    int countActiveByProdDsId(@Param("dsId") long dsId);
+
+    /**
      * Find the next PENDING stmt for a (release, prod_ds_id, prod_db_name) after a given seq.
      * Used for chained execution: after one stmt completes, start the next in sequence.
      * Returns null if no more PENDING stmts for that DB.

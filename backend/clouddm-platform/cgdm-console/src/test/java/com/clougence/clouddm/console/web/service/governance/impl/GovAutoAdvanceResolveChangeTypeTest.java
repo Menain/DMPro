@@ -110,7 +110,7 @@ public class GovAutoAdvanceResolveChangeTypeTest {
     @Test
     public void resolveChangeType_latestSubmitEventWins() {
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_CHANGE, "PRE_DDL", ApprovalStatus.WAIT_APPROVAL);
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
 
         // Two SUBMIT events: first DML (id=1), second DDL (id=2)
@@ -147,7 +147,7 @@ public class GovAutoAdvanceResolveChangeTypeTest {
     @Test
     public void resolveChangeType_legacyFallback_fromPrecheckResults() {
         DmApprovalDO ticket = buildTicket(ApprovalBiz.DM_CHANGE, "PRE_DDL", ApprovalStatus.WAIT_APPROVAL);
-        when(approvalMapper.listUnFinishTicketIdList()).thenReturn(List.of(TICKET_ID));
+        when(approvalMapper.listPreDdlWaitApprovalTicketIdList()).thenReturn(List.of(TICKET_ID));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
 
         // One SUBMIT event without changeType (legacy)

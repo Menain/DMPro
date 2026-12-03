@@ -620,16 +620,20 @@
         </div>
         <div class="gov-v2-group-list">
           <div v-for="group in v2GroupList" :key="group.groupId" class="gov-v2-group-row">
-            <div class="gov-v2-group-row__header">
+            <div
+              class="gov-v2-group-row__header"
+              role="button"
+              tabindex="0"
+              :aria-expanded="!groupCollapsed(group)"
+              :title="$t(groupCollapsed(group) ? 'wu-suo-seg-zhan-kai' : 'wu-suo-seg-shou-qi')"
+              @click="toggleGroup(group)"
+              @keydown.enter.prevent="toggleGroup(group)"
+              @keydown.space.prevent="toggleGroup(group)"
+            >
               <div class="gov-v2-group-row__db">
-                <button
-                  type="button"
-                  class="gov-v2-group-row__toggle"
-                  :title="$t(groupCollapsed(group) ? 'wu-suo-seg-zhan-kai' : 'wu-suo-seg-shou-qi')"
-                  @click="toggleGroup(group)"
-                >
+                <span class="gov-v2-group-row__toggle" aria-hidden="true">
                   <Icon :type="groupCollapsed(group) ? 'ios-arrow-forward' : 'ios-arrow-down'" />
-                </button>
+                </span>
                 <Icon type="ios-server-outline" />
                 <strong class="gov-v2-group-row__db-label">{{ $t('sqlExecution.databaseNameLabel') }}：</strong>
                 <span class="gov-v2-group-row__db-name">{{ group.dbName }}</span>
@@ -638,7 +642,8 @@
                 <span class="gov-v2-group-row__state-label">{{ $t('dang-qian-zhuang-tai') }}：</span>
                 <span :class="['gov-v2-group-row__status', `is-${group.execStatus}`]">{{ groupExecStatusText(group) }}</span>
               </div>
-              <div class="gov-v2-group-row__tools">
+              <!-- 整行可折叠；操作区整块 stop 掉冒泡，点按钮时不会顺带收起分组。 -->
+              <div class="gov-v2-group-row__tools" @click.stop>
                 <Button type="primary" ghost size="small" @click="handleShowGroupContent(group)">
                   <Icon type="ios-eye-outline" />
                   {{ $t('ticket-view-content') }}
@@ -1020,8 +1025,8 @@
         </FormItem>
       </Form>
       <template #footer>
-        <Button @click="handleApproval" type="primary">{{ $t('ti-jiao') }}</Button>
-        <Button @click="handleCloseModal">{{ $t('guan-bi') }}</Button>
+        <Button :loading="approvalSubmitting" :disabled="approvalSubmitting" @click="handleApproval" type="primary">{{ $t('ti-jiao') }}</Button>
+        <Button :disabled="approvalSubmitting" @click="handleCloseModal">{{ $t('guan-bi') }}</Button>
       </template>
     </CCModal>
     <CCModal v-model="showCancelTicketModal" :title="$t('che-xiao-gong-dan-que-ren')">
@@ -1130,21 +1135,7 @@
           <RadioGroup class="ticket-execute-mode-options" v-model="confirmInfo.autoExecConfig.autoExecType">
             <Radio label="MANUAL_EXEC">{{ $t('yi-shou-dong-wan-cheng') }}</Radio>
             <Radio label="IMMEDIATE">{{ $t('li-ji-zhi-xing') }}</Radio>
-            <!-- B7 N3 (裁决 #17): 分批/分段组无定时承载 — SPECIFY_TIME 禁用+提示,服务端确认复验兜底 -->
-            <Radio label="SPECIFY_TIME" :disabled="ticketHasDmlBatchSegment">{{ $t('ding-shi-zhi-xing') }}</Radio>
           </RadioGroup>
-          <div v-if="ticketHasDmlBatchSegment" class="ticket-execute-batch-hint">
-            {{ $t('fen-pi-ding-shi-bu-zhi-chi') }}
-          </div>
-          <div v-if="confirmInfo.autoExecConfig.autoExecType === 'SPECIFY_TIME'" class="ticket-execute-schedule-row">
-            <span class="ticket-execute-schedule-label">{{ $t('zhi-hang-shi-jian') }}</span>
-            <DatePicker
-              class="ticket-execute-schedule"
-              v-model="confirmInfo.autoExecConfig.execTime"
-              type="datetime"
-              :placeholder="$t('qing-xuan-ze-zhi-hang-shi-jian')"
-            />
-          </div>
         </FormItem>
         <FormItem
           :label="$t('shi-wu')"
@@ -1182,7 +1173,7 @@
           {{ $t('jie-shu-gong-dan') }}
         </Button>
         <Button type="primary" :loading="confirmSubmitting" :disabled="confirmSubmitting" @click="handleConfirmTicket" v-else>
-          {{ confirmInfo.autoExecConfig.autoExecType == 'IMMEDIATE' ? $t('li-ji-zhi-hang') : $t('ding-shi-zhi-hang') }}
+          {{ $t('li-ji-zhi-xing') }}
         </Button>
         <Button @click="handleCloseModal">{{ $t('qu-xiao') }}</Button>
       </template>
@@ -1560,6 +1551,7 @@ export default {
       sqlContentAction: '',
       selectedSqlGroup: null,
       showApprovalModal: false,
+      approvalSubmitting: false,
       approvalData: {
         action: 'approve',
         comment: ''
@@ -1701,7 +1693,7 @@ export default {
     },
     // B7 N3 confirm-dialog gate: any group of this ticket carries a DML_BATCH segment (plan ∨
     // runtime) → the transaction switch is disabled (批间独立提交, the server force is the
-    // backstop — 裁决 #11) and SPECIFY_TIME is rejected (AsyncTask 无定时承载 — 裁决 #17).
+    // backstop — 裁决 #11).
     ticketHasDmlBatchSegment() {
       return this.v2GroupList.some((group) => this.groupSegments(group).some((seg) => seg && seg.type === 'DML_BATCH'));
     },
@@ -2568,8 +2560,7 @@ export default {
           errorStrategy: 'NONE',
           retryWaitTime: 111, // Unit seconds
           retryCount: 2, // Number of retries
-          autoExecType: 'IMMEDIATE', // [IMMEDITE, SPECIFY TIME]
-          execTime: new Date() // Scheduled implementation time
+          autoExecType: 'IMMEDIATE'
         }
       };
       this.showAutoExecuteModal = true;
@@ -2680,7 +2671,12 @@ export default {
           item.execUserName = '';
           item.execMsg = '';
           if (item.stageContext) {
-            const stageContext = JSON.parse(item.stageContext);
+            let stageContext = {};
+            try {
+              stageContext = JSON.parse(item.stageContext);
+            } catch (e) {
+              stageContext = {};
+            }
             item.execUserName = stageContext.execUserName ? stageContext.execUserName.join(',') : '';
             item.execUserNameList = stageContext.execUserName;
             item.execMsg = stageContext.execMsg;
@@ -3525,9 +3521,6 @@ export default {
       appLogger.debug(this.confirmInfo.confirmActionType);
       try {
         const data = { ...this.confirmInfo };
-        if (this.confirmInfo.confirmActionType === 'CONFIRM') {
-          data.autoExecConfig.execTime = Date.parse(data.autoExecConfig.execTime);
-        }
         const res = await this.$services.dmTicketConfirm({ data });
         if (res.success) {
           this.$Message.success(this.$t('cao-zuo-cheng-gong'));
@@ -3546,7 +3539,6 @@ export default {
       this.confirmInfo.confirmActionType = 'CONFIRM';
       try {
         const data = { ...this.confirmInfo };
-        data.autoExecConfig.execTime = null;
         const res = await this.$services.dmTicketConfirm({ data });
         if (res.success) {
           this.$Message.success(this.$t('cao-zuo-cheng-gong'));
@@ -3562,20 +3554,28 @@ export default {
       this.showApprovalModal = true;
     },
     async handleApproval() {
-      const { action, comment } = this.approvalData;
-      const res = await this.$services.rdpTicketApproval({
-        data: {
-          ticketId: this.ticketId,
-          comment,
-          rejected: action === 'reject',
-          returned: action === 'return'
-        }
-      });
+      if (this.approvalSubmitting) {
+        return;
+      }
+      this.approvalSubmitting = true;
+      try {
+        const { action, comment } = this.approvalData;
+        const res = await this.$services.rdpTicketApproval({
+          data: {
+            ticketId: this.ticketId,
+            comment,
+            rejected: action === 'reject',
+            returned: action === 'return'
+          }
+        });
 
-      if (res.success) {
-        this.$Message.success(this.$t('shen-pi-cheng-gong'));
-        this.handleCloseModal();
-        await this.getTicketDetail();
+        if (res.success) {
+          this.$Message.success(this.$t('shen-pi-cheng-gong'));
+          this.handleCloseModal();
+          await this.getTicketDetail();
+        }
+      } finally {
+        this.approvalSubmitting = false;
       }
     },
     handleCloseModal() {
@@ -4070,27 +4070,6 @@ export default {
   }
 }
 
-.ticket-execute-schedule-row {
-  display: flex;
-  align-items: flex-start;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 16px;
-}
-
-.ticket-execute-schedule-label {
-  flex: none;
-  color: var(--text-secondary);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 22px;
-}
-
-.ticket-execute-schedule {
-  width: 100%;
-  max-width: 320px;
-}
-
 .ticket-execute-transaction {
   display: flex;
   align-items: flex-start;
@@ -4107,12 +4086,6 @@ export default {
 }
 
 // B7 N3: confirm-dialog batch disclosures (semantics as TEXT color — skill §7, no big backgrounds)
-.ticket-execute-batch-hint {
-  margin-top: 8px;
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
 .ticket-execute-batch-transaction-hint {
   color: #d46b08;
 }
@@ -5605,24 +5578,25 @@ export default {
       background: var(--bg-secondary);
       gap: 16px;
       flex-wrap: wrap;
+      // 整行是折叠开关：除右侧操作按钮外，点哪都能展开/收起。
+      cursor: pointer;
 
+      &:focus-visible {
+        outline: 1px solid var(--primary-color);
+        outline-offset: -1px;
+      }
+
+      // 箭头只是状态指示，点击由整行接管。
       .gov-v2-group-row__toggle {
         display: inline-flex;
         align-items: center;
         justify-content: center;
         width: 20px;
         height: 20px;
-        padding: 0;
-        border: none;
-        background: transparent;
         color: var(--text-primary);
         font-size: 14px;
-        cursor: pointer;
         flex: none;
-
-        &:hover {
-          color: var(--primary-color);
-        }
+        pointer-events: none;
       }
 
       .gov-v2-group-row__db {

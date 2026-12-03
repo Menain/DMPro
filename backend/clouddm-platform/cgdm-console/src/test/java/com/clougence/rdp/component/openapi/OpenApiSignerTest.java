@@ -49,7 +49,7 @@ public class OpenApiSignerTest {
     }
 
     private String signFiveParams(String nonce, String timestamp, String bodyDigest) {
-        String toSign = OpenApiSigner.composeStringToSign(AK, SIGN_METHOD, nonce, timestamp, bodyDigest);
+        String toSign = OpenApiSigner.composeStringToSign(AK, SIGN_METHOD, nonce, timestamp, bodyDigest, "POST", "/api/open/test");
         return OpenApiSigner.signString(toSign, TEST_SK);
     }
 
@@ -62,7 +62,7 @@ public class OpenApiSignerTest {
 
         String clientSignature = signFiveParams(nonce, timestamp, bodyDigest);
 
-        String toSign = OpenApiSigner.composeStringToSign(AK, SIGN_METHOD, nonce, timestamp, bodyDigest);
+        String toSign = OpenApiSigner.composeStringToSign(AK, SIGN_METHOD, nonce, timestamp, bodyDigest, "POST", "/api/open/test");
         String serverSignature = OpenApiSigner.signString(toSign, TEST_SK);
 
         assertEquals(clientSignature, serverSignature);
@@ -88,7 +88,7 @@ public class OpenApiSignerTest {
         String legacySignature = OpenApiSigner.signString(legacyString, TEST_SK);
 
         // Server recomputes with the mandatory 5-param set.
-        String serverString = OpenApiSigner.composeStringToSign(AK, SIGN_METHOD, nonce, timestamp, bodyDigest);
+        String serverString = OpenApiSigner.composeStringToSign(AK, SIGN_METHOD, nonce, timestamp, bodyDigest, "POST", "/api/open/test");
         String serverSignature = OpenApiSigner.signString(serverString, TEST_SK);
 
         assertFalse("legacy 3-param signature must NOT match the 5-param server signature", legacySignature.equals(serverSignature));
@@ -146,6 +146,8 @@ public class OpenApiSignerTest {
         full.put("SignatureNonce", nonce);
         full.put("Timestamp", timestamp);
         full.put("BodyDigest", bodyDigest);
+        full.put("HttpMethod", "POST");
+        full.put("Path", "/api/open/test");
 
         Map<String, String> withoutTimestamp = new HashMap<>(full);
         withoutTimestamp.remove("Timestamp");

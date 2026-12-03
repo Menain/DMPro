@@ -311,13 +311,23 @@ public class ApprovalTaskScheduler {
                 break;
             }
             case WAIT_CONFIRM: {
-                this.taskProcessor.processWaitConfirm(afterCheck);
+                try {
+                    this.taskProcessor.processWaitConfirm(afterCheck);
+                } catch (Exception e) {
+                    log.error("processWaitConfirm failed, ticketId=" + afterCheck.getId(), e);
+                }
                 break;
             }
             case RUNNING:
             case EXEC_PAUSE:
             case FAILED: {
-                this.taskProcessor.processRunningCheck(afterCheck);
+                try {
+                    this.taskProcessor.processRunningCheck(afterCheck);
+                } catch (Exception e) {
+                    // The executor submits runApproval without observing the Future, so an
+                    // uncaught exception here used to leave the ticket silently stuck.
+                    log.error("processRunningCheck failed, ticketId=" + afterCheck.getId(), e);
+                }
                 break;
             }
             case REJECTED: {

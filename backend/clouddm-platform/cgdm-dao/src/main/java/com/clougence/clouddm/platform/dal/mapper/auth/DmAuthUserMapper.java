@@ -134,6 +134,8 @@ public interface DmAuthUserMapper extends BaseMapper<DmAuthUserDO> {
     void updateDingtalkIdentity(@Param("uid") String uid, @Param("dingtalkUserId") String dingtalkUserId,
                                 @Param("dingtalkDeptId") String dingtalkDeptId);
 
+    void updateAvatar(@Param("uid") String uid, @Param("avatar") String avatar);
+
     void updateSubAccountAndName(String uid, String subAccount, String userName);
 
     void updateUserName(String uid, String userName);

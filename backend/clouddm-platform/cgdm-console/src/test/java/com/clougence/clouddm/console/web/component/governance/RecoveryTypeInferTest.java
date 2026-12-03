@@ -183,6 +183,24 @@ public class RecoveryTypeInferTest {
     }
 
     @Test
+    public void arm5_selectOnlyDml_doesNotClaimTransactionRollback() {
+        // SELECT 按工单口径归入 DML，但只读单元没有可回滚的内容：判成「失败自动回滚、无残留」
+        // 就是在审批材料里承诺一个它不具备的能力，所以落到 UNSPECIFIED（诚实未评级）。
+        assertEquals(RecoveryType.UNSPECIFIED, grade(input(
+            List.of(group("DML", List.of("SELECT"))), false, false, null)));
+        // 同组里有真正写数据的语句时，事务语义依然成立
+        assertEquals(RecoveryType.TRANSACTION, grade(input(
+            List.of(group("DML", List.of("SELECT", "UPDATE"))), false, false, null)));
+    }
+
+    @Test
+    public void arm5_noStatementTypeSignal_keepsHistoricalTransactionInference() {
+        // 存量行 / 无类型信号的组不能因为「没证据」被降级：保持原有的 DML 事务推断
+        assertEquals(RecoveryType.TRANSACTION, grade(input(
+            List.of(group("DML", List.of())), false, false, null)));
+    }
+
+    @Test
     public void arm6_ddlGenerated_gradesBackupTemplate() {
         assertEquals(RecoveryType.BACKUP_TEMPLATE, grade(input(
             List.of(group("DDL", List.of("ALTER_TABLE"))), true, false, null)));

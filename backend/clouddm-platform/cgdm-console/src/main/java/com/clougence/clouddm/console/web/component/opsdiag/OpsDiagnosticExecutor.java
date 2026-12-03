@@ -36,6 +36,7 @@ import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsConfig;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.component.execute.QueryService;
+import com.clougence.clouddm.console.web.service.security.AuditService;
 import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
 import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
 import com.clougence.clouddm.console.web.util.DmDsUtils;
@@ -87,6 +88,8 @@ public class OpsDiagnosticExecutor {
     private DmDsConfigService     dmDsConfigService;
     @Resource
     private QueryService          queryService;
+    @Resource
+    private AuditService          auditService;
 
     @PreDestroy
     void shutdown() {
@@ -107,15 +110,15 @@ public class OpsDiagnosticExecutor {
         if (opts.isOperationLevelTimeout()) {
             return callWithTimeout(() -> {
                 String sessionId = createDiagnosticSession(uid, dsDO, dsConfig, opts);
-                return runBody(uid, sessionId, dsConfig, opts, body);
+                return runBody(uid, sessionId, dsDO, dsConfig, opts, body);
             }, opts.getTimeoutSeconds());
         }
         String sessionId = callWithTimeout(() -> createDiagnosticSession(uid, dsDO, dsConfig, opts), opts.getTimeoutSeconds());
-        return runBody(uid, sessionId, dsConfig, opts, body);
+        return runBody(uid, sessionId, dsDO, dsConfig, opts, body);
     }
 
-    private <T> T runBody(String uid, String sessionId, DataSourceConfig dsConfig, DiagOpts opts, Function<DiagSession, T> body) {
-        DiagSession session = new DiagSession(this, uid, sessionId, dsConfig, opts);
+    private <T> T runBody(String uid, String sessionId, DmDsDO dsDO, DataSourceConfig dsConfig, DiagOpts opts, Function<DiagSession, T> body) {
+        DiagSession session = new DiagSession(this, uid, sessionId, dsConfig, dsDO.getId(), opts);
         try {
             return body.apply(session);
         } finally {
@@ -177,6 +180,11 @@ public class OpsDiagnosticExecutor {
     /** Remote call; syncExecuteQuery polls every 500ms without an internal deadline — always go through callWithTimeout. */
     ResultList executeQuery(String uid, String sessionId, QueryRequest request) {
         return queryService.syncExecuteQuery(uid, sessionId, request);
+    }
+
+    /** Audit row for one channel-C statement; the sidecar's SQL_END only updates by queryId. */
+    protected void auditStatement(long dsId, String uid, QueryRequest request) {
+        this.auditService.prepareAudit(dsId, uid, request);
     }
 
     <T> T callWithTimeout(Callable<T> task, long timeoutSeconds) {

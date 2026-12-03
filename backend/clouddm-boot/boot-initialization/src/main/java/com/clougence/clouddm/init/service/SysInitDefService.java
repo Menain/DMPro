@@ -15,8 +15,12 @@
  */
 package com.clougence.clouddm.init.service;
 
+import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.*;
 
 import org.springframework.stereotype.Service;
@@ -47,7 +51,14 @@ public class SysInitDefService {
     private static final String      CONSOLE_CONFIG                = "console.properties";
     private static final String      DEFAULT_CONSOLE_CONFIG        = "default_console.properties";
     private static final String      INIT_FIELDS_JSON              = "config/init-fields.json";
+    /** Same relative location Spring Boot's default config search uses, resolved against the launch cwd. */
+    private static final String      EXTERNAL_CONFIG_DIR           = "config";
     private static final Set<String> INIT_APP_OVERRIDE_CONFIG_KEYS = Set.of("server.port");
+
+    /** Values that must never be returned to the setup page in clear text. */
+    public static final String       MASKED_SECRET                = "********";
+    public static final Set<String>  SECRET_KEYS                  = Set.of("spring.datasource.password", "jwt.secret");
+
     private List<InitFieldDef>       fieldDefsCache;
 
     @PostConstruct
@@ -91,6 +102,9 @@ public class SysInitDefService {
             String value = runtimeProps.getProperty(def.getPropertyKey());
             if (StringUtils.isBlank(value)) {
                 value = initDefaults.getProperty(def.getPropertyKey());
+            }
+            if (SECRET_KEYS.contains(def.getPropertyKey()) && StringUtils.isNotBlank(value)) {
+                value = MASKED_SECRET;
             }
             copy.setDefaultValue(StringUtils.defaultString(value));
             result.add(copy);
@@ -158,11 +172,27 @@ public class SysInitDefService {
     private void loadRuntimeProperties(Properties props, String defaultConfigName, String runtimeConfigName) throws IOException {
         loadClasspathProperties(props, defaultConfigName);
         loadClasspathProperties(props, runtimeConfigName);
+        // Spring Boot resolves ./config/<name> BEFORE the classpath copy, and deployed installs are
+        // maintained there (backend/config for the dev launcher). Read the same file so the
+        // pre-start DB status check and the runtime datasource never disagree about the URL.
+        loadExternalConfigProperties(props, runtimeConfigName);
     }
 
     private void loadClasspathProperties(Properties props, String resourcePath) throws IOException {
         Map<String, String> map = ResourcesUtils.getProperty(resourcePath);
         props.putAll(map);
+    }
+
+    private void loadExternalConfigProperties(Properties props, String configName) throws IOException {
+        File configFile = new File(EXTERNAL_CONFIG_DIR, configName);
+        if (!configFile.isFile()) {
+            return;
+        }
+        Properties external = new Properties();
+        try (InputStream in = Files.newInputStream(configFile.toPath())) {
+            external.load(new InputStreamReader(in, StandardCharsets.UTF_8));
+        }
+        props.putAll(external);
     }
 
     private void overlaySystemProperties(Properties props) {

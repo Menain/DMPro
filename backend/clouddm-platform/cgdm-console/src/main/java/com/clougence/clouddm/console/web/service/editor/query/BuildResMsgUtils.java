@@ -176,6 +176,8 @@ public class BuildResMsgUtils {
         }
 
         dto.setScript(preStr + phase.getQuerySql().trim());
+        // 1-based position in the submitted script; the console heads each block with "【执行 SQL N】".
+        dto.setStatementSeq(ctx.getStatementSeq());
 
         if (phase.isHasRewrite()) {
             dto.setOriginal(phase.getOriginalScript().trim());
@@ -217,5 +219,45 @@ public class BuildResMsgUtils {
 
         dto.setEntities(Collections.singletonList(entity));
         return dto;
+    }
+
+    /**
+     * Per-statement outcome. The console renders these fields directly (sequence, cost, affected rows,
+     * error text) instead of parsing a sentence — message stays as the plain, untranslated fallback for
+     * clients that only read text (open API).
+     *
+     * @param affectedRows update count, null when the statement returned a result set
+     * @param error        failure text, null when the statement succeeded
+     */
+    public static WsQueryResult buildStatementMsg(WsRequestFO queryDTO, int seq, long costMs, Long affectedRows, String error) {
+        WsInfoResMsg dto = fillResult(new WsInfoResMsg(), WsResultType.Message, queryDTO);
+
+        WsInfoEntity entity = new WsInfoEntity();
+        entity.setTitle("");
+        entity.setMessage(error != null ? error : plainStatementSummary(costMs, affectedRows));
+        entity.setLevel(error == null ? MessageLevel.Info : MessageLevel.Error);
+        // stays Console: QueryApi.applyMessageResult filters open-API messages by mode, a new
+        // mode value would silently drop statement results from that channel.
+        entity.setMode(MessageMode.Console);
+        entity.setTimestamp(true);
+        entity.setStatementSuccess(error == null);
+        entity.setStatementSeq(seq);
+        entity.setCostMs(costMs);
+        entity.setAffectedRows(affectedRows);
+
+        dto.setEntities(Collections.singletonList(entity));
+        return dto;
+    }
+
+    /**
+     * Text form of a successful statement outcome for clients that read {@code message} only (open API).
+     * The console never shows this string — it lays the structured fields out itself.
+     */
+    private static String plainStatementSummary(long costMs, Long affectedRows) {
+        String cost = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_STATEMENT_COST_MESSAGE.name(), costMs);
+        if (affectedRows == null) {
+            return DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_STATEMENT_SUCCESS_MESSAGE.name(), cost);
+        }
+        return DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_STATEMENT_SUCCESS_ROWS_MESSAGE.name(), affectedRows, cost);
     }
 }

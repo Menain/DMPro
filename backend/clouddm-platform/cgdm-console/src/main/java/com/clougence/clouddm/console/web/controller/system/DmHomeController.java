@@ -16,10 +16,15 @@
 package com.clougence.clouddm.console.web.controller.system;
 
 import java.io.IOException;
+import java.sql.Connection;
 import java.util.*;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
+import javax.sql.DataSource;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
@@ -74,6 +79,7 @@ import com.clougence.clouddm.sdk.ui.menus.DsMenuType;
 import com.clougence.rdp.service.RdpOpAuditService;
 import com.clougence.rdp.service.model.CheckSubAccountMO;
 import com.clougence.rdp.service.model.LoginMO;
+import com.clougence.utils.ExceptionUtils;
 import com.clougence.utils.StringUtils;
 import com.clougence.utils.i18n.I18nUtils;
 
@@ -88,6 +94,10 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class DmHomeController {
 
+    private static final int HEALTHCHECK_DB_VALID_TIMEOUT_SECONDS = 2;
+
+    @Resource
+    private DataSource          dataSource;
     @Resource
     private DmAuthServiceForBiz authServiceForBiz;
     @Resource
@@ -113,8 +123,20 @@ public class DmHomeController {
 
     @RequestAuth(strategy = AuthStrategy.Ignore)
     @RequestMapping(value = "/healthcheck")
-    public String healthCheck() {
-        return "ok";
+    public ResponseEntity<String> healthCheck() {
+        if (isDatabaseUp()) {
+            return ResponseEntity.ok("ok");
+        }
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body("database unavailable");
+    }
+
+    private boolean isDatabaseUp() {
+        try (Connection connection = this.dataSource.getConnection()) {
+            return connection.isValid(HEALTHCHECK_DB_VALID_TIMEOUT_SECONDS);
+        } catch (Exception e) {
+            log.warn("Health check failed to reach metadata database. msg:{}", ExceptionUtils.getRootCauseMessage(e));
+            return false;
+        }
     }
 
     @RequestAuth(strategy = AuthStrategy.Ignore)

@@ -117,6 +117,12 @@ public class SessionAgent implements Session {
                 this.notifyService.finishForQuery(query, res, this.explicitTransaction || !this.session.isAutoCommit());
                 break;
             }
+            // 查询结果集：行数由 notifyService 暂存，最终在 Phase After / Message 时写入审计。
+            case ResultSet:
+            case ResultSetRows: {
+                this.notifyService.finishForQuery(query, res, this.explicitTransaction || !this.session.isAutoCommit());
+                break;
+            }
         }
     }
 

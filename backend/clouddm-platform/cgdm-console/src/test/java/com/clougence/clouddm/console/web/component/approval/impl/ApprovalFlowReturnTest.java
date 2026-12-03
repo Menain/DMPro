@@ -38,6 +38,7 @@ import com.clougence.clouddm.console.web.component.approval.model.ApprovalStageM
 import com.clougence.clouddm.console.web.component.cicd.ImSenderService;
 import com.clougence.clouddm.console.web.component.governance.GovReturnNotifyService;
 import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
+import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
 import com.clougence.clouddm.console.web.model.fo.ticket.RdpApprovalFO;
 import com.clougence.clouddm.console.web.model.vo.PrimaryUserVO;
 import com.clougence.clouddm.platform.dal.access.ApprovalDal;
@@ -315,6 +316,33 @@ public class ApprovalFlowReturnTest {
         // The assembly-level smoke test covers this.
         // Structural assertion: the method exists and is callable.
         assertNotNull(service);
+    }
+
+    // ==================== four-eyes ====================
+
+    @Test
+    public void approval_ownerIsApprover_rejected() {
+        long ticketId = 210L;
+        DmApprovalDO ticket = buildInternalTicket(ticketId, ApprovalStatus.WAIT_APPROVAL);
+        ticket.setOwnerUid(UID);
+        when(approvalMapper.queryById(ticketId)).thenReturn(ticket);
+
+        DmApprovalPersonDO person = new DmApprovalPersonDO();
+        person.setPersonUid(UID);
+        when(personMapper.queryByTicketBzId(ticket.getBizId())).thenReturn(List.of(person));
+
+        RdpApprovalFO fo = new RdpApprovalFO();
+        fo.setTicketId(ticketId);
+
+        try {
+            service.approvalTicket(PUID, UID, fo);
+            fail("expected the four-eyes rejection");
+        } catch (ErrorMessageException e) {
+            assertEquals(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_APPROVAL_SELF_APPROVAL_FORBIDDEN.name()),
+                e.getMessage());
+        }
+        verify(approvalMapper, never()).updateComment(anyLong(), anyString());
+        verify(approvalMapper, never()).updateStatusByEnum(anyLong(), any(), anyString());
     }
 
     // ==================== helpers ====================

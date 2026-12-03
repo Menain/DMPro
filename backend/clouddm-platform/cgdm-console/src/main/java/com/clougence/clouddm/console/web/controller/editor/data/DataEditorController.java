@@ -15,7 +15,7 @@
  */
 package com.clougence.clouddm.console.web.controller.editor.data;
 
-import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.DM_QUERY_CONSOLE;
+import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.DM_DS_MANAGE;
 
 import java.util.List;
 
@@ -65,7 +65,7 @@ public class DataEditorController {
     @Resource
     private DmAuthServiceForBiz dmAuthServiceForBiz;
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/fetchData", method = RequestMethod.POST)
     public ResWebData<?> fetchData(@Valid @RequestBody SelectDataFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -80,7 +80,7 @@ public class DataEditorController {
         return ResWebDataUtils.buildSuccess(vo);
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/fetchCount", method = RequestMethod.POST)
     public ResWebData<?> fetchCount(@Valid @RequestBody SelectCountFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -95,7 +95,7 @@ public class DataEditorController {
         return ResWebDataUtils.buildSuccess(res);
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/generateDml", method = RequestMethod.POST)
     public ResWebData<?> generateDml(@Valid @RequestBody GenerateDataFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -118,7 +118,7 @@ public class DataEditorController {
         }
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/saveData", method = RequestMethod.POST)
     public ResWebData<?> saveData(@Valid @RequestBody ExecuteSqlFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);

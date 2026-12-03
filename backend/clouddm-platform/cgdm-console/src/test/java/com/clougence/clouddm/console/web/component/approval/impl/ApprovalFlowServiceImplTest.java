@@ -96,13 +96,41 @@ public class ApprovalFlowServiceImplTest {
         DmApprovalDO releaseTicket = new DmApprovalDO(); releaseTicket.setId(11L); releaseTicket.setDeleted(false);
         releaseTicket.setApproBiz(ApprovalBiz.DM_PROD_RELEASE); releaseTicket.setTicketStatus(ApprovalStatus.WAIT_CONFIRM);
         when(approvalMapper.queryById(11L)).thenReturn(releaseTicket);
-        try { flowService.cancelTicket("primary", 11L, "cancel"); org.junit.Assert.fail("Release cancellation bypassed authority"); }
+        try { flowService.cancelTicket("primary", "applicant", 11L, "cancel"); org.junit.Assert.fail("Release cancellation bypassed authority"); }
         catch (com.clougence.clouddm.api.common.exception.ErrorMessageException expected) {
             assertEquals("GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY", expected.getErrorCode());
         }
         try { flowService.closeTicket(11L, "close", "primary", "applicant"); org.junit.Assert.fail("Release close bypassed authority"); }
         catch (com.clougence.clouddm.api.common.exception.ErrorMessageException expected) {
             assertEquals("GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY", expected.getErrorCode());
+        }
+        verifyNoInteractions(approvalStateService);
+        verify(processMapper, never()).listByTicketId(anyLong());
+    }
+
+    @Test
+    public void cancelTicket_nonOwnerNonApproverIsRejected() {
+        DmApprovalDO ticket = new DmApprovalDO();
+        ticket.setId(12L);
+        ticket.setDeleted(false);
+        ticket.setBizId("biz-12");
+        ticket.setOwnerUid("owner");
+        ticket.setPrimaryUid("primary");
+        ticket.setApproBiz(ApprovalBiz.DM_CHANGE);
+        ticket.setTicketStatus(ApprovalStatus.WAIT_APPROVAL);
+        when(approvalMapper.queryById(12L)).thenReturn(ticket);
+
+        DmAuthUserDO otherUser = new DmAuthUserDO();
+        otherUser.setUid("other-user");
+        otherUser.setAccountType(AccountType.SUB_ACCOUNT);
+        when(authUserMapper.queryByUid("other-user")).thenReturn(otherUser);
+        when(personMapper.queryByTicketBzId("biz-12")).thenReturn(Collections.emptyList());
+
+        try {
+            flowService.cancelTicket("primary", "other-user", 12L, "cancel");
+            org.junit.Assert.fail("non-owner cancel accepted");
+        } catch (com.clougence.clouddm.api.common.exception.ErrorMessageException expected) {
+            // expected: only owner / primary / maintainer / approver may terminate a ticket
         }
         verifyNoInteractions(approvalStateService);
         verify(processMapper, never()).listByTicketId(anyLong());

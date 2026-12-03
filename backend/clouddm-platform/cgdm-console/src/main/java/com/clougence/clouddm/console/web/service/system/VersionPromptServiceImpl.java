@@ -121,6 +121,10 @@ public class VersionPromptServiceImpl implements VersionPromptService, UnifiedPo
     }
 
     private void remoteGetDifference(boolean refresh) {
+        if (!this.config.isUpgradeEnabled()) {
+            log.info("Skip version check because clouddm.upgrade.enabled=false.");
+            return;
+        }
         if (this.versionCache.isEmpty() || refresh) {
             OkHttpClient client = new OkHttpClient();
             Request request = new Request.Builder().url(String.format(this.checkRemoteURL, currentVersion())).build();
@@ -155,6 +159,10 @@ public class VersionPromptServiceImpl implements VersionPromptService, UnifiedPo
 
     private Map<String, String> loadRemoteRelease(List<String> loadVersions) {
         Map<String, String> detailMap = new HashMap<>();
+
+        if (!this.config.isUpgradeEnabled()) {
+            return detailMap;
+        }
 
         MediaType JSON = MediaType.parse("application/json; charset=utf-8");
         RequestBody requestBody = RequestBody.create(JSON, JsonUtils.toJson(loadVersions));

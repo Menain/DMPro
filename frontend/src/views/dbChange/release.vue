@@ -1,6 +1,9 @@
 <template>
   <div class="page-shell db-change-release">
-    <TableListLayout :show-footer="false">
+    <div class="release-tab-bar">
+      <AppPageTabs :model-value="finishedTab" :tabs="finishedTabs" @change="handleFinishedTabChange" />
+    </div>
+    <TableListLayout>
       <template #left>
         <Select v-model="statusFilter" clearable :placeholder="$t('gov-release-filter-status')" style="width: 200px" @on-change="handleStatusChange">
           <Option v-for="status in statusOptions" :key="status" :value="status" :label="releaseStatusText(status)">
@@ -33,28 +36,59 @@
           </template>
         </Table>
       </template>
+      <template #page>
+        <Page
+          :total="totalCount"
+          :page-size="pageSize"
+          :model-value="currentPage"
+          show-total
+          show-sizer
+          show-elevator
+          :page-size-opts="[20, 50, 100]"
+          @on-change="handlePageChange"
+          @on-page-size-change="handlePageSizeChange"
+        />
+      </template>
     </TableListLayout>
   </div>
 </template>
 
 <script>
 import TableListLayout from '@/layout/TableListLayout';
+import AppPageTabs from '@/components/layout/AppPageTabs';
 import { RELEASE_STATUS_I18N_KEYS } from './govEventConstants';
+
+// 已完结 = 不再需要跟进：DONE / REJECTED / CANCELLED，以及整单退回的 RETURNED（等申请人重提，
+// 不在运维待办里）。PARTIAL_FAILED 可重试、其余状态在途，都留在未完结。
+const FINISHED_TAB = 'FINISHED';
+const UNFINISHED_TAB = 'UNFINISHED';
+const FINISHED_STATUSES = ['DONE', 'REJECTED', 'CANCELLED', 'RETURNED'];
+const UNFINISHED_STATUSES = ['APPROVING', 'APPROVED', 'EXECUTING', 'PAUSING', 'PAUSED', 'REVISING', 'PARTIAL_FAILED'];
 
 export default {
   name: 'DbChangeRelease',
-  components: { TableListLayout },
+  components: { TableListLayout, AppPageTabs },
   data() {
     return {
       releaseList: [],
       listLoading: false,
+      currentPage: 1,
+      pageSize: 20,
+      totalCount: 0,
       statusFilter: null,
-      timeFilter: 7
+      timeFilter: 7,
+      finishedTab: UNFINISHED_TAB,
+      finishedTabs: [
+        { name: UNFINISHED_TAB, label: this.$t('gov-release-tab-unfinished') },
+        { name: FINISHED_TAB, label: this.$t('gov-release-tab-finished') }
+      ]
     };
   },
   computed: {
+    // 状态下拉只列当前页所属的那一组，否则选中另一页的状态必然查不到数据。
     statusOptions() {
-      return Object.keys(RELEASE_STATUS_I18N_KEYS);
+      const group = this.finishedTab === FINISHED_TAB ? FINISHED_STATUSES : UNFINISHED_STATUSES;
+      return Object.keys(RELEASE_STATUS_I18N_KEYS).filter((status) => group.includes(status));
     },
     releaseColumns() {
       return [
@@ -75,19 +109,49 @@ export default {
       this.listLoading = true;
       try {
         const res = await this.$services.govReleaseList({
-          data: { status: this.statusFilter || undefined, days: this.timeFilter === null ? undefined : this.timeFilter, page: 1, size: 100 }
+          data: {
+            status: this.statusFilter || undefined,
+            days: this.timeFilter === null ? undefined : this.timeFilter,
+            finished: this.finishedTab === FINISHED_TAB,
+            page: this.currentPage,
+            size: this.pageSize
+          }
         });
         if (res.success) {
-          this.releaseList = res.data || [];
+          this.releaseList = res.data?.records || [];
+          this.totalCount = res.data?.total || 0;
         }
       } finally {
         this.listLoading = false;
       }
     },
     handleStatusChange() {
+      this.currentPage = 1;
+      this.loadReleases();
+    },
+    handlePageChange(page) {
+      this.currentPage = page;
+      this.loadReleases();
+    },
+    handlePageSizeChange(size) {
+      this.pageSize = size;
+      this.currentPage = 1;
+      this.loadReleases();
+    },
+    handleFinishedTabChange(name) {
+      if (this.finishedTab === name) {
+        return;
+      }
+      this.finishedTab = name;
+      // 跨页切换后原来的状态筛选可能不再属于该页，直接清空。
+      if (this.statusFilter && !this.statusOptions.includes(this.statusFilter)) {
+        this.statusFilter = null;
+      }
+      this.currentPage = 1;
       this.loadReleases();
     },
     handleTimeChange() {
+      this.currentPage = 1;
       this.loadReleases();
     },
     handleViewRelease(row) {
@@ -114,3 +178,19 @@ export default {
   }
 };
 </script>
+
+<style lang="less" scoped>
+.db-change-release {
+  .release-tab-bar {
+    padding: 0 20px;
+
+    @media (max-width: 1199px) {
+      padding: 0 16px;
+    }
+
+    @media (max-width: 899px) {
+      padding: 0 12px;
+    }
+  }
+}
+</style>

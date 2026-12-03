@@ -17,7 +17,7 @@ package com.clougence.clouddm.console.web.component.governance;
 
 import java.util.List;
 
-import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolItemVO;
+import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolAlignSqlVO;
 import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolRunDetailVO;
 import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolRunVO;
 
@@ -75,12 +75,31 @@ public interface SchemaPatrolService {
     List<GovPatrolRunVO> listRuns(int page, int size);
 
     /**
-     * Run detail: run summary + all diff items.
+     * Run detail: run summary plus one page of diff items.
+     * <p>
+     * Items are paged because a run across a large fleet can produce hundreds of
+     * thousands of rows, each carrying a detail JSON blob; loading them all made the
+     * detail dialog unresponsive.
+     *
+     * @param pairId optional db-mapping filter; null means every mapping in the run
      */
-    GovPatrolRunDetailVO runDetail(long runId);
+    GovPatrolRunDetailVO runDetail(long runId, int page, int size, Long pairId);
 
     /**
-     * Convenience accessor for controller tests (item list only).
+     * One page of diff items for a run, ordered by pair then table name.
+     *
+     * @param pairId optional db-mapping filter; null means every mapping in the run
      */
-    List<GovPatrolItemVO> listItems(long runId);
+    PatrolItemPage listItems(long runId, int page, int size, Long pairId);
+
+    /**
+     * Assemble the PRE→PROD alignment script for a run (or one of its db mappings).
+     * <p>
+     * Statements are ordered CREATE (prod-only tables) → ALTER (mismatched tables)
+     * → DROP (pre-only tables), so applying the script top to bottom aligns the PRE
+     * side to PROD without foreign-key ordering surprises in the common case.
+     *
+     * @param pairId optional db-mapping filter; null means every mapping in the run
+     */
+    GovPatrolAlignSqlVO buildAlignSql(long runId, Long pairId);
 }

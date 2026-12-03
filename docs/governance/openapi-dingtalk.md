@@ -1,12 +1,12 @@
 # 治理开放接口与钉钉对接指南
 
-> 适用于 P4（治理对外接口与钉钉对接）。本文档涵盖四个开放接口的请求/响应示例、AK/SK 签名调用方法、钉钉侧配置步骤，以及已知安全限制。
+> 适用于 P4（治理对外接口与钉钉对接）。本文档以四个常用接口（工单列表、工单语句、发布单详情、发布单退回）为例，说明请求/响应、AK/SK 签名调用方法、钉钉侧配置步骤及已知安全限制。
 >
-> **编排命令式端点**（审批通过/拒绝/撤销、执行触发、代提交/重提、发布单创建/重提/退回、工单详情）见 [`openapi-orchestration.md`](./openapi-orchestration.md)。
+> **完整端点清单（35 个路径 / 36 个路由）**、**编排命令式端点**（审批通过/拒绝/撤销、执行触发、代提交/重提、发布单创建/重提、工单详情等）以及钉钉台账连接器的 HMAC 认证见 [`openapi-orchestration.md`](./openapi-orchestration.md) §2；字段级参考见 [`openapi-reference.cn.md`](../reference/openapi-reference.cn.md)。
 
 ## 1. 接口总览
 
-所有接口位于 `POST /api/open/dbchange/*`，认证方式为 AK/SK 签名（由 `OpenApiSessionManager` 统一校验）。
+本文列出的 4 个接口均为 `POST /api/open/dbchange/*`，认证方式为 AK/SK 签名（由 `OpenApiSessionManager` 统一校验）。完整通道中 `GET /api/open/dbchange/ledger/list` 使用查询参数，且 `ledger/list`(GET/POST)与 `ledger/preview`(POST)还支持独立的钉钉连接器 HMAC-SHA256 认证，不适用下文的 AK/SK 签名规则。
 
 | 接口 | 路径 | 用途 |
 |---|---|---|
@@ -17,7 +17,7 @@
 
 ## 2. AK/SK 签名调用方法
 
-> **签名规则已于 2026-09-17 升级为 5 参数硬切**（D3 拍板，无存量调用方，无兼容分支）。
+> **签名规则已升级为 7 参数硬切**（线上 6 参数 + 服务端推导的 `HttpMethod`/`Path`；无兼容分支）。
 > 完整签名规则、错误码矩阵、body 摘要口径见 [`openapi-orchestration.md`](./openapi-orchestration.md) §3。
 
 ### 2.1 六个公共参数
@@ -38,7 +38,7 @@
 ### 2.2 签名流程
 
 1. 计算 `BodyDigest = SHA-256(原始请求体字节).hexLowerCase()`；空 body 用 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`。
-2. 构造待签名字符串：将 `AccessKeyId`、`BodyDigest`、`SignatureMethod`、`SignatureNonce`、`Timestamp` 五个参数（不含 `Signature` 本身）按 key 字典序排序，对每个 key 和 value 做 percent-encoding（`+`→`%20`、`*`→`%2A`、`%7E`→`~`），用 `&` 连接。
+2. 构造待签名字符串：将 `AccessKeyId`、`BodyDigest`、`SignatureMethod`、`SignatureNonce`、`Timestamp`，以及实际请求方法 `HttpMethod`（如 `POST`）与实际请求路径 `Path`（如 `/api/open/dbchange/tickets`）共七个参数（不含 `Signature` 本身）按 key 字典序排序，对每个 key 和 value 做 percent-encoding（`+`→`%20`、`*`→`%2A`、`%7E`→`~`），用 `&` 连接。`HttpMethod`/`Path` 不随请求发送，仅在签名时参与计算。
 3. 使用用户的 Secret Key（SK）对待签名字符串做 HMAC-SHA1 计算，结果 Base64 编码，作为 `Signature`。
 
 ### 2.3 伪代码示例（Java）
@@ -58,10 +58,15 @@ public class OpenApiSigner {
         String signatureMethod = "HmacSHA1";
         String timestamp = String.valueOf(System.currentTimeMillis());
         String bodyDigest = sha256Hex(body);
+        String httpMethod = "POST";
+        String path = "/api/open/dbchange/tickets";
 
-        // Build sorted percent-encoded param string (exclude Signature itself)
+        // Build sorted percent-encoded param string (exclude Signature itself);
+        // HttpMethod/Path are derived from the real request and signed, not sent.
         String params = "AccessKeyId=" + encode(accessKeyId)
             + "&BodyDigest=" + encode(bodyDigest)
+            + "&HttpMethod=" + encode(httpMethod)
+            + "&Path=" + encode(path)
             + "&SignatureMethod=" + encode(signatureMethod)
             + "&SignatureNonce=" + encode(signatureNonce)
             + "&Timestamp=" + encode(timestamp);
@@ -74,8 +79,8 @@ public class OpenApiSigner {
         // Base64
         String signature = Base64.getEncoder().encodeToString(rawHmac);
 
-        // Build final URL
-        return "https://your-host/api/open/dbchange/tickets"
+        // Build final URL (HttpMethod/Path are not sent)
+        return "https://your-host" + path
             + "?AccessKeyId=" + encode(accessKeyId)
             + "&SignatureMethod=" + encode(signatureMethod)
             + "&SignatureNonce=" + encode(signatureNonce)
@@ -272,7 +277,7 @@ POST /api/open/dbchange/releases/return
 ```
 
 > `releaseId` 与 `releaseNo` 二选一（`releaseId` 为数字 ID，`releaseNo` 为发布单号字符串）；`reason` **必填**。
-> **幂等**：仅 `APPROVING` / `APPROVED` 状态可退回 → `RETURNED`；`RETURNED` 或终态（DONE/REJECTED/CANCELLED）发布单 → `GOV_RELEASE_RETURN_INVALID_STATUS` 错误，零副作用。
+> **幂等**：仅 `APPROVING` / `APPROVED` 状态可退回 → `RETURNED`；`RETURNED` 或终态（DONE/REJECTED/CANCELLED）发布单 → `GOV_RELEASE_RETURN_INVALID_STATUS` 错误，零副作用。即使状态仍为 `APPROVING`/`APPROVED`，只要该发布单已有执行历史（曾启动执行或存在执行事实），也拒绝退回并返回 `GOV_OPEN_RELEASE_TERMINATION_INVALID`，避免通过退回释放已被执行的来源工单。
 > **租户**：跨租户发布单 → "Release not found"（存在性不泄露）。
 
 **响应：**
@@ -337,8 +342,9 @@ POST /api/open/dbchange/releases/return
 | 限制 | 说明 | 建议 |
 |---|---|---|
 | **无限流** | 平台无内置限流机制，`/api/open/*` 路径无请求频率限制 | 建议在网关/SLB 层对 `/api/open/dbchange/*` 配置 IP+AK 维度的限流（如 100 req/min），防止钉钉重试风暴或恶意调用 |
-| **Nonce 不去重** | `SignatureNonce` 参数虽要求唯一，但服务端无去重缓存 | 重放窗口由 `Timestamp` ±5 分钟校验 + 状态前置守卫兜底（命令重放因状态已迁移被拒）；如需更强防护，建议引入 Redis nonce 去重 |
-| **签名覆盖 body 摘要** | 自 2026-09-17 起，签名覆盖 5 参数（含 `Timestamp` + `BodyDigest`），请求体经 SHA-256 摘要纳入签名，body 篡改可被检测 | 旧 3 参数签名（不含 Timestamp/BodyDigest）一律拒绝（硬切）；详见 [`openapi-orchestration.md`](./openapi-orchestration.md) §3 |
+| **Nonce 去重** | 服务端已按 `AK + SignatureNonce` 在 ±5 分钟窗口内去重，重复 nonce 按重放拒绝（HTTP 497） | 单节点内存去重；多控制台节点部署需替换为 Redis/DB 共享存储以获得跨节点防护 |
+| **签名覆盖方法与路径** | 签名集合包含服务端从真实请求推导的 `HttpMethod`/`Path`，签名不能换端点或方法重放 | 客户端必须按实际发出的方法与路径参与签名；未绑定方法/路径的旧签名一律拒绝（硬切） |
+| **签名覆盖 body 摘要** | 签名覆盖线上 5 参数（含 `Timestamp` + `BodyDigest`）及服务端推导的 `HttpMethod`/`Path`，请求体经 SHA-256 摘要纳入签名，body 篡改或换端点重放可被检测 | 旧 3 参数签名（不含 Timestamp/BodyDigest）与未绑定方法/路径的签名一律拒绝（硬切）；详见 [`openapi-orchestration.md`](./openapi-orchestration.md) §3 |
 | **无操作审计** | openapi 读接口不写操作审计日志（与既有 openapi 惯例一致） | 每个接口入口有结构化 `log.info` 记录调用者、端点、参数、结果计数；命令端点（approve/reject/...）的审计走治理事件表（operator uid + via + 元数据） |
 
 ## 6. 运维建议

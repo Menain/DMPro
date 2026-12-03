@@ -68,6 +68,31 @@ public class OidcApiPhoneClaimTest {
     }
 
     @Test
+    public void pictureClaimIsPassedThroughAsAvatar() {
+        UserData data = decode("{\"sub\":\"uid-1\",\"picture\":\"https://img.example.com/a.png\"}");
+        assertEquals("https://img.example.com/a.png", data.getAvatar());
+    }
+
+    @Test
+    public void missingPictureClaimYieldsNullAvatar() {
+        UserData data = decode("{\"sub\":\"uid-1\"}");
+        assertNull(data.getAvatar());
+    }
+
+    @Test
+    public void casdoorDingtalkAvatarFieldIsUsedAsFallback() {
+        UserData data = decode("{\"sub\":\"uid-1\",\"oauth_DingTalk_avatarUrl\":\"https://img.example.com/ding.png\"}");
+        assertEquals("https://img.example.com/ding.png", data.getAvatar());
+    }
+
+    @Test
+    public void standardPictureWinsOverCasdoorFallback() {
+        UserData data = decode("{\"sub\":\"uid-1\",\"picture\":\"https://img.example.com/p.png\","
+                               + "\"oauth_DingTalk_avatarUrl\":\"https://img.example.com/ding.png\"}");
+        assertEquals("https://img.example.com/p.png", data.getAvatar());
+    }
+
+    @Test
     public void dingtalkUserIdComesFromAccessToken() {
         UserData data = decode("{\"sub\":\"uid-1\"}");
         Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();

@@ -62,6 +62,10 @@ public class InstallationReportStarter implements UnifiedPostConstruct {
     }
 
     private void reportIfNecessary() {
+        if (!this.config.isReportEnabled()) {
+            log.info("Skip installation report because clouddm.report.enabled=false.");
+            return;
+        }
         String version = GlobalConfUtils.getAppVersion();
         if (GlobalConfUtils.UNKNOWN_VERSION.equals(version)) {
             log.warn("Skip installation report because CloudDM version is unknown.");

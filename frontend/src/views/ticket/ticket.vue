@@ -270,7 +270,7 @@ export default {
     });
     window.addEventListener('resize', this.handleWindowResize);
   },
-  beforeDestroy() {
+  beforeUnmount() {
     clearTimeout(this.previewTimer);
     window.removeEventListener('resize', this.handleWindowResize);
   },

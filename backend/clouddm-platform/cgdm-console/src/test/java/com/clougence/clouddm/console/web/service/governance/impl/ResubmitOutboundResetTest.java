@@ -198,6 +198,7 @@ public class ResubmitOutboundResetTest {
         when(diffService.diff(any())).thenReturn(PrecheckConclusion.pass());
 
         ReflectionTestUtils.setField(releaseService, "prodReleaseDal", prodReleaseDal);
+        ReflectionTestUtils.setField(releaseService, "ledgerExclusionMapper", mock(com.clougence.clouddm.platform.dal.mapper.prodrelease.DmGovLedgerExclusionMapper.class));
         ReflectionTestUtils.setField(releaseService, "dbChangeEventDal", dbChangeEventDal);
         ReflectionTestUtils.setField(releaseService, "ticketDbStmtDal", ticketDbStmtDal);
         ReflectionTestUtils.setField(releaseService, "approvalDal", approvalDal);

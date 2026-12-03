@@ -110,7 +110,7 @@ public interface SecAuthCategory {
     String CAT_RDP_DB_CHANGE_GOVERN      = "CAT_RDP_DB_CHANGE_GOVERN";
 
     // ----------------------------------------------------
-    // Ops & Diagnostics (session management, reserved for lock/space analysis)
+    // Ops & Diagnostics (lock-free DDL execution; session/lock/space diagnostics are login-only)
     // ----------------------------------------------------
     @AuthCategory(order = 9, i18nKey = SecAuthI18nKeys.CAT_KEY_DM_OPS)
     String CAT_DM_OPS                    = "CAT_DM_OPS";

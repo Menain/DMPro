@@ -34,6 +34,7 @@ import com.clougence.clouddm.console.web.component.config.UserConfigService;
 import com.clougence.clouddm.console.web.constants.CheckSubAccountType;
 import com.clougence.clouddm.console.web.constants.MfaAccountType;
 import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
+import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
 import com.clougence.clouddm.console.web.global.i18n.I18nRdpMsgKeys;
 import com.clougence.clouddm.console.web.model.fo.*;
 import com.clougence.clouddm.console.web.model.fo.role.UpdateUserRoleFO;
@@ -48,6 +49,7 @@ import com.clougence.clouddm.console.web.service.auth.RdpUserService;
 import com.clougence.clouddm.console.web.service.login.LoginMFAService;
 import com.clougence.clouddm.console.web.util.RdpAuthUtils;
 import com.clougence.clouddm.console.web.util.RdpConvertUtils;
+import com.clougence.clouddm.platform.dal.access.ApprovalDal;
 import com.clougence.clouddm.platform.dal.access.AuthDal;
 import com.clougence.clouddm.platform.dal.access.NamingDao;
 import com.clougence.clouddm.platform.dal.access.SystemDal;
@@ -78,6 +80,8 @@ import lombok.extern.slf4j.Slf4j;
 public class RdpUserServiceImpl implements RdpUserService, DmUserService {
     @Resource
     private AuthDal                authDal;
+    @Resource
+    private ApprovalDal            approvalDal;
     @Resource
     private RdpRoleService         rdpRoleService;
     @Resource
@@ -943,6 +947,9 @@ public class RdpUserServiceImpl implements RdpUserService, DmUserService {
     @Override
     public ResWebData<Boolean> deleteSubAccount(String puid, DeleteSubAccountFO fo) {
         DmAuthUserDO userDO = this.authDal.userMapper().queryBySubAccount(fo.getAccount());
+        if (userDO != null && this.approvalDal.approvalMapper().countActiveByOwnerUid(userDO.getUid()) > 0) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_USER_DELETE_HAS_ACTIVE_TICKETS.name()));
+        }
         rdpVerifyService.dropUserVerify(userDO.getUid());
         authDal.userMapper().deleteById(userDO.getId());
         authDal.resMapper().deleteByUser(userDO.getUid());

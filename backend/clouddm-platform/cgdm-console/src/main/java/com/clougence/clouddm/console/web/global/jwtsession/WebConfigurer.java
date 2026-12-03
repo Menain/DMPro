@@ -15,6 +15,7 @@
  */
 package com.clougence.clouddm.console.web.global.jwtsession;
 
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -108,7 +109,8 @@ public class WebConfigurer implements WebMvcConfigurer, WebSocketConfigurer {
     }
 
     @Bean
-    public FilterRegistrationBean<OpenApiBodyCachingFilter> dmOpenApiBodyCachingFilterRegistration(OpenApiBodyCachingFilter filter) {
+    public FilterRegistrationBean<OpenApiBodyCachingFilter> dmOpenApiBodyCachingFilterRegistration(
+            @Qualifier("dmOpenApiBodyCachingFilter") OpenApiBodyCachingFilter filter) {
         FilterRegistrationBean<OpenApiBodyCachingFilter> registration = new FilterRegistrationBean<>(filter);
         registration.addUrlPatterns(DmControllerUrlPrefix.OPEN_API_PREFIX + "/*");
         // Highest precedence so the body is cached before any other filter/interceptor
@@ -120,6 +122,20 @@ public class WebConfigurer implements WebMvcConfigurer, WebSocketConfigurer {
     @Bean
     public McpSessionManager dmMcpSessionManager() {
         return new McpSessionManager(DmControllerUrlPrefix.DM_MCP_API_PREFIX);
+    }
+
+    @Bean
+    public OpenApiBodyCachingFilter dmMcpBodyCachingFilter() {
+        return new OpenApiBodyCachingFilter(DmControllerUrlPrefix.DM_MCP_API_PREFIX);
+    }
+
+    @Bean
+    public FilterRegistrationBean<OpenApiBodyCachingFilter> dmMcpBodyCachingFilterRegistration(
+            @Qualifier("dmMcpBodyCachingFilter") OpenApiBodyCachingFilter dmMcpBodyCachingFilter) {
+        FilterRegistrationBean<OpenApiBodyCachingFilter> registration = new FilterRegistrationBean<>(dmMcpBodyCachingFilter);
+        registration.addUrlPatterns(DmControllerUrlPrefix.DM_MCP_API_PREFIX + "/*");
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE);
+        return registration;
     }
 
     @Bean

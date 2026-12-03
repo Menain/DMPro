@@ -15,7 +15,7 @@
  */
 package com.clougence.clouddm.console.web.controller.editor.table;
 
-import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.DM_QUERY_CONSOLE;
+import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.DM_DS_MANAGE;
 
 import java.util.List;
 
@@ -65,7 +65,7 @@ public class TableEditorController {
     @Resource
     private DmAuthServiceForBiz  dmAuthServiceForBiz;
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/editorDef", method = RequestMethod.POST)
     public ResWebData<?> editorDef(@Valid @RequestBody EditorDefFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -78,7 +78,7 @@ public class TableEditorController {
         return ResWebDataUtils.buildSuccess(form);
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/initEditor", method = RequestMethod.POST)
     public ResWebData<?> initEditor(@Valid @RequestBody EditorInitFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -93,7 +93,7 @@ public class TableEditorController {
         return ResWebDataUtils.buildSuccess(uiData);
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/generateScript", method = RequestMethod.POST)
     public ResWebData<?> generateScript(@Valid @RequestBody EditorGenFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -116,7 +116,7 @@ public class TableEditorController {
         }
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/scriptExecute", method = RequestMethod.POST)
     public ResWebData<?> scriptExecute(@Valid @RequestBody EditorExecFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -131,7 +131,7 @@ public class TableEditorController {
         return ResWebDataUtils.buildSuccess(dtoList);
     }
 
-    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestAuth(DM_DS_MANAGE)
     @RequestMapping(value = "/fetchReferencedColumns", method = RequestMethod.POST)
     public ResWebData<?> fetchReferencedColumns(@Valid @RequestBody EditorReferencedFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);

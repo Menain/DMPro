@@ -34,12 +34,16 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.clougence.clouddm.api.common.boot.UnifiedPostConstruct;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
+import com.clougence.clouddm.console.web.component.governance.PatrolItemPage;
 import com.clougence.clouddm.console.web.component.governance.ReleaseSchemaPrecheckService;
+import com.clougence.clouddm.console.web.component.governance.SchemaAlignSqlBuilder;
 import com.clougence.clouddm.console.web.component.governance.SchemaDriftDetailDiffer;
 import com.clougence.clouddm.console.web.component.governance.SchemaFingerprintUtils;
 import com.clougence.clouddm.console.web.component.governance.SchemaPatrolService;
+import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolAlignSqlVO;
 import com.clougence.clouddm.console.web.component.schema.DsSchemaService;
 import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolItemVO;
+import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolPairVO;
 import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolRunDetailVO;
 import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolRunVO;
 import com.clougence.clouddm.platform.dal.access.DataSourceDal;
@@ -64,6 +68,8 @@ import com.clougence.clouddm.sdk.execute.meta.DsElement;
 import com.clougence.schema.umi.special.rdb.RdbTable;
 import com.clougence.schema.umi.struts.UmiTypes;
 import com.clougence.schema.umi.struts.Value;
+import com.clougence.utils.ExceptionUtils;
+import com.clougence.utils.StringUtils;
 import com.clougence.utils.ThreadUtils;
 
 import jakarta.annotation.Resource;
@@ -263,20 +269,24 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
     }
 
     @Override
-    public GovPatrolRunDetailVO runDetail(long runId) {
+    public GovPatrolRunDetailVO runDetail(long runId, int page, int size, Long pairId) {
         DmGovSchemaPatrolRunDO run = govSchemaPatrolDal.runMapper().queryById(runId);
         if (run == null) {
             return null;
         }
         GovPatrolRunDetailVO detail = new GovPatrolRunDetailVO();
         detail.setRun(toRunVO(run));
-        detail.setItems(listItems(runId));
+        detail.setPairs(toPairVOs(govSchemaPatrolDal.itemMapper().queryPairsByRunId(runId)));
+        PatrolItemPage pageResult = listItems(runId, page, size, pairId);
+        detail.setItems(pageResult.getRecords());
+        detail.setTotal(pageResult.getTotal());
         return detail;
     }
 
     @Override
-    public List<GovPatrolItemVO> listItems(long runId) {
-        List<DmGovSchemaPatrolItemDO> items = govSchemaPatrolDal.itemMapper().queryByRunId(runId);
+    public PatrolItemPage listItems(long runId, int page, int size, Long pairId) {
+        List<DmGovSchemaPatrolItemDO> items = govSchemaPatrolDal.itemMapper()
+            .queryByRunIdPage(runId, pairId, (page - 1) * size, size);
         List<GovPatrolItemVO> result = new ArrayList<>();
         for (DmGovSchemaPatrolItemDO item : items) {
             GovPatrolItemVO vo = new GovPatrolItemVO();
@@ -288,6 +298,57 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
             vo.setExplainClass(item.getExplainClass());
             vo.setExplainRef(item.getExplainRef());
             vo.setDetailJson(item.getDetailJson());
+            result.add(vo);
+        }
+        PatrolItemPage resultPage = new PatrolItemPage();
+        resultPage.setRecords(result);
+        resultPage.setTotal(govSchemaPatrolDal.itemMapper().countByRunId(runId, pairId));
+        return resultPage;
+    }
+
+    @Override
+    public GovPatrolAlignSqlVO buildAlignSql(long runId, Long pairId) {
+        List<DmGovSchemaPatrolItemDO> rows = govSchemaPatrolDal.itemMapper().queryAlignSql(runId, pairId);
+
+        GovPatrolAlignSqlVO vo = new GovPatrolAlignSqlVO();
+        List<String> unsupported = new ArrayList<>();
+        StringBuilder script = new StringBuilder();
+        script.append("-- CloudDM schema alignment script\n");
+        script.append("-- run: ").append(runId).append('\n');
+        script.append("-- target: align PRE (预发) to PROD (生产)\n");
+        script.append("-- order: CREATE (prod-only) -> ALTER (mismatch) -> DROP (pre-only)\n\n");
+
+        int tableCount = 0;
+        String currentPair = null;
+        for (DmGovSchemaPatrolItemDO row : rows) {
+            if (StringUtils.isBlank(row.getDdlSql())) {
+                unsupported.add(row.getPairId() + ":" + row.getTableName());
+                continue;
+            }
+            String pairLabel = row.getPairId() + " (" + row.getPreDbName() + " -> " + row.getProdDbName() + ")";
+            if (!pairLabel.equals(currentPair)) {
+                currentPair = pairLabel;
+                script.append("-- ===== pair ").append(pairLabel).append(" =====\n\n");
+            }
+            script.append("-- [").append(row.getDiffClass()).append("] ").append(row.getTableName()).append('\n');
+            script.append(row.getDdlSql()).append("\n\n");
+            tableCount++;
+        }
+
+        vo.setSql(script.toString());
+        vo.setTableCount(tableCount);
+        vo.setUnsupportedCount(unsupported.size());
+        vo.setUnsupportedTables(unsupported);
+        return vo;
+    }
+
+    private static List<GovPatrolPairVO> toPairVOs(List<DmGovSchemaPatrolItemDO> rows) {
+        List<GovPatrolPairVO> result = new ArrayList<>();
+        for (DmGovSchemaPatrolItemDO row : rows) {
+            GovPatrolPairVO vo = new GovPatrolPairVO();
+            vo.setPairId(row.getPairId());
+            vo.setPreDbName(row.getPreDbName());
+            vo.setProdDbName(row.getProdDbName());
             result.add(vo);
         }
         return result;
@@ -445,12 +506,14 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         for (String table : onlyPre) {
             String detail = SchemaDriftDetailDiffer.onlyOneSideJson(true, false);
             ExplainResult explain = classifyExplain(table, DIFF_ONLY_PRE, ctx);
-            items.add(buildItem(runId, pair, table, DIFF_ONLY_PRE, explain, detail));
+            items.add(buildItem(runId, pair, table, DIFF_ONLY_PRE, explain, detail, SchemaAlignSqlBuilder.buildOnlyPre(table)));
         }
         for (String table : onlyProd) {
+            if (isCancelRequested(runId)) break;
             String detail = SchemaDriftDetailDiffer.onlyOneSideJson(false, true);
             ExplainResult explain = classifyExplain(table, DIFF_ONLY_PROD, ctx);
-            items.add(buildItem(runId, pair, table, DIFF_ONLY_PROD, explain, detail));
+            String ddlSql = buildOnlyProdSql(prodDsDO, prodLevelsParam, table);
+            items.add(buildItem(runId, pair, table, DIFF_ONLY_PROD, explain, detail, ddlSql));
         }
 
         // Common tables (MISMATCH check): two live structure fetches per table —
@@ -481,7 +544,8 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
                 String prodJson = prodTable != null ? SchemaFingerprintUtils.canonicalJson(prodTable) : null;
                 String detail = SchemaDriftDetailDiffer.diffTableJson(preJson, prodJson);
                 ExplainResult explain = classifyExplain(table, DIFF_MISMATCH, ctx);
-                items.add(buildItem(runId, pair, table, DIFF_MISMATCH, explain, detail));
+                String ddlSql = SchemaAlignSqlBuilder.buildMismatch(preTable, prodTable);
+                items.add(buildItem(runId, pair, table, DIFF_MISMATCH, explain, detail, ddlSql));
             }
             compared++;
         }
@@ -658,7 +722,7 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
     }
 
     private DmGovSchemaPatrolItemDO buildItem(long runId, DmDbPairDO pair, String tableName,
-                                               String diffClass, ExplainResult explain, String detailJson) {
+                                               String diffClass, ExplainResult explain, String detailJson, String ddlSql) {
         DmGovSchemaPatrolItemDO item = new DmGovSchemaPatrolItemDO();
         item.setRunId(runId);
         item.setPairId(pair.getId());
@@ -671,7 +735,21 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         item.setExplainClass(explain.explainClass);
         item.setExplainRef(explain.ref);
         item.setDetailJson(detailJson);
+        item.setDdlSql(ddlSql);
         return item;
+    }
+
+    /**
+     * PROD-only table: fetch its structure once to emit the CREATE TABLE. A fetch
+     * failure is not fatal — the diff item is still reported, only without SQL.
+     */
+    private String buildOnlyProdSql(DmDsDO prodDsDO, Map<UmiTypes, Object> prodLevelsParam, String table) {
+        try {
+            return SchemaAlignSqlBuilder.buildOnlyProd(fetchTable(prodDsDO, prodLevelsParam, table));
+        } catch (Exception e) {
+            log.warn("[SchemaPatrol] Failed to build create SQL for table {}, msg={}", table, ExceptionUtils.getRootCauseMessage(e));
+            return null;
+        }
     }
 
     private <T> T fetchConfig(String key, Class<T> type, T defaultValue) {

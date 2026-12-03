@@ -38,7 +38,6 @@ import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.console.web.component.approval.ApprovalFlowService;
 import com.clougence.clouddm.console.web.component.approval.ApprovalService;
 import com.clougence.clouddm.console.web.component.approval.ApprovalStateService;
-import com.clougence.clouddm.console.web.component.approval.model.ApprovalMO;
 import com.clougence.clouddm.console.web.component.approval.schedule.ApprovalTaskScheduler;
 import com.clougence.clouddm.console.web.component.execute.AutoExecService;
 import com.clougence.clouddm.console.web.component.governance.SchemaSnapshotService;
@@ -58,38 +57,28 @@ import com.clougence.clouddm.platform.dal.mapper.auth.DmAuthRoleMapper;
 import com.clougence.clouddm.platform.dal.mapper.auth.DmAuthUserMapper;
 import com.clougence.clouddm.platform.dal.mapper.execution.DmExecAutoJobMapper;
 import com.clougence.clouddm.platform.dal.mapper.execution.DmExecAutoTaskMapper;
-import com.clougence.clouddm.platform.dal.mapper.govticket.DmTicketDbStmtMapper;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
 import com.clougence.clouddm.platform.dal.model.auth.AccountType;
 import com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO;
 import com.clougence.clouddm.platform.dal.model.execution.AutoExecType;
-import com.clougence.clouddm.platform.dal.model.govticket.DmTicketDbStmtDO;
-import com.clougence.utils.JsonUtils;
 
 /**
- * B7 N3 (裁决 #17, design §13 "SPECIFY_TIME + 分段组 → v1 确认拒绝引导"): the confirm-entry guard
- * pins. A segmented group (plan carrying a GHOST ∨ DML_BATCH routed segment) cannot honor
- * scheduled execution — the group job's schedule_time only defers the AUTOEXEC part while the
- * routed segments execute through AsyncTasks with NO scheduling carrier — so the confirm is
- * rejected SYNCHRONOUSLY (the ticket stays WAIT_CONFIRM, the operator re-picks IMMEDIATE or
- * MANUAL_EXEC) with GOV_TICKET_V2_DML_BATCH_SCHEDULE_UNSUPPORTED.
+ * Scheduled execution (SPECIFY_TIME) is removed: execution is triggered by the external execute
+ * command or by an operator choosing immediate execution. A new SPECIFY_TIME confirm is rejected
+ * SYNCHRONOUSLY at the entry (both the human and SYSTEM copies — 双副本同改契约), the ticket stays
+ * WAIT_CONFIRM, and the operator re-picks IMMEDIATE or MANUAL_EXEC.
  * <p>
- * Preserved faces (the N0 pins' territory, re-asserted here at the confirm ENTRY level):
- * pure-normal groups keep the scheduled semantics byte-identical; MANUAL_EXEC builds no executor
- * and is never guarded; a REFUSE carrying a stale SPECIFY_TIME config is never blocked; legacy
- * tickets (no ticketInfo.ticketType) skip the group read entirely (zero extra queries); the
- * SYSTEM copy (open command execute / auto-advance entry) carries the identical guard — 双副本
- * 同改契约. Discipline: JUnit4 + handwritten mocks + ReflectionTestUtils (the
- * ProdDmlConfirmV2DispatchTest harness pattern — that frozen N0 suite stays zero-change).
+ * Preserved faces: IMMEDIATE proceeds unchanged; MANUAL_EXEC builds no executor and terminates the
+ * ticket; a REFUSE carrying a stale SPECIFY_TIME config is never blocked. Historical SPECIFY_TIME
+ * jobs already in {@code dm_exec_auto_job} are drained by the dispatcher and are not covered here.
  */
-public class ProdDmlScheduleGuardTest {
+public class ScheduledExecutionDisabledTest {
 
     private ApprovalControlServiceImpl service;
 
     private DmApprovalMapper         approvalMapper;
-    private DmTicketDbStmtMapper     stmtMapper;
     private ApprovalStateService     approvalStateService;
     private ApprovalFlowService      approvalFlowService;
     private ApprovalTaskScheduler    approvalTaskScheduler;
@@ -99,17 +88,6 @@ public class ProdDmlScheduleGuardTest {
     private static final String PUID      = "puid-001";
     private static final String UID       = "uid-001";
     private static final long   BIND_DS   = 20L;
-
-    /** the DML_BATCH plan carrier (isSegmentedPlan = hasRoutedSegment → true). */
-    private static final String SEGMENTED_PRECHECK =
-        "{\"checkStatus\":\"PASS\",\"changeType\":\"DML\",\"segments\":["
-            + "{\"segIdx\":1,\"type\":\"DML_BATCH\",\"stmtIndex\":1,\"table\":\"t_order\","
-            + "\"estimatedRows\":5000000,\"idempotent\":true,"
-            + "\"sql\":\"DELETE FROM t_order WHERE status = 0\","
-            + "\"batchKey\":{\"column\":\"id\",\"keyType\":\"INT\"}}]}";
-
-    private static final String PLAIN_PRECHECK =
-        "{\"checkStatus\":\"PASS\",\"changeType\":\"DML\"}";
 
     private DmApprovalDO rdpTicket;
     private DmApprovalDO dmTicket;
@@ -136,8 +114,6 @@ public class ProdDmlScheduleGuardTest {
         when(authDal.userMapper()).thenReturn(userMapper);
         when(authDal.roleMapper()).thenReturn(mock(DmAuthRoleMapper.class));
         TicketDbStmtDal ticketDbStmtDal = mock(TicketDbStmtDal.class);
-        stmtMapper = mock(DmTicketDbStmtMapper.class);
-        when(ticketDbStmtDal.stmtMapper()).thenReturn(stmtMapper);
         approvalStateService = mock(ApprovalStateService.class);
         approvalFlowService = mock(ApprovalFlowService.class);
         approvalTaskScheduler = mock(ApprovalTaskScheduler.class);
@@ -166,7 +142,6 @@ public class ProdDmlScheduleGuardTest {
 
         rdpTicket = ticket();
         dmTicket = ticket();
-        dmTicket.setTicketInfo(v2TicketInfo("PROD_DML"));
         when(approvalMapper.queryById(TICKET_ID)).thenReturn(rdpTicket);
         when(approvalMapper.queryByBizId(BIZ_ID)).thenReturn(dmTicket);
         when(approvalMapper.selectByIdForUpdate(TICKET_ID)).thenReturn(rdpTicket);
@@ -187,25 +162,6 @@ public class ProdDmlScheduleGuardTest {
         return t;
     }
 
-    private static String v2TicketInfo(String ticketType) {
-        ApprovalMO mo = new ApprovalMO();
-        mo.setTicketType(ticketType);
-        return JsonUtils.toJson(mo);
-    }
-
-    private static DmTicketDbStmtDO group(long id, String precheckResult) {
-        DmTicketDbStmtDO group = new DmTicketDbStmtDO();
-        group.setId(id);
-        group.setTicketId(TICKET_ID);
-        group.setPairId(300L);
-        group.setDsId(BIND_DS);
-        group.setDbName("db");
-        group.setSqlContent("DELETE FROM t_order WHERE status = 0;");
-        group.setPrecheckResult(precheckResult);
-        group.setExecStatus("PENDING");
-        return group;
-    }
-
     private DmConfirmTicketFO confirmFo(AutoExecType execType) {
         DmAutoExecConfigFO config = new DmAutoExecConfigFO();
         config.setAutoExecType(execType);
@@ -220,21 +176,27 @@ public class ProdDmlScheduleGuardTest {
         return fo;
     }
 
-    private static String scheduleUnsupportedMessage() {
-        return DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_DML_BATCH_SCHEDULE_UNSUPPORTED.name());
+    private static DmAutoExecConfigFO systemConfig(AutoExecType execType) {
+        DmAutoExecConfigFO config = new DmAutoExecConfigFO();
+        config.setAutoExecType(execType);
+        config.setEnableTransactional(false);
+        config.setExecTime(execType == AutoExecType.SPECIFY_TIME ? System.currentTimeMillis() + 3600_000L : null);
+        return config;
+    }
+
+    private static String scheduleDisabledMessage() {
+        return DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_SCHEDULE_EXECUTION_DISABLED.name());
     }
 
     // ==================== human confirm entry ====================
 
     @Test
-    public void confirm_specifyTime_segmentedGroup_rejected_ticketStaysWaitConfirm() {
-        when(stmtMapper.queryByTicketId(TICKET_ID)).thenReturn(List.of(group(11L, SEGMENTED_PRECHECK)));
-
+    public void confirm_specifyTime_rejected_ticketStaysWaitConfirm() {
         try {
             service.confirmTicket(PUID, TICKET_ID, confirmFo(AutoExecType.SPECIFY_TIME));
-            fail("expected the SPECIFY_TIME + segmented-group rejection (裁决 #17)");
+            fail("expected the scheduled-execution rejection");
         } catch (ErrorMessageException expected) {
-            assertEquals(scheduleUnsupportedMessage(), expected.getMessage());
+            assertEquals(scheduleDisabledMessage(), expected.getMessage());
         }
         // the rejection is synchronous and PRE-transition: no status write, no control task
         verify(approvalMapper, never()).updateStatusByEnum(anyLong(), any(), anyString());
@@ -243,35 +205,7 @@ public class ProdDmlScheduleGuardTest {
     }
 
     @Test
-    public void confirm_specifyTime_secondGroupSegmented_rejected() {
-        // ANY group's segment plan fires the guard (the whole ticket confirms as one)
-        when(stmtMapper.queryByTicketId(TICKET_ID))
-            .thenReturn(List.of(group(11L, PLAIN_PRECHECK), group(12L, SEGMENTED_PRECHECK)));
-
-        try {
-            service.confirmTicket(PUID, TICKET_ID, confirmFo(AutoExecType.SPECIFY_TIME));
-            fail("expected the rejection over the second group's plan");
-        } catch (ErrorMessageException expected) {
-            assertEquals(scheduleUnsupportedMessage(), expected.getMessage());
-        }
-    }
-
-    @Test
-    public void confirm_specifyTime_pureNormalGroups_scheduledSemanticsPreserved() {
-        // the N0 preserved face: 纯普通组定时语义不变 — the confirm proceeds to WAIT_EXEC and the
-        // control task carries the FO (execTime passthrough happens in the async dispatch)
-        when(stmtMapper.queryByTicketId(TICKET_ID)).thenReturn(List.of(group(11L, PLAIN_PRECHECK)));
-
-        assertNotNull(service.confirmTicket(PUID, TICKET_ID, confirmFo(AutoExecType.SPECIFY_TIME)));
-
-        verify(approvalMapper).updateStatusByEnum(eq(TICKET_ID), eq(ApprovalStatus.WAIT_EXEC), anyString());
-        verify(approvalTaskScheduler).submitControlTask(eq(TICKET_ID), any());
-    }
-
-    @Test
-    public void confirm_immediate_segmentedGroup_proceeds() {
-        when(stmtMapper.queryByTicketId(TICKET_ID)).thenReturn(List.of(group(11L, SEGMENTED_PRECHECK)));
-
+    public void confirm_immediate_proceeds() {
         assertNotNull(service.confirmTicket(PUID, TICKET_ID, confirmFo(AutoExecType.IMMEDIATE)));
 
         verify(approvalMapper).updateStatusByEnum(eq(TICKET_ID), eq(ApprovalStatus.WAIT_EXEC), anyString());
@@ -279,19 +213,16 @@ public class ProdDmlScheduleGuardTest {
     }
 
     @Test
-    public void confirm_manualExec_segmentedGroup_neverGuarded_noGroupRead() {
-        // MANUAL_EXEC 语义保留 (design §13): FINISHED at confirm, no executor — the guard keys on
-        // actionStatus == WAIT_EXEC so the manual path never even reads the groups
+    public void confirm_manualExec_finishesWithoutExecutor() {
         service.confirmTicket(PUID, TICKET_ID, confirmFo(AutoExecType.MANUAL_EXEC));
 
-        verify(stmtMapper, never()).queryByTicketId(anyLong());
         verify(approvalFlowService).transitionTicketToTerminal(eq(TICKET_ID), eq(ApprovalStatus.FINISHED), any());
+        verify(approvalTaskScheduler, never()).submitControlTask(anyLong(), any());
     }
 
     @Test
     public void confirm_refuseWithStaleSpecifyTimeConfig_neverBlocked() {
-        // a REFUSE must not be held hostage by a stale SPECIFY_TIME config over a segmented ticket
-        when(stmtMapper.queryByTicketId(TICKET_ID)).thenReturn(List.of(group(11L, SEGMENTED_PRECHECK)));
+        // a REFUSE must not be held hostage by a stale SPECIFY_TIME config
         DmConfirmTicketFO fo = confirmFo(AutoExecType.SPECIFY_TIME);
         fo.setConfirmActionType(DmConfirmActionType.REFUSE);
 
@@ -300,48 +231,23 @@ public class ProdDmlScheduleGuardTest {
         verify(approvalFlowService).transitionTicketToTerminal(eq(TICKET_ID), eq(ApprovalStatus.REJECTED), any());
     }
 
-    @Test
-    public void confirm_legacyTicket_specifyTime_statusQuoZeroGroupRead() {
-        // legacy tickets (no/unparsable ticketInfo.ticketType) carry no group rows / segment plans —
-        // the v2 discriminator gates the read: byte-identical behavior, ZERO extra queries (the
-        // async prepareExecJob* body never runs here — the scheduler mock captures the lambda)
-        dmTicket.setTicketInfo(null);
-
-        assertNotNull(service.confirmTicket(PUID, TICKET_ID, confirmFo(AutoExecType.SPECIFY_TIME)));
-
-        verify(stmtMapper, never()).queryByTicketId(anyLong());
-        verify(approvalMapper).updateStatusByEnum(eq(TICKET_ID), eq(ApprovalStatus.WAIT_EXEC), anyString());
-    }
-
     // ==================== SYSTEM copy (双副本同改契约) ====================
 
     @Test
-    public void systemConfirm_specifyTime_segmentedGroup_identicalRejection() {
-        when(stmtMapper.queryByTicketId(TICKET_ID)).thenReturn(List.of(group(11L, SEGMENTED_PRECHECK)));
-        DmAutoExecConfigFO config = new DmAutoExecConfigFO();
-        config.setAutoExecType(AutoExecType.SPECIFY_TIME);
-        config.setEnableTransactional(false);
-        config.setExecTime(System.currentTimeMillis() + 3600_000L);
-
+    public void systemConfirm_specifyTime_rejected() {
         try {
-            service.confirmTicketBySystem(TICKET_ID, config);
-            fail("expected the SYSTEM copy to carry the identical guard");
+            service.confirmTicketBySystem(TICKET_ID, systemConfig(AutoExecType.SPECIFY_TIME));
+            fail("expected the SYSTEM copy to carry the identical rejection");
         } catch (ErrorMessageException expected) {
-            assertEquals(scheduleUnsupportedMessage(), expected.getMessage());
+            assertEquals(scheduleDisabledMessage(), expected.getMessage());
         }
         verify(approvalMapper, never()).updateStatusByEnum(anyLong(), any(), anyString());
     }
 
     @Test
-    public void systemConfirm_immediate_segmentedGroup_proceeds() {
-        // today's SYSTEM callers pass IMMEDIATE by construction (auto-advance / open command) —
-        // the guard never fires on the reachable shapes
-        when(stmtMapper.queryByTicketId(TICKET_ID)).thenReturn(List.of(group(11L, SEGMENTED_PRECHECK)));
-        DmAutoExecConfigFO config = new DmAutoExecConfigFO();
-        config.setAutoExecType(AutoExecType.IMMEDIATE);
-        config.setEnableTransactional(false);
-
-        service.confirmTicketBySystem(TICKET_ID, config);
+    public void systemConfirm_immediate_proceeds() {
+        // today's SYSTEM callers pass IMMEDIATE by construction (auto-advance / open command)
+        service.confirmTicketBySystem(TICKET_ID, systemConfig(AutoExecType.IMMEDIATE));
 
         verify(approvalMapper).updateStatusByEnum(eq(TICKET_ID), eq(ApprovalStatus.WAIT_EXEC), anyString());
         verify(approvalTaskScheduler).submitControlTask(eq(TICKET_ID), any());
@@ -350,10 +256,10 @@ public class ProdDmlScheduleGuardTest {
     // ==================== message key registration ====================
 
     @Test
-    public void scheduleUnsupportedKey_resolvesNonEmpty() {
-        String message = scheduleUnsupportedMessage();
+    public void scheduleDisabledKey_resolvesNonEmpty() {
+        String message = scheduleDisabledMessage();
         assertNotNull(message);
         assertTrue("the key must resolve to real copy, not the bare name",
-            message.length() > 0 && !message.equals(I18nDmMsgKeys.GOV_TICKET_V2_DML_BATCH_SCHEDULE_UNSUPPORTED.name()));
+            message.length() > 0 && !message.equals(I18nDmMsgKeys.GOV_TICKET_SCHEDULE_EXECUTION_DISABLED.name()));
     }
 }

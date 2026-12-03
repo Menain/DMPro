@@ -64,6 +64,10 @@ public class MyTableEditorUiDataSpi implements TableEditorUiDataSpi, MyTableEdit
                         for (Map<String, Object> map : columnListMap) {
                             // name
                             String name = safeToString(map.get(MODE_INDEX_NAME));
+                            if (StringUtils.isBlank(name)) {
+                                // 函数索引列没有列名，JSON map 不允许 null key，跳过该列件。
+                                continue;
+                            }
                             newColumnList.add(name);
 
                             // length
@@ -105,6 +109,9 @@ public class MyTableEditorUiDataSpi implements TableEditorUiDataSpi, MyTableEdit
                 for (Map<String, Object> map : columnListMap) {
                     //name
                     String name = safeToString(map.get(MODE_KEY_COLUMNS_NAME));
+                    if (StringUtils.isBlank(name)) {
+                        continue;
+                    }
                     newKeyColumns.add(name);
 
                     // length

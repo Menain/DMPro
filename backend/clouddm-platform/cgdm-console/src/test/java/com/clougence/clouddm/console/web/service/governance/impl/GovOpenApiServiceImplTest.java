@@ -108,6 +108,7 @@ public class GovOpenApiServiceImplTest {
 
     private static final String PUID = "puid-001";
     private static final String UID  = "uid-001";
+    private static final String APPROVER_UID = "uid-approver-001";
 
     @Before
     public void setUp() {
@@ -518,12 +519,12 @@ public class GovOpenApiServiceImplTest {
         fo.setExternalFlowId("flow-001");
         fo.setExternalRound(2); // ADR-012 additive field rides the same passthrough
 
-        service.approveTicket(PUID, UID, fo);
+        service.approveTicket(PUID, APPROVER_UID, fo);
 
         ArgumentCaptor<ExternalCommandMeta> metaCaptor = ArgumentCaptor.forClass(ExternalCommandMeta.class);
         verify(approvalProviderService).applyExternalApprovalResult(eq(PUID), eq(100L), eq(ApprovalInstanceStatus.COMPLETED), metaCaptor.capture());
         ExternalCommandMeta meta = metaCaptor.getValue();
-        assertEquals(UID, meta.getOperatorUid());
+        assertEquals(APPROVER_UID, meta.getOperatorUid());
         assertEquals("alice", meta.getApprover());
         assertEquals("approved", meta.getComment());
         assertEquals("flow-001", meta.getExternalFlowId());
@@ -539,7 +540,7 @@ public class GovOpenApiServiceImplTest {
         DbChangeTicketCommandFO fo = new DbChangeTicketCommandFO();
         fo.setTicketId(100L);
 
-        service.approveTicket(PUID, UID, fo);
+        service.approveTicket(PUID, APPROVER_UID, fo);
 
         ArgumentCaptor<ExternalCommandMeta> metaCaptor = ArgumentCaptor.forClass(ExternalCommandMeta.class);
         verify(approvalProviderService).applyExternalApprovalResult(eq(PUID), eq(100L), eq(ApprovalInstanceStatus.COMPLETED), metaCaptor.capture());

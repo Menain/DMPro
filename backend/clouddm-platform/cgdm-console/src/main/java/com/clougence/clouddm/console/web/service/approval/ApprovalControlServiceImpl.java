@@ -94,6 +94,7 @@ import com.clougence.clouddm.sdk.model.exception.ThirdPartyApiErrorType;
 import com.clougence.clouddm.sdk.model.exception.ThirdPartyApiException;
 import com.clougence.clouddm.sdk.security.auth.AuthInfo;
 import com.clougence.clouddm.sdk.security.auth.AuthKind;
+import com.clougence.clouddm.sdk.security.auth.def.SecDataAuthLabel;
 import com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel;
 import com.clougence.clouddm.sdk.service.secrules.Requester;
 import com.clougence.clouddm.sdk.sql.parser.SplitScript;
@@ -159,6 +160,8 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
     private NamingDao                   namingDao;
     @Resource
     private DmAuthServiceForManage      authServiceForManage;
+    @Resource
+    private com.clougence.clouddm.console.web.component.auth.DmResAuthService dmResAuthService;
     @Resource
     private DmEnvParamService           dmEnvParamService;
     @Resource
@@ -497,12 +500,22 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
                 break;
         }
         if (ticketStatus == ApprovalStatus.WAIT_CONFIRM) {
-            if (approvalPersonList.contains(uid) || isPrimary) {
+            // Mirror the two layers the confirm endpoint enforces: the controller needs
+            // RDP_WORKER_ORDER_EXECUTE, and the service needs the owner/maintainer/ticket-path
+            // authority (checkOperationEnableWithResult). A DBA who is authorized by both must
+            // keep the button even when they are not in the approval-person list.
+            boolean allowed = roleHasAuthLabel(uid, SecRoleAuthLabel.RDP_WORKER_ORDER_EXECUTE)
+                              && checkOperationEnableWithResult(approvalDO, uid);
+            if (allowed) {
                 vo.setCanExecute(true);
             }
         }
         if (approvalDO.getApproType() == ApprovalType.Internal && ticketStatus == ApprovalStatus.WAIT_APPROVAL) {
-            if (approvalPersonList.contains(uid) || isPrimary) {
+            // approvalTicket only accepts a uid from the person list; the controller additionally
+            // requires RDP_WORKER_ORDER_APPROVE. Keep the detail flag on the same intersection.
+            boolean allowed = approvalPersonList.contains(uid)
+                              && roleHasAuthLabel(uid, SecRoleAuthLabel.RDP_WORKER_ORDER_APPROVE);
+            if (allowed) {
                 vo.setCanApproval(true);
             }
         }
@@ -1044,6 +1057,7 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
     private DmTicketResultVO createSqlTicketInTransaction(String puid, String uid, DmAddTicketFO fo, ApprovalBiz approBiz) {
         DsLevels dsLevels = this.dmDsConfigService.parseLevels(fo.getDbLevels());
         DmDsDO dsDO = dsLevels.dsDO();
+        checkDsAccess(uid, dsDO.getId());
         DmSysEnvDO envDO = this.systemDal.envMapper().queryByEnvID(puid, dsDO.getDsEnvId());
 
         // check approval
@@ -1333,9 +1347,9 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
         if (dmTicketDO == null) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nRdpMsgKeys.TICKET_NOT_EXIST_ERROR.name()));
         }
-        // B7 N3 (裁决 #17): SPECIFY_TIME over a segmented group is rejected synchronously here —
-        // the ticket stays WAIT_CONFIRM and the operator re-picks IMMEDIATE/MANUAL_EXEC
-        assertScheduleSupportedForSegments(dmTicketDO, fo.getAutoExecConfig(), actionStatus);
+        // 定时执行已下线: SPECIFY_TIME is rejected synchronously here so the ticket stays
+        // WAIT_CONFIRM and the operator re-picks IMMEDIATE/MANUAL_EXEC.
+        assertScheduledExecutionDisabled(fo.getAutoExecConfig(), actionStatus);
 
         DmAuthUserDO confirmUser = this.authDal.userMapper().queryByUid(fo.getConfirmUid());
         ApprovalStageMO cContext = new ApprovalStageMO();
@@ -1490,11 +1504,10 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
         if (dmTicketDO == null) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nRdpMsgKeys.TICKET_NOT_EXIST_ERROR.name()));
         }
-        // B7 N3 (SYSTEM copy — 双副本同改契约): the same SPECIFY_TIME + segmented-group rejection
-        // as the human confirmTicketInTransaction. Today's SYSTEM callers pass IMMEDIATE by
-        // construction (auto-advance config / the open command execute), so this is the drift
-        // guard keeping the copies equivalent.
-        assertScheduleSupportedForSegments(dmTicketDO, fo.getAutoExecConfig(), actionStatus);
+        // SYSTEM copy (双副本同改契约): the same scheduled-execution rejection as the human
+        // confirmTicketInTransaction. Today's SYSTEM callers pass IMMEDIATE by construction
+        // (auto-advance config / the open command execute), so this is the drift guard.
+        assertScheduledExecutionDisabled(fo.getAutoExecConfig(), actionStatus);
 
         // Hardcode SYSTEM — queryByUid("SYSTEM") returns null → NPE in original path.
         ApprovalStageMO cContext = new ApprovalStageMO();
@@ -1816,41 +1829,22 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
     }
 
     /**
-     * B7 N3 (裁决 #17, design §13 "SPECIFY_TIME + 分段组 → v1 确认拒绝引导"): a segmented group
-     * (plan carrying a GHOST ∨ DML_BATCH routed segment) cannot honor scheduled execution — the
-     * group job's schedule_time only defers the AUTOEXEC part while the routed segments execute
-     * through AsyncTasks with NO scheduling carrier (the group would silently split its
-     * semantics). Rejected SYNCHRONOUSLY at the confirm entry (both copies — 双副本同改契约) so
-     * the ticket stays WAIT_CONFIRM and the operator re-picks IMMEDIATE or MANUAL_EXEC (both
-     * preserved: MANUAL_EXEC builds no executor; pure-normal groups keep the N0 scheduled
-     * semantics byte-identical — the guard fires ONLY on a segment plan).
+     * 定时执行已下线: execution is triggered by the external execute command or by an operator
+     * choosing immediate execution, so a new SPECIFY_TIME confirm is rejected SYNCHRONOUSLY at
+     * the entry (both copies — 双副本同改契约). The ticket stays WAIT_CONFIRM and the operator
+     * re-picks IMMEDIATE or MANUAL_EXEC. Historical SPECIFY_TIME jobs already in
+     * {@code dm_exec_auto_job} are unaffected; the dispatcher still drains them.
      * <p>
      * Gated on {@code actionStatus == WAIT_EXEC}: a REFUSE carrying a stale SPECIFY_TIME config
-     * must never be blocked. Legacy tickets (no ticketInfo.ticketType) carry no group rows /
-     * segment plans — the discriminator gates the group read so legacy confirms stay
-     * byte-identical with ZERO extra queries.
+     * must never be blocked.
      */
-    private void assertScheduleSupportedForSegments(DmApprovalDO dmTicket, DmAutoExecConfigFO config,
-                                                    ApprovalStatus actionStatus) {
+    private void assertScheduledExecutionDisabled(DmAutoExecConfigFO config, ApprovalStatus actionStatus) {
         if (actionStatus != ApprovalStatus.WAIT_EXEC
             || config == null || config.getAutoExecType() != AutoExecType.SPECIFY_TIME) {
             return;
         }
-        ApprovalMO mo = parseTicketInfoTolerant(dmTicket.getTicketInfo());
-        if (mo == null || StringUtils.isEmpty(mo.getTicketType())) {
-            return; // legacy / non-v2 ticket — no segment plans exist (status quo, no group read)
-        }
-        List<DmTicketDbStmtDO> groups = this.ticketDbStmtDal.stmtMapper().queryByTicketId(dmTicket.getId());
-        if (groups == null) {
-            return;
-        }
-        for (DmTicketDbStmtDO group : groups) {
-            if (com.clougence.clouddm.console.web.component.governance.TicketSegment
-                    .isSegmentedPlan(group.getPrecheckResult())) {
-                throw new ErrorMessageException(DmI18nUtils.getMessage(
-                    I18nDmMsgKeys.GOV_TICKET_V2_DML_BATCH_SCHEDULE_UNSUPPORTED.name()));
-            }
-        }
+        throw new ErrorMessageException(DmI18nUtils.getMessage(
+            I18nDmMsgKeys.GOV_TICKET_SCHEDULE_EXECUTION_DISABLED.name()));
     }
 
     /** tolerant ticketInfo parse (the isV2ProdDmlTicket discipline): unparsable → null, never throws. */
@@ -2030,6 +2024,33 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
         }
     }
 
+    /**
+     * Requesting a change is not the same as processing it, but the applicant must still have
+     * access to the target datasource: a role label alone must not let a user file tickets
+     * against a datasource the permission model never granted them.
+     */
+    private void checkDsAccess(String uid, long dsId) {
+        List<Long> authedDsIds = this.dmResAuthService.listResByUserContainAnyAuth(uid, AuthKind.DataSource);
+        if (authedDsIds == null || !authedDsIds.contains(dsId)) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nRdpMsgKeys.AUTH_NO_AUTH_ERROR.name(), SecDataAuthLabel.DM_DAUTH_QUERY));
+        }
+    }
+
+    /**
+     * Detail-page button flags must reflect the same role labels the controller enforces:
+     * person membership alone is not enough, because global datasource-auth users are added
+     * to the person list without the APPROVE/EXECUTE labels.
+     */
+    private boolean roleHasAuthLabel(String uid, String label) {
+        DmAuthUserDO user = this.authDal.userMapper().queryByUid(uid);
+        if (user == null || user.getRoleId() == null) {
+            return false;
+        }
+        DmAuthRoleDO role = this.authDal.roleMapper().selectById(user.getRoleId());
+        return role != null && CollectionUtils.isNotEmpty(role.getRoleAuthLabels())
+               && role.getRoleAuthLabels().contains(label);
+    }
+
     private boolean checkOperationEnableWithResult(DmApprovalDO ticketDO, String uid) {
         DmAuthUserDO rdpUserDO = authDal.userMapper().queryByUid(uid);
         DmAuthRoleDO rdpRoleDO = authDal.roleMapper().selectById(rdpUserDO.getRoleId());
@@ -2043,7 +2064,11 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
         List<RsAuthPersonObj> rdpTicketApproPersonDOS = this.authDal.userMapper()
             .queryApproPerson(AccountType.SUB_ACCOUNT, rdpUserDO.getParentId(), ticketDO.getBindDsId(), ticketDO.getTargetInfo());
         for (RsAuthPersonObj rdpTicketApproPersonDO : rdpTicketApproPersonDOS) {
-            if (rdpTicketApproPersonDO.getUid().equals(uid)) {
+            // Only the ticket-processing authorization counts here. queryApproPerson returns every
+            // account with ANY resource grant on the path, so a read-only query grant must not
+            // turn into execution-control authority over another user's job.
+            if (rdpTicketApproPersonDO.getUid().equals(uid) && CollectionUtils.isNotEmpty(rdpTicketApproPersonDO.getResAuthLabel())
+                && rdpTicketApproPersonDO.getResAuthLabel().contains(SecDataAuthLabel.DM_DAUTH_TICKET)) {
                 return true;
             }
         }

@@ -30,10 +30,11 @@ const initWebsocket = (globalSetting, loggedIn) => {
     return;
   }
 
+  // WS 与 HTTP 走同一个 origin，交给 devServer 的 '/api' 代理（ws: true）转发到后端，
+  // 避免把后端地址在构建期写死成浏览器访问不到的 host。
   const wsProtocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  const host = process.env.NODE_ENV === 'development' && process.env.VUE_APP_DM_HOST ? process.env.VUE_APP_DM_HOST : window.location.host;
 
-  createWebSocket(`${wsProtocol}://${host}/api/entry/ws/channel`);
+  createWebSocket(`${wsProtocol}://${window.location.host}/api/entry/ws/channel`);
 };
 
 export default {

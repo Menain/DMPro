@@ -49,6 +49,7 @@ import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
 import com.clougence.clouddm.base.metadata.ds.DataSourceType;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.component.execute.QueryService;
+import com.clougence.clouddm.console.web.service.security.AuditService;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
 import com.clougence.clouddm.sdk.execute.resultset.echo.ReceiveMode;
 import com.clougence.clouddm.sdk.execute.resultset.echo.Result;
@@ -140,6 +141,7 @@ public class OpsDiagnosticExecutorTest {
 
         queryService = mock(QueryService.class);
         ReflectionTestUtils.setField(executor, "queryService", queryService);
+        ReflectionTestUtils.setField(executor, "auditService", mock(AuditService.class));
 
         when(queryService.createSession(anyString(), any(), any())).thenReturn(DIAG_SESSION);
         when(queryService.syncExecuteQuery(anyString(), anyString(), any(QueryRequest.class))).thenAnswer(invocation -> {

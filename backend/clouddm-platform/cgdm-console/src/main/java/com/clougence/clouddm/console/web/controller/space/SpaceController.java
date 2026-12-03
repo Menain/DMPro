@@ -15,7 +15,7 @@
  */
 package com.clougence.clouddm.console.web.controller.space;
 
-import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.DM_SPACE_READ;
+import static com.clougence.clouddm.console.web.global.jwtsession.RequestAuth.AuthStrategy.Ignore;
 
 import java.util.List;
 
@@ -44,7 +44,7 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * DBA table-space usage controller (B4, design 09-19-table-space-usage).
  * <p>
- * Purely read-only: all three endpoints are gated by {@code DM_SPACE_READ}; no write endpoint
+ * Purely read-only: all three endpoints are login-only ({@code AuthStrategy.Ignore}); no write endpoint
  * exists and no operation audit is recorded (platform precedent: read-only endpoints such as the
  * B3 lock analysis and the B2 session list are not audited — channel C's audit obligation applies
  * to mutating actions only). The returned figures are database/schema and table names plus size
@@ -58,7 +58,7 @@ public class SpaceController {
     @Resource
     private SpaceService spaceService;
 
-    @RequestAuth(DM_SPACE_READ)
+    @RequestAuth(strategy = Ignore)
     @RequestMapping(value = "/listInstances", method = RequestMethod.POST)
     public ResWebData<List<SessionInstanceVO>> listInstances(HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -66,7 +66,7 @@ public class SpaceController {
         return ResWebDataUtils.buildSuccess(spaceService.listInstances(puid, uid));
     }
 
-    @RequestAuth(DM_SPACE_READ)
+    @RequestAuth(strategy = Ignore)
     @RequestMapping(value = "/databases", method = RequestMethod.POST)
     public ResWebData<SpaceDatabasesVO> databases(@Valid @RequestBody SpaceDatabasesFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -74,7 +74,7 @@ public class SpaceController {
         return ResWebDataUtils.buildSuccess(spaceService.databases(puid, uid, fo));
     }
 
-    @RequestAuth(DM_SPACE_READ)
+    @RequestAuth(strategy = Ignore)
     @RequestMapping(value = "/tables", method = RequestMethod.POST)
     public ResWebData<SpaceTablesVO> tables(@Valid @RequestBody SpaceTablesFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);

@@ -164,7 +164,12 @@
                 <div class="gov-stmt-group__db">
                   <Icon type="ios-server-outline" />
                   <a v-if="group.sourceTicketId" @click.stop="goToTicket(group.sourceTicketId)">{{ group.ticketTitle }}</a>
-                  <span>{{ group.prodDbName }}</span>
+                  <strong class="gov-stmt-group__db-label">{{ $t('sqlExecution.databaseNameLabel') }}：</strong>
+                  <span class="gov-stmt-group__db-name">{{ group.prodDbName }}</span>
+                </div>
+                <div class="gov-stmt-group__state">
+                  <span class="gov-stmt-group__state-label">{{ $t('dang-qian-zhuang-tai') }}：</span>
+                  <span :class="['gov-stmt-group__status', `is-${groupExecStatus(group)}`]">{{ groupExecStatusText(group) }}</span>
                 </div>
                 <div class="gov-stmt-group__meta">
                   <span class="gov-stmt-group__ds-id">{{ $t('gov-release-ds-label') }}{{ group.prodDsId }}</span>
@@ -696,7 +701,7 @@ export default {
       return last?.eventType === 'RELEASE_REVISION_SUBMITTED' && last?.toStatus === 'APPROVED';
     },
     canExecuteModifiedRelease() {
-      return this.releaseModifiedWaitExec && (this.detail?.creatorUid === this.userInfo?.uid || this.isReleaseAdministrator);
+      return this.releaseModifiedWaitExec && (this.detail?.creatorUid === this.userInfo?.uid || this.isPrimaryOrMaintainer);
     },
     canForceRecoverRelease() {
       return this.isPrimaryOrMaintainer && this.detail?.status === 'EXECUTING';
@@ -753,7 +758,8 @@ export default {
       return this.$store.state.myAuth || [];
     },
     canRetry() {
-      return this.myAuth.includes('RDP_WORKER_ORDER_EXECUTE');
+      // Mirrors /govrelease/retryStmt (RefPrimaryOrMaintainer): the EXECUTE label is not part of the gate.
+      return this.isPrimaryOrMaintainer;
     },
     // ADR-011 门禁 Override 权限门控（镜像后端 @RequestAuth(GOV_SCHEMA_GATE_OVERRIDE) 三端点）
     canOverride() {
@@ -788,11 +794,9 @@ export default {
       const info = this.userInfo || {};
       return info.accountType === 'PRIMARY_ACCOUNT' || info.isMaintainer === true;
     },
-    isReleaseAdministrator() {
-      return this.isPrimaryOrMaintainer || this.myAuth.includes('RDP_WORKER_ORDER_APPROVE');
-    },
     canReturnRelease() {
-      return this.isReleaseAdministrator && ['APPROVING', 'APPROVED'].includes(this.detail?.status);
+      // Mirrors /govrelease/return: only the primary account or a maintainer may withdraw a release.
+      return this.isPrimaryOrMaintainer && ['APPROVING', 'APPROVED'].includes(this.detail?.status);
     },
     canManageReturnedRelease() {
       if (!this.detail || this.detail.status !== 'RETURNED') return false;
@@ -1149,6 +1153,25 @@ export default {
       const labels = { PENDING: 'APPROVED', EXECUTING: 'EXECUTING', SUCCESS: 'DONE', FAILED: 'PARTIAL_FAILED', REVISION: 'REVISING' };
       return this.$t(`publicRelease.status.${labels[status] || status}`);
     },
+    // 分组状态按组分内语句的最高严重度归并：任一执行中即执行中，任一失败即失败，全部成功才算成功。
+    groupExecStatus(group) {
+      const statuses = (group.stmts || []).map((stmt) => stmt.execStatus);
+      if (statuses.includes('EXECUTING')) return 'EXECUTING';
+      if (statuses.includes('REVISION')) return 'REVISION';
+      if (statuses.includes('FAILED')) return 'FAILED';
+      if (statuses.length && statuses.every((status) => status === 'SUCCESS')) return 'SUCCESS';
+      return 'PENDING';
+    },
+    groupExecStatusText(group) {
+      const keyMap = {
+        PENDING: 'ticket-execution-waiting',
+        EXECUTING: 'ticket-execution-running',
+        SUCCESS: 'cheng-gong',
+        FAILED: 'shi-bai',
+        REVISION: 'publicRelease.status.REVISING'
+      };
+      return this.$t(keyMap[this.groupExecStatus(group)]);
+    },
     isStmtApplicant(stmt) {
       return stmt.sourceOwnerUid === this.userInfo?.uid || this.detail?.creatorUid === this.userInfo?.uid;
     },
@@ -1166,11 +1189,13 @@ export default {
       return this.releaseStopped && stmt.execution.units.some((row) => REVISABLE_UNIT_STATUSES.includes(row.status));
     },
     canReviseStmt(stmt) {
+      // Mirrors reviseReleaseStmt: only the release creator (the merger) may rewrite a failed
+      // production statement, regardless of who created the source ticket.
       return (
         stmt.execStatus === 'REVISION' &&
+        this.detail?.creatorUid === this.userInfo?.uid &&
         stmt.execution?.planId &&
         this.releaseStopped &&
-        this.isStmtApplicant(stmt) &&
         this.executionStmtRevisable(stmt)
       );
     },
@@ -1806,6 +1831,72 @@ export default {
       font-size: 14px;
       font-weight: 500;
       color: #181d26;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    // 与工单详情页保持一致：数据库名用描边文本框标出，避免与工单标题混成一段纯文本。
+    &__db-label {
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    &__db-name {
+      display: inline-block;
+      padding: 2px 8px;
+      border: 1px solid var(--border-color, #d9d9d9);
+      border-radius: 4px;
+      background: var(--bg-primary, #fff);
+      font-weight: 700;
+      line-height: 1.4;
+    }
+
+    // 状态列占据数据库名与右侧工具之间的剩余宽度并居中，和工单详情页的位置一致。
+    &__state {
+      flex: 1 1 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+
+    &__state-label {
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--text-secondary, #808695);
+      white-space: nowrap;
+    }
+
+    // 状态用带底色的 chip 呈现，颜色由语义状态决定。
+    &__status {
+      display: inline-block;
+      padding: 1px 10px;
+      border-radius: 4px;
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 20px;
+      white-space: nowrap;
+
+      &.is-SUCCESS {
+        color: #389e0d;
+        background: #f6ffed;
+      }
+      &.is-FAILED {
+        color: #cf1322;
+        background: #fff1f0;
+      }
+      &.is-REVISION {
+        color: #cf1322;
+        background: #fff1f0;
+      }
+      &.is-PENDING {
+        color: #8c8c8c;
+        background: #f5f5f5;
+      }
+      &.is-EXECUTING {
+        color: #1677ff;
+        background: #e6f4ff;
+      }
     }
 
     &__meta {

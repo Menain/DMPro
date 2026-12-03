@@ -82,6 +82,43 @@ ORDER BY installed_rank;
 
 ---
 
+## 变更台账与发布单列表（2026-11-19）
+
+台账「转生产发布单」弹窗（`govLedgerCreate`）改为逐行 `label + 值` 结构：选中工单数用描边框展示，目标生产库一行一个按列排开（不再用带底色的 Tag）。执行模式从下拉改为单选组全展开，默认「全自动依次执行完毕」，仅在选中项下方展示对应说明。发布单标题为可选输入，留空时后端以发布单号作为标题（`ProdReleaseServiceImpl` 的 `"Release " + releaseNo`）；变更说明沿用钉钉审批必填的占位提示。弹窗样式通过 `class-name` 挂载——`Modal` 默认 `transfer` 到 body，样式不能写在页面根类名下。
+
+发布单列表（`/dbChange/release`）新增「未完结 / 已完结」两个 Tab，参考工单列表的 `AppPageTabs` 写法。口径是「不再需要运维跟进」：`DONE / REJECTED / CANCELLED` 以及整单退回的 `RETURNED` 记已完结（退回单等申请人重提，不在运维待办里）；`PARTIAL_FAILED` 可重试、其余状态在途，留在未完结。这组状态与 `listActive`（供 schema 漂移巡检用）的未完结集合互为补集。接口 `POST /api/entry/govrelease/list` 的 `ProdReleaseListFO` 增加 `finished`（`true` 已完结 / `false` 未完结 / `null` 不过滤），mapper `listByConditionAndPage` 增加同名参数并在 SQL 中按 `status IN / NOT IN` 收窄；它只分区、不覆盖原 `status` 下拉，两者叠加生效。切到已完结页时，状态下拉收敛为终态子集，避免选中 `APPROVING` 后查询为空。
+
+已通过 `ProdReleaseListFilterTest`（10 个用例）。
+
+### 2.1 管理员移出台账（2026-11-30）
+
+台账是**计算投影**，不是状态表：`GovLedgerServiceImpl.list()` 每次现算，满足准入条件的工单就出现在列表里。因此「手动在生产执行过、不想再走发布单」的工单，只靠前端隐藏不构成防重复执行的保证——任何人仍可拿 ticketId 调 `govReleaseCreate` 合并。处理方式是落一张排除表，**列表过滤与合并闸门共用同一份数据**：
+
+- 表 `dm_gov_ledger_exclusion`（Flyway `V202611300001__gov_ledger_exclusion`，启动时自动建表）：一行一个工单，`ticket_id` 唯一，记录操作人、原因、撤销人/时间/原因；撤销不删行，只置 `revoked = 1`，保留审计。
+- 准入形态只有两种（`list()` 的两个分支）：预发 DDL 已完成且全部执行成功；生产 DML（VIA_RELEASE）处于待发布或已完成且均待执行。UI 不展示状态列，所以「移出」对用户就是这一行从台账消失。
+- 权限：主账号或维护者（`RefPrimaryOrMaintainer`，服务端再校验 `puid.equals(uid) || IS_MAINTAINER`）。普通用户只能读台账与已移出清单。
+- 只有当前确实在台账里的工单才能移出（服务端复刻两个准入分支 + 未合并校验），避免拿任意 ticketId 制造无效行。
+
+接口（`GovLedgerController`）：
+
+| 端点 | 入参 | 说明 |
+|---|---|---|
+| `POST /api/entry/govledger/exclude` | `{"ticketId":1,"reason":"必填，≤1024"}` | 移出台账；已存在有效行时幂等返回 |
+| `POST /api/entry/govledger/restore` | `{"ticketId":1,"reason":"可选，≤1024"}` | 恢复；无有效行时报错 |
+| `POST /api/entry/govledger/exclusions` | `{"range":"WEEK"}`，可省略 | 已移出清单（标题、类型、操作人、原因、时间），按移出时间倒序 |
+
+防重复执行：`ProdReleaseServiceImpl.collectSourceEntries()` 在租户校验后查同一个表，命中有效排除行即以 `GOV_RELEASE_TICKET_EXCLUDED` 拒绝整单创建（错误信息带 ticketId）；即使有人直接调接口、绕过 UI，也合不进去。要重新发布必须先由管理员在「已移出」弹窗恢复。
+
+已移出清单按**移出时间**筛选，默认只显示近一周，可选近一月（`MONTH`，30 天）、近半年（`HALF_YEAR`，180 天）、全部（`ALL`，不限）；`range` 缺省或未知值按 `WEEK` 处理。筛选在 SQL 层用 `gmt_create >= 下界` 收窄，不影响恢复（恢复按 ticketId 直接操作，与时间范围无关）。
+
+台账表格列多，横向滚动条固定在表格底部：页面给 `Table` 设了自适应 `height`（跟随 `.table-container` 高度，随窗口 resize 重算），表头固定、表体在表格内滚动，操作列 `fixed: 'right'` 常驻右侧，无需横向滚动即可看到「移出台账」与「恢复」。
+
+错误码（`msg*.properties`）：`LEDGER_EXCLUDE_NOT_FOUND`（工单不存在）、`LEDGER_EXCLUDE_FORBIDDEN`（非管理员）、`LEDGER_EXCLUDE_NOT_CANDIDATE`（不在台账）、`LEDGER_EXCLUDE_NOT_EXCLUDED`（恢复时无有效排除行）、`GOV_RELEASE_TICKET_EXCLUDED`（移出工单尝试合并）。
+
+已通过 `GovLedgerServiceImplTest`（含"被移出工单不出现在列表"）与 `ProdReleaseServiceImplTest`（含"移出工单合并被拒且零插入"）。
+
+---
+
 ## 阶段 3 · 生产发布单（三重保险）
 
 发布单（`/dbChange/release`，`govRelease*` 端点）将已完成的 PRE_DDL 冻结快照推进到生产：
@@ -130,6 +167,32 @@ ORDER BY installed_rank;
 ```
 
 行为与发布单强制处理一致：作废运行中的执行尝试与任务（释放 gh-ost 会话；运行中的 DML 分批任务没有取消接口，会被拒绝，需先在异步任务中停止），执行单元用同一套 `adminSettle`；工单状态始终经正常汇总推导（全部组结束：有失败 → 执行失败，全部成功 → 已完成），重试复用原 `retryGroup` 入口。语句已合并到发布单时，除"强制完成工单"外的操作被拒绝，由发布单处理。每次操作写入 `TICKET_ADMIN_REPAIR` 事件。
+
+### 3.4 预发按生产对齐 SQL（2026-11-22）
+
+结构巡检（`/system/schemaPatrol`）逐表比对库映射两侧的实时结构，并在巡检详情页提供「生成对齐 SQL」：所有方向固定为 **预发按生产对齐**，脚本在预发执行后预发结构与生产完全一致，作为上线前提。
+
+接口 `POST /api/entry/govPatrol/alignSql`（`GOV_DB_PAIR_MANAGE`），入参 `{"runId": 1, "pairId": null}`（`pairId` 为空表示整轮巡检的全部库映射），返回整段脚本、涉及表数与无法自动生成 DDL 的表清单。
+
+| 差异类型 | 生成的语句 |
+|---|---|
+| 仅生产有（`ONLY_PROD`） | `CREATE TABLE`：列（按生产顺序）、主键、唯一键、索引、外键、表选项（ENGINE/CHARSET/COLLATE/COMMENT） |
+| 仅预发有（`ONLY_PRE`） | `DROP TABLE IF EXISTS` |
+| 结构不一致（`MISMATCH`） | 有序 `ALTER TABLE`：DROP FOREIGN KEY → DROP INDEX → DROP PRIMARY KEY → DROP COLUMN → ADD/MODIFY COLUMN（按生产顺序，带 `FIRST`/`AFTER`）→ ADD PRIMARY KEY → ADD UNIQUE/INDEX → ADD CONSTRAINT → 表选项 |
+
+语句整体顺序为 CREATE → ALTER → DROP，便于在有外键引用时自上而下执行。DDL 在巡检采集两侧 `RdbTable` 快照时同步生成并落库（`dm_gov_schema_patrol_item.ddl_sql`），因此脚本与巡检报告展示的差异始终同源；旧巡检记录没有该列值，需要重新执行一次巡检。
+
+不支持自动生成的场景（脚本中跳过并计入 `unsupportedCount`，由 DBA 手工处理）：非 MySQL 族数据源（缺少 `COLUMN_TYPE`）、含生成列（`GENERATED`）的表。分区、触发器、视图、存储过程不在巡检比对范围内。
+
+#### 3.4.1 单表结构读取补全主键/索引（2026-12-01）
+
+`ONLY_PROD` 生成的 `CREATE TABLE` 曾丢失 `PRIMARY KEY (id)`，在 `AUTO_INCREMENT` 列上执行时报 MySQL 1075（`there can be only one auto column and it must be defined as a key`）。
+
+根因在插件层 `AbstractMetadataProvider.loadSelectObject`（`dsc-common`）：它只查询列并 `setColumns`，未填充主键、唯一键、索引、外键，导致巡检 `fetchTable` 拿到的 `RdbTable.getPrimaryKey()` 恒为 `null`。现改为与 `loadTables` 相同：构造 `RdbTableUtilsInfo`，补齐 `fetchTableColumns` / `fetchPrimaryUnique` / `fetchForeignKeys` / `fetchIndexes` / `fetchTablePartition` / `fetchTableConstraints` 后经 `RdbTableUtils.fillRdbTable` 统一填充，返回完整表结构。
+
+影响面：`realTimeFetchSelectObject` 的全部调用方（结构巡检、发布前置 schema 校验、schema 快照、发布结构 diff、控制台表结构展示）拿到的表结构从此包含键信息；StarRocks/Doris 自行覆盖了 `loadSelectObject`，行为不变。修复后**需重新执行一次巡检**，让 `ddl_sql` 按完整结构重新生成。回归用例：`AbstractMetadataProviderLoadSelectObjectTest`。
+
+同一轮修复还处理了 MySQL 8 函数索引（functional key part）：`INFORMATION_SCHEMA.STATISTICS.COLUMN_NAME` 为 `NULL` 时，旧代码会把它作为 `HashMap` 的 key 序列化成 JSON，抛 `JsonMappingException: Null key for a Map not allowed in JSON`，导致整表结构读取失败。现在 `MyMetaProviderUtils.mapToUkExt` / `convertIndex` 跳过此类 key part（函数索引无法用列名表达），其余列与索引正常返回；因此含函数索引的表，生成的对齐 SQL 不包含该函数索引，需 DBA 手工补建。
 
 ---
 

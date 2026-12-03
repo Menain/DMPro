@@ -17,7 +17,9 @@ package com.clougence.rdp.component.openapi;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 
@@ -37,12 +39,30 @@ import jakarta.servlet.http.HttpServletRequestWrapper;
  */
 public class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
 
-    private final byte[] cachedBody;
+    /** 缓存上限：开放接口的 JSON/multipart 证书文件远小于该值；超限直接 413，未认证请求无法撑爆内存。 */
+    public static final int MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+    private final byte[]    cachedBody;
 
     public CachedBodyHttpServletRequest(HttpServletRequest request) throws IOException {
         super(request);
         // Read the entire body up-front so every downstream reader replays the same bytes.
-        this.cachedBody = request.getInputStream().readAllBytes();
+        this.cachedBody = readBounded(request.getInputStream(), MAX_BODY_BYTES);
+    }
+
+    private static byte[] readBounded(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, 64 * 1024));
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                throw new RequestBodyTooLargeException(maxBytes);
+            }
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
     }
 
     public byte[] getCachedBody() {

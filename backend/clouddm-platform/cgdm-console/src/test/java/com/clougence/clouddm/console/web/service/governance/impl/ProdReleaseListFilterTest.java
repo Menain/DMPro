@@ -141,50 +141,50 @@ public class ProdReleaseListFilterTest {
     @Test
     public void listReleases_nullDays_passesNullSince() {
         IPage<DmProdReleaseDO> emptyPage = new Page<>(1, 20);
-        when(releaseMapper.listByConditionAndPage(any(), eq(PUID), any(), any())).thenReturn(emptyPage);
+        when(releaseMapper.listByConditionAndPage(any(), eq(PUID), any(), any(), any())).thenReturn(emptyPage);
 
-        service.listReleases(PUID, null, null, 1, 20);
+        service.listReleases(PUID, null, null, null, 1, 20);
 
         ArgumentCaptor<Date> captor = ArgumentCaptor.forClass(Date.class);
-        verify(releaseMapper).listByConditionAndPage(any(), eq(PUID), isNull(), captor.capture());
+        verify(releaseMapper).listByConditionAndPage(any(), eq(PUID), isNull(), captor.capture(), any());
         assertNull(captor.getValue());
     }
 
     @Test
     public void listReleases_zeroDays_passesNullSince() {
         IPage<DmProdReleaseDO> emptyPage = new Page<>(1, 20);
-        when(releaseMapper.listByConditionAndPage(any(), eq(PUID), any(), any())).thenReturn(emptyPage);
+        when(releaseMapper.listByConditionAndPage(any(), eq(PUID), any(), any(), any())).thenReturn(emptyPage);
 
-        service.listReleases(PUID, null, 0, 1, 20);
+        service.listReleases(PUID, null, 0, null, 1, 20);
 
         ArgumentCaptor<Date> captor = ArgumentCaptor.forClass(Date.class);
-        verify(releaseMapper).listByConditionAndPage(any(), eq(PUID), isNull(), captor.capture());
+        verify(releaseMapper).listByConditionAndPage(any(), eq(PUID), isNull(), captor.capture(), any());
         assertNull(captor.getValue());
     }
 
     @Test
     public void listReleases_negativeDays_passesNullSince() {
         IPage<DmProdReleaseDO> emptyPage = new Page<>(1, 20);
-        when(releaseMapper.listByConditionAndPage(any(), eq(PUID), any(), any())).thenReturn(emptyPage);
+        when(releaseMapper.listByConditionAndPage(any(), eq(PUID), any(), any(), any())).thenReturn(emptyPage);
 
-        service.listReleases(PUID, null, -1, 1, 20);
+        service.listReleases(PUID, null, -1, null, 1, 20);
 
         ArgumentCaptor<Date> captor = ArgumentCaptor.forClass(Date.class);
-        verify(releaseMapper).listByConditionAndPage(any(), eq(PUID), isNull(), captor.capture());
+        verify(releaseMapper).listByConditionAndPage(any(), eq(PUID), isNull(), captor.capture(), any());
         assertNull(captor.getValue());
     }
 
     @Test
     public void listReleases_7days_passesApproxNowMinus7d() {
         IPage<DmProdReleaseDO> emptyPage = new Page<>(1, 20);
-        when(releaseMapper.listByConditionAndPage(any(), eq(PUID), any(), any())).thenReturn(emptyPage);
+        when(releaseMapper.listByConditionAndPage(any(), eq(PUID), any(), any(), any())).thenReturn(emptyPage);
 
         Date before = new Date(System.currentTimeMillis() - 7 * 86400_000L);
-        service.listReleases(PUID, null, 7, 1, 20);
+        service.listReleases(PUID, null, 7, null, 1, 20);
         Date after = new Date(System.currentTimeMillis() - 7 * 86400_000L + 5000);
 
         ArgumentCaptor<Date> captor = ArgumentCaptor.forClass(Date.class);
-        verify(releaseMapper).listByConditionAndPage(any(), eq(PUID), isNull(), captor.capture());
+        verify(releaseMapper).listByConditionAndPage(any(), eq(PUID), isNull(), captor.capture(), any());
         Date since = captor.getValue();
         assertNotNull(since);
         assertTrue("since should be >= now-7d-5s", !since.before(before));
@@ -192,14 +192,29 @@ public class ProdReleaseListFilterTest {
     }
 
     @Test
+    public void listReleases_finishedFlagPassedToMapper() {
+        IPage<DmProdReleaseDO> emptyPage = new Page<>(1, 20);
+        when(releaseMapper.listByConditionAndPage(any(), eq(PUID), any(), any(), any())).thenReturn(emptyPage);
+
+        service.listReleases(PUID, null, null, Boolean.TRUE, 1, 20);
+        verify(releaseMapper).listByConditionAndPage(any(), eq(PUID), isNull(), isNull(), eq(Boolean.TRUE));
+
+        reset(releaseMapper);
+        when(releaseMapper.listByConditionAndPage(any(), eq(PUID), any(), any(), any())).thenReturn(emptyPage);
+
+        service.listReleases(PUID, null, null, Boolean.FALSE, 1, 20);
+        verify(releaseMapper).listByConditionAndPage(any(), eq(PUID), isNull(), isNull(), eq(Boolean.FALSE));
+    }
+
+    @Test
     public void listReleases_statusAndDaysCombined_bothPassedToMapper() {
         IPage<DmProdReleaseDO> emptyPage = new Page<>(1, 20);
-        when(releaseMapper.listByConditionAndPage(any(), eq(PUID), any(), any())).thenReturn(emptyPage);
+        when(releaseMapper.listByConditionAndPage(any(), eq(PUID), any(), any(), any())).thenReturn(emptyPage);
 
-        service.listReleases(PUID, "EXECUTING", 30, 1, 20);
+        service.listReleases(PUID, "EXECUTING", 30, null, 1, 20);
 
         ArgumentCaptor<Date> captor = ArgumentCaptor.forClass(Date.class);
-        verify(releaseMapper).listByConditionAndPage(any(), eq(PUID), eq("EXECUTING"), captor.capture());
+        verify(releaseMapper).listByConditionAndPage(any(), eq(PUID), eq("EXECUTING"), captor.capture(), any());
         assertNotNull(captor.getValue());
     }
 }

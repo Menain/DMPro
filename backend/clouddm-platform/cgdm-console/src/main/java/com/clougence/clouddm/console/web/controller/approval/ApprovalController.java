@@ -156,9 +156,10 @@ public class ApprovalController {
     @RequestMapping(value = "/cancel", method = RequestMethod.POST)
     public ResWebData<?> cancelTicket(@Valid @RequestBody RdpCancelTicketFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
 
         String msg = DmI18nUtils.getMessage(I18nRdpMsgKeys.TICKET_CANCEL_AT_CONSOLE_MESSAGE.name());
-        this.approvalFlowService.cancelTicket(puid, fo.getTicketId(), msg);
+        this.approvalFlowService.cancelTicket(puid, uid, fo.getTicketId(), msg);
         return ResWebDataUtils.buildSuccess();
     }
 

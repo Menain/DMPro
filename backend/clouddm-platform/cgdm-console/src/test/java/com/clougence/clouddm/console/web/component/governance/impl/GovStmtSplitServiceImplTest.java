@@ -85,14 +85,67 @@ public class GovStmtSplitServiceImplTest {
     }
 
     @Test
-    public void selectStatement_rejected() {
+    public void selectStatement_acceptedAsDml() {
+        // SELECT 归入 DML/DQL 家族：工单的 changeType 与 RiskAssessor 的统计口径一致，纯查询可以成单。
         mockSplit(createScript(0, Set.of(SplitQueryType.SELECT), "SELECT * FROM foo"));
+        GovSplitResult result = service.split(mockDsConfig(), "SELECT * FROM foo");
+        assertEquals(ChangeType.DML, result.getChangeType());
+        assertEquals(1, result.getStmts().size());
+        assertEquals(ChangeType.DML, result.getStmts().get(0).getChangeType());
+        assertFalse("SELECT 是 DML 家族的语句，不按 readOnly 处理", result.getStmts().get(0).isReadOnly());
+    }
+
+    @Test
+    public void metadataRead_rejectedWhenAlone() {
+        // A read-only statement only ever accompanies a change: on its own it would turn the ticket
+        // into a plain query executed through the change process.
+        mockSplit(createScript(0, Set.of(SplitQueryType.METADATA), "SHOW COLUMNS FROM foo"));
         try {
-            service.split(mockDsConfig(), "SELECT * FROM foo");
-            fail("Should reject SELECT");
+            service.split(mockDsConfig(), "SHOW COLUMNS FROM foo");
+            fail("Should reject a metadata read with no DDL/DML");
+        } catch (ErrorMessageException e) {
+            assertTrue(e.getMessage().contains("at least one"));
+        }
+    }
+
+    @Test
+    public void metadataRead_acceptedAlongsideDdl_flaggedReadOnly() {
+        mockSplit(
+            createScript(0, Set.of(SplitQueryType.METADATA), "DESC TABLE foo"),
+            createScript(1, Set.of(SplitQueryType.ALTER_TABLE), "ALTER TABLE foo ADD COLUMN bar INT")
+        );
+        GovSplitResult result = service.split(mockDsConfig(), "DESC TABLE foo;\nALTER TABLE foo ADD COLUMN bar INT");
+        assertEquals(ChangeType.DDL, result.getChangeType());
+        assertEquals(2, result.getStmts().size());
+        GovStmtRow read = result.getStmts().get(0);
+        assertTrue(read.isReadOnly());
+        assertNull("只读语句不冒充 DDL/DML 变更", read.getChangeType());
+        assertFalse(result.getStmts().get(1).isReadOnly());
+        assertEquals(ChangeType.DDL, result.getStmts().get(1).getChangeType());
+    }
+
+    @Test
+    public void privilegeRead_rejected() {
+        // SHOW GRANTS / SHOW PRIVILEGES parse as PRIVILEGE_READ: read-only, but not a schema-metadata
+        // lookup, so the ticket refuses it even beside a real change.
+        mockSplit(
+            createScript(0, Set.of(SplitQueryType.PRIVILEGE_READ), "SHOW GRANTS FOR 'u'@'%'"),
+            createScript(1, Set.of(SplitQueryType.INSERT), "INSERT INTO foo VALUES (1)")
+        );
+        try {
+            service.split(mockDsConfig(), "SHOW GRANTS FOR 'u'@'%';\nINSERT INTO foo VALUES (1)");
+            fail("Should reject SHOW GRANTS");
         } catch (ErrorMessageException e) {
             assertTrue(e.getMessage().contains("rejected statement type"));
         }
+    }
+
+    @Test
+    public void isMetadataReadType_onlyMetadata() {
+        assertTrue(GovStmtSplitServiceImpl.isMetadataReadType(SplitQueryType.METADATA));
+        assertFalse(GovStmtSplitServiceImpl.isMetadataReadType(SplitQueryType.PRIVILEGE_READ));
+        assertFalse(GovStmtSplitServiceImpl.isMetadataReadType(SplitQueryType.PERFORMANCE));
+        assertFalse(GovStmtSplitServiceImpl.isMetadataReadType(SplitQueryType.SELECT));
     }
 
     @Test

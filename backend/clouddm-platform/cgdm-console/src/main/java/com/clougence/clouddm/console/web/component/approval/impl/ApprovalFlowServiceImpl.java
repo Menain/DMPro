@@ -105,6 +105,7 @@ public class ApprovalFlowServiceImpl implements ApprovalFlowService {
             throw new ErrorMessageException("GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY",
                 DmI18nUtils.getMessage(I18nRdpMsgKeys.GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY));
         }
+        checkTicketOperator(ticketDO, uid);
         ApprovalStatus ticketStatus = ticketDO.getTicketStatus();
         if (ticketStatus == ApprovalStatus.WAIT_EXEC || ticketStatus == ApprovalStatus.EXEC_FAIL || ticketStatus == ApprovalStatus.EXEC_PAUSE) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nRdpMsgKeys.TICKET_OPERATOR_TYPE_NOT_MATCH_STATUS.name()));
@@ -149,13 +150,14 @@ public class ApprovalFlowServiceImpl implements ApprovalFlowService {
 
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     @Override
-    public void cancelTicket(String puid, long ticketId, String statusMessage) {
+    public void cancelTicket(String puid, String uid, long ticketId, String statusMessage) {
         DmApprovalDO ticketDO = checkTicket(ticketId);
 
         if (ticketDO.getApproBiz() == ApprovalBiz.DM_PROD_RELEASE) {
             throw new ErrorMessageException("GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY",
                 DmI18nUtils.getMessage(I18nRdpMsgKeys.GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY));
         }
+        checkTicketOperator(ticketDO, uid);
         checkInProgress(ticketDO);
         this.cancelAllProcess(ticketId);
         this.transitionTicketToTerminal(ticketDO.getId(), ApprovalStatus.CANCELED, statusMessage);
@@ -190,6 +192,11 @@ public class ApprovalFlowServiceImpl implements ApprovalFlowService {
 
         if (!allowUsers.contains(uid)) {
             throw new RuntimeException(DmI18nUtils.getMessage(I18nRdpMsgKeys.TICKET_APPROVAL_NO_PERMISSION_ERROR.name()));
+        }
+        // Four-eyes: the requester must never approve their own ticket, even when the primary
+        // account is unconditionally present in the approver list.
+        if (uid.equals(ticketDO.getOwnerUid())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_APPROVAL_SELF_APPROVAL_FORBIDDEN.name()));
         }
 
         ApprovalStageMO execMO = new ApprovalStageMO();
@@ -442,6 +449,29 @@ public class ApprovalFlowServiceImpl implements ApprovalFlowService {
         }
 
         return ticketDO;
+    }
+
+    /**
+     * Cancel/close are applicant (or administrator) actions: a same-tenant sub-account that is
+     * neither the ticket owner nor a designated approver must not be able to terminate another
+     * user's ticket by id. Primary account and maintainer keep their administrative authority.
+     */
+    private void checkTicketOperator(DmApprovalDO ticketDO, String uid) {
+        if (StringUtils.isBlank(uid)) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nRdpMsgKeys.TICKET_APPROVAL_NO_PERMISSION_ERROR.name()));
+        }
+        if (uid.equals(ticketDO.getOwnerUid()) || uid.equals(ticketDO.getPrimaryUid())) {
+            return;
+        }
+        DmAuthUserDO userDO = this.authDal.userMapper().queryByUid(uid);
+        if (userDO != null && userDO.isMaintainer()) {
+            return;
+        }
+        List<DmApprovalPersonDO> persons = this.approvalDal.personMapper().queryByTicketBzId(ticketDO.getBizId());
+        if (persons != null && persons.stream().anyMatch(person -> uid.equals(person.getPersonUid()))) {
+            return;
+        }
+        throw new ErrorMessageException(DmI18nUtils.getMessage(I18nRdpMsgKeys.TICKET_APPROVAL_NO_PERMISSION_ERROR.name()));
     }
 
     private void doFailed(long ticketId, DmApprovalProcessDO processDO) {

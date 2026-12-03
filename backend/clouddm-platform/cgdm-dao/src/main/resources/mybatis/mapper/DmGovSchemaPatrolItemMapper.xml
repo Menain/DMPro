@@ -18,6 +18,7 @@
         <result column="explain_class" property="explainClass"/>
         <result column="explain_ref" property="explainRef"/>
         <result column="detail_json" property="detailJson"/>
+        <result column="ddl_sql" property="ddlSql"/>
     </resultMap>
 
     <sql id="dmGovSchemaPatrolItem">
@@ -34,29 +35,80 @@
         diff_class,
         explain_class,
         explain_ref,
-        detail_json
+        detail_json,
+        ddl_sql
     </sql>
 
     <insert id="batchInsert" parameterType="java.util.List">
         INSERT INTO dm_gov_schema_patrol_item
             (run_id, pair_id, pre_ds_id, pre_db_name, prod_ds_id, prod_db_name,
-             table_name, diff_class, explain_class, explain_ref, detail_json)
+             table_name, diff_class, explain_class, explain_ref, detail_json, ddl_sql)
         VALUES
         <foreach collection="rows" item="row" separator=",">
             (#{row.runId}, #{row.pairId}, #{row.preDsId}, #{row.preDbName}, #{row.prodDsId}, #{row.prodDbName},
-             #{row.tableName}, #{row.diffClass}, #{row.explainClass}, #{row.explainRef}, #{row.detailJson})
+             #{row.tableName}, #{row.diffClass}, #{row.explainClass}, #{row.explainRef}, #{row.detailJson}, #{row.ddlSql})
         </foreach>
     </insert>
 
-    <select id="queryByRunId" resultMap="dmGovSchemaPatrolItemDO">
+    <select id="queryByRunIdPage" resultMap="dmGovSchemaPatrolItemDO">
         SELECT
             <include refid="dmGovSchemaPatrolItem"/>
         FROM
             dm_gov_schema_patrol_item
         WHERE
             run_id = #{runId}
+            <if test="pairId != null">
+                AND pair_id = #{pairId}
+            </if>
         ORDER BY
-            pair_id, table_name
+            pair_id, table_name, id
+        LIMIT #{pageSize} OFFSET #{offset}
+    </select>
+
+    <select id="countByRunId" resultType="long">
+        SELECT
+            COUNT(1)
+        FROM
+            dm_gov_schema_patrol_item
+        WHERE
+            run_id = #{runId}
+            <if test="pairId != null">
+                AND pair_id = #{pairId}
+            </if>
+    </select>
+
+    <!-- One row per db mapping with results in this run; the detail dialog builds its filter from it. -->
+    <select id="queryPairsByRunId" resultMap="dmGovSchemaPatrolItemDO">
+        SELECT DISTINCT
+            pair_id,
+            pre_db_name,
+            prod_db_name
+        FROM
+            dm_gov_schema_patrol_item
+        WHERE
+            run_id = #{runId}
+        ORDER BY
+            pair_id
+    </select>
+
+    <!-- Alignment script rows only: no detail_json, ordered so CREATE precedes ALTER precedes DROP. -->
+    <select id="queryAlignSql" resultMap="dmGovSchemaPatrolItemDO">
+        SELECT
+            pair_id,
+            pre_db_name,
+            prod_db_name,
+            table_name,
+            diff_class,
+            ddl_sql
+        FROM
+            dm_gov_schema_patrol_item
+        WHERE
+            run_id = #{runId}
+            <if test="pairId != null">
+                AND pair_id = #{pairId}
+            </if>
+        ORDER BY
+            FIELD(diff_class, 'ONLY_PROD', 'MISMATCH', 'ONLY_PRE'), pair_id, table_name
     </select>
 
     <delete id="deleteItemsByOldRuns">

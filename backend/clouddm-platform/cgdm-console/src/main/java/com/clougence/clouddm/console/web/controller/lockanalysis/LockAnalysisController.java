@@ -15,7 +15,7 @@
  */
 package com.clougence.clouddm.console.web.controller.lockanalysis;
 
-import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.DM_LOCK_READ;
+import static com.clougence.clouddm.console.web.global.jwtsession.RequestAuth.AuthStrategy.Ignore;
 
 import java.util.List;
 
@@ -42,7 +42,7 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * DBA lock &amp; deadlock analysis controller (B3, design 09-17-lock-deadlock-analysis).
  * <p>
- * Purely read-only: both endpoints are gated by {@code DM_LOCK_READ}; no write endpoint exists
+ * Purely read-only: both endpoints are login-only ({@code AuthStrategy.Ignore}); no write endpoint exists
  * and no operation audit is recorded (platform precedent: read-only endpoints such as the B2
  * session list and slow-SQL pages are not audited — channel C's audit obligation applies to
  * mutating actions only). Session termination goes through the B2 session-management page.
@@ -55,7 +55,7 @@ public class LockAnalysisController {
     @Resource
     private LockAnalysisService lockAnalysisService;
 
-    @RequestAuth(DM_LOCK_READ)
+    @RequestAuth(strategy = Ignore)
     @RequestMapping(value = "/listInstances", method = RequestMethod.POST)
     public ResWebData<List<SessionInstanceVO>> listInstances(HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
@@ -63,7 +63,7 @@ public class LockAnalysisController {
         return ResWebDataUtils.buildSuccess(lockAnalysisService.listInstances(puid, uid));
     }
 
-    @RequestAuth(DM_LOCK_READ)
+    @RequestAuth(strategy = Ignore)
     @RequestMapping(value = "/overview", method = RequestMethod.POST)
     public ResWebData<LockOverviewVO> overview(@Valid @RequestBody LockOverviewFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);

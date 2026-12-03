@@ -21,3 +21,5 @@
 异步 SQL 执行使用 `jobId` 串联调度与执行节点，再用 `planId`、`attemptId`、`unitId`、revision 定位具体尝试和单元。记录领取调度、守卫拒绝、发送与确认、执行节点起止、单元开始/结果和尝试结束。高频运行进度不逐次新增 INFO 日志。异步链依靠这些业务 ID 关联，不假定 HTTP 的 MDC 能跨线程或节点传播。
 
 正常心跳成功、定时会话清理检查，以及 `/api/entry/dmGlobalSettings` 的正常状态查询降为 DEBUG；该状态接口发生 HTTP 4xx/5xx、业务异常或耗时超过 1500ms 时，结束日志保留 WARN。心跳异常、节点离线、请求拒绝及 SQL 异常继续保留 WARN/ERROR。无需将全局日志级别改为 DEBUG。
+
+WebSocket 通道（`/ws/channel`）在浏览器关闭页面、刷新、网络切换或前置代理空闲超时时，TCP 连接会直接断开，Tomcat 读到 EOF 后回调 `handleTransportError`。这类客户端主动断开属于正常生命周期（前端 `reconnecting-websocket` 会每 3 秒重连），记录为 WARN `TRANSPORT_CLOSED`（无堆栈），不再记 ERROR；其他传输异常仍保留 ERROR `TRANSPORT_ERROR` 并回写 `WS_RES_ERROR`。若 `TRANSPORT_CLOSED` 频繁且集中在固定间隔，通常是代理的空闲超时，可调整 nginx `proxy_read_timeout` / `proxy_send_timeout`。

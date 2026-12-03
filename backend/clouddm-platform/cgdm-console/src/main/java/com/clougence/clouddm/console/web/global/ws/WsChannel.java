@@ -15,6 +15,9 @@
  */
 package com.clougence.clouddm.console.web.global.ws;
 
+import java.io.EOFException;
+import java.net.SocketException;
+import java.nio.channels.ClosedChannelException;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -135,11 +138,33 @@ public class WsChannel extends TextWebSocketHandler implements UnifiedPostConstr
     @Override
     public void handleTransportError(WebSocketSession wss, Throwable e) throws Exception {
         String message = ExceptionUtils.getRootCauseMessage(e);
-        log.error("WS[" + WsUtils.getChannelKey(wss) + "]:TRANSPORT_ERROR " + message, e);
-        if (wss.isOpen()) {
-            WsUtils.writeToSocket(wss, WsType.WS_RES_ERROR, message);
+        if (isClientDisconnect(e)) {
+            // 浏览器关页、网络切换或代理空闲超时会直接断开 TCP，Tomcat 读到 EOF 后回调这里；
+            // 属于正常的连接终止，不应作为 ERROR 告警，也没有存活的通道可以回写 WS_RES_ERROR。
+            log.warn("WS[" + WsUtils.getChannelKey(wss) + "]:TRANSPORT_CLOSED " + message);
+        } else {
+            log.error("WS[" + WsUtils.getChannelKey(wss) + "]:TRANSPORT_ERROR " + message, e);
+            if (wss.isOpen()) {
+                WsUtils.writeToSocket(wss, WsType.WS_RES_ERROR, message);
+            }
         }
-        wss.close(CloseStatus.NORMAL);
+        if (wss.isOpen()) {
+            wss.close(CloseStatus.NORMAL);
+        }
+    }
+
+    /** EOF / 连接被对端重置属于客户端主动断开，不携带业务错误。 */
+    private static boolean isClientDisconnect(Throwable e) {
+        Throwable root = ExceptionUtils.getRootCause(e);
+        if (root instanceof EOFException || root instanceof ClosedChannelException) {
+            return true;
+        }
+        if (root instanceof SocketException) {
+            String message = root.getMessage();
+            return message != null
+                   && (message.contains("Broken pipe") || message.contains("Connection reset") || message.contains("Socket closed"));
+        }
+        return false;
     }
 
     @Override

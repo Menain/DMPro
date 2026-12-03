@@ -26,6 +26,12 @@ public enum GovEventType {
     SUBMIT,
     SYSTEM_APPROVE,
     SYSTEM_CONFIRM,
+    /**
+     * SYSTEM dispatch failed for one or more eligible ticket groups after confirm committed.
+     * eventData{changeType,failures[{groupId,message}]}; the failed groups are marked FAILED so
+     * the existing manual retryGroup path can recover them. Never auto-redispatched.
+     */
+    SYSTEM_DISPATCH_FAILED,
     REVISION_FROZEN,
     FREEZE_ANOMALY,
     CORRECTION,

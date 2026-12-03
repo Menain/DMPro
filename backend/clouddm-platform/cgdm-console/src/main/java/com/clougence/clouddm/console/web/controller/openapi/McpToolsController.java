@@ -21,6 +21,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.util.*;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationContext;
 import org.springframework.web.bind.annotation.*;
 
@@ -68,6 +69,10 @@ public class McpToolsController extends BasicApi implements UnifiedPostConstruct
     private ApplicationContext  context;
     @Resource
     private ConsoleConfig       config;
+
+    /** Internal forwarding must never trust the client-supplied Host header (SSRF). */
+    @Value("${server.port:8222}")
+    private int                 serverPort = 8222;
 
     @Override
     public void init() {
@@ -138,12 +143,11 @@ public class McpToolsController extends BasicApi implements UnifiedPostConstruct
                     return new McpResponse(String.valueOf(id), toolsListResult);
                 }
                 case TOOLS_CALL: {
-                    String host = (String) request.getAttribute(MCP_API_REQUEST_API_HOST);
                     String ak = (String) request.getAttribute(MCP_API_REQUEST_AK);
                     String sk = (String) request.getAttribute(MCP_API_REQUEST_SK);
                     Object params = req.getParams();
                     ToolCallParams callParams = JacksonHelper.convert(params, ToolCallParams.class);
-                    return handleToolCall(id, host, ak, sk, callParams);
+                    return handleToolCall(id, ak, sk, callParams);
                 }
                 default: {
                     McpError err = new McpError(McpError.METHOD_NOT_FOUND, "Unknown method: " + method);
@@ -157,20 +161,17 @@ public class McpToolsController extends BasicApi implements UnifiedPostConstruct
         }
     }
 
-    private McpResponse handleToolCall(Object id, String host, String ak, String sk, ToolCallParams callParams) throws Exception {
+    private McpResponse handleToolCall(Object id, String ak, String sk, ToolCallParams callParams) throws Exception {
         String api = toolApi.get(callParams.getName());
         if (api == null) {
             throw new ErrorMessageException("Tool " + callParams.getName() + " not found.");
-        }
-
-        if (StringUtils.isBlank(host)) {
-            host = "127.0.0.1:8222";
         }
 
         if (StringUtils.isBlank(ak) || StringUtils.isBlank(sk)) {
             throw new ErrorMessageException("AccessKey/SecretKey is missing.");
         }
 
+        String host = "127.0.0.1:" + this.serverPort;
         OpenApiHttpClient client = new OpenApiHttpClient(host, config.getOpenApiTimeout(), ak, sk);
         String paramStr = Json.toJson(callParams.getArguments());
         String result = client.doJsonPost(api, paramStr);

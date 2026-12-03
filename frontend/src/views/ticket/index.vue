@@ -10,26 +10,15 @@
                 :project-id="ownershipFilter.projectId"
                 :model-value="ownershipFilter.projectGroupId"
                 :active-only="false"
-                @change="ownershipFilter = $event"
+                @change="handleOwnershipChange"
               />
-              <DatePicker
-                v-model="searchKey.daterange"
-                format="yyyy-MM-dd HH:mm:ss"
-                type="datetimerange"
-                :placeholder="$t('qing-xuan-ze-shi-jian')"
-                style="width: 300px; margin-right: 4px"
-                clearable
-              />
-              <Select v-model="searchKey.queryType" style="width: 140px; margin-right: 4px">
-                <Option value="TITLE">{{ $t('biao-ti') }}</Option>
-                <Option value="BIZ_ID">{{ $t('gong-dan-hao') }}</Option>
-                <Option value="DESCRIPTION">{{ $t('miao-shu') }}</Option>
-                <Option value="CONTENT">{{ $t('gong-dan-nei-rong-inline') }}</Option>
+              <Select v-model="searchKey.timeRange" style="width: 160px" @on-change="handleTimeRangeChange">
+                <Option :value="1" :label="$t('yi-tian')">{{ $t('yi-tian') }}</Option>
+                <Option :value="3" :label="$t('gov-release-time-3d')">{{ $t('gov-release-time-3d') }}</Option>
+                <Option :value="7" :label="$t('yi-zhou')">{{ $t('yi-zhou') }}</Option>
+                <Option :value="30" :label="$t('yi-ge-yue')">{{ $t('yi-ge-yue') }}</Option>
+                <Option :value="null" :label="$t('quan-bu')">{{ $t('quan-bu') }}</Option>
               </Select>
-              <Input :placeholder="ticketQueryPlaceholder" v-model="searchKey.queryValue" style="width: 280px; margin-right: 4px" clearable />
-              <Button type="primary" ghost class="ticket-search-btn" @click="listTickets">
-                {{ $t('cha-xun') }}
-              </Button>
             </div>
             <div class="right">
               <Button
@@ -102,7 +91,10 @@
                 {{ row.gmtCreate }}
               </template>
               <template #action="{ row }">
-                <router-link :to="`/ticket/${row.id}`">{{ $t('cha-kan') }}</router-link>
+                <div class="ticket-actions">
+                  <router-link :to="`/ticket/${row.id}`">{{ $t('cha-kan') }}</router-link>
+                  <a v-if="canCopyTicket(row)" class="ticket-actions__copy" @click="handleCopyTicket(row)">{{ $t('fu-zhi') }}</a>
+                </div>
               </template>
             </Table>
           </div>
@@ -156,7 +148,7 @@
 import ProjectOwnershipSelect from '@/components/function/ProjectOwnershipSelect';
 import { mapState } from 'vuex';
 import { TICKET_STATUS, TICKET_STATUS_COLOR } from '@/const';
-import { APPROV_BIZ_MAP } from './constant';
+import { APPROV_BIZ_MAP, GOV_TICKET_PREFILL_KEY, GOV_TICKET_PREFILL_TTL_MS } from './constant';
 import AppPageTabs from '@/components/layout/AppPageTabs';
 import CustomIcon from '@/components/function/CustomIcon.vue';
 import DataSourceIcon from '@/components/function/DataSourceIcon';
@@ -172,18 +164,16 @@ export default {
       showTicketCreateModal: false,
       ticketType: '',
       loading: false,
+      copyingTicket: false,
       ticketData: [],
       ticketListType: 'SELF_CREATE',
       ticketTabs: [
         { name: 'SELF_CREATE', label: this.$t('wo-fa-qi-de') },
-        { name: 'WAIT_SELF_PROCESS', label: this.$t('dai-ban') },
         { name: 'ALL', label: this.$t('quan-bu') }
       ],
       searchKey: {
-        daterange: [],
-        queryType: 'BIZ_ID',
-        queryValue: '',
-        type: ''
+        // 快捷时间范围（天）；null = 全部，不加时间条件。
+        timeRange: null
       },
       ticketColumns: [
         {
@@ -236,7 +226,7 @@ export default {
         },
         {
           title: this.$t('cao-zuo-0'),
-          width: 100,
+          width: 140,
           fixed: 'right',
           slot: 'action'
         }
@@ -251,19 +241,7 @@ export default {
   },
   computed: {
     ticketTableScroll() {
-      return { x: 1772 };
-    },
-    ticketQueryPlaceholder() {
-      switch (this.searchKey.queryType) {
-        case 'BIZ_ID':
-          return this.$t('qing-shu-ru-gong-dan-hao-cha-xun');
-        case 'DESCRIPTION':
-          return this.$t('qing-shu-ru-gong-dan-miao-shu-guan-jian-zi-cha-xun');
-        case 'CONTENT':
-          return this.$t('qing-shu-ru-gong-dan-inline-nei-rong-guan-jian-zi-cha-xun');
-        default:
-          return this.$t('qing-shu-ru-gong-dan-biao-ti-guan-jian-zi-cha-xun');
-      }
+      return { x: 1812 };
     },
     APPROV_BIZ_MAP() {
       return APPROV_BIZ_MAP;
@@ -290,6 +268,53 @@ export default {
     ...mapState(['userInfo', 'myCatLog', 'myAuth', 'dmGlobalSetting'])
   },
   methods: {
+    // 只有治理工单 v2 具备可复制的起单要素（工单类型 / 项目归属 / 库映射）。权限工单与旧版
+    // 标准工单没有对应结构，不提供该入口；起单本身还需要建单权限。
+    canCopyTicket(row) {
+      if (!this.myAuth.includes('RDP_WORKER_ORDER_REQUEST')) {
+        return false;
+      }
+      return row.ticketType === 'PRE_DDL' || row.ticketType === 'PROD_DML';
+    },
+    // 复制工单：把原工单的工单类型、项目归属、SQL 变更映射库、变更说明带到起单页；
+    // 工单标题与各分组 SQL 一律留空，由申请人补齐后提交成一张新工单。
+    async handleCopyTicket(row) {
+      if (this.copyingTicket) {
+        return;
+      }
+      this.copyingTicket = true;
+      try {
+        const res = await this.$services.dbChangeV2GroupList({ data: { ticketId: row.id } });
+        if (!res.success) {
+          return;
+        }
+        const pairIds = [];
+        (res.data || []).forEach((group) => {
+          if (group.pairId && !pairIds.includes(group.pairId)) {
+            pairIds.push(group.pairId);
+          }
+        });
+        if (!pairIds.length) {
+          this.$Message.warning(this.$t('fu-zhi-gong-dan-wu-shu-ju-ku-ying-she'));
+          return;
+        }
+        // 标题不复制，由申请人按新工单填写；变更说明沿用原工单内容，可再编辑。
+        localStorage.setItem(
+          GOV_TICKET_PREFILL_KEY,
+          JSON.stringify({
+            ticketType: row.ticketType,
+            projectId: row.projectId || null,
+            projectGroupId: row.projectGroupId || null,
+            pairIds,
+            description: row.description || '',
+            ts: Date.now()
+          })
+        );
+        this.$router.push({ path: '/ticket_create', query: { govV2: '1', ticketType: row.ticketType } });
+      } finally {
+        this.copyingTicket = false;
+      }
+    },
     handleCloseTicketCreateModal() {
       this.showTicketCreateModal = false;
     },
@@ -315,6 +340,15 @@ export default {
       this.pageNum = pageNum;
       this.listTickets();
     },
+    handleTimeRangeChange() {
+      this.pageNum = 1;
+      this.listTickets();
+    },
+    handleOwnershipChange(payload) {
+      this.ownershipFilter = payload;
+      this.pageNum = 1;
+      this.listTickets();
+    },
     handlePageSizeChange(pageSize) {
       this.pageSize = pageSize;
       this.handlePageChange(1);
@@ -336,35 +370,19 @@ export default {
     },
     async listTickets() {
       this.loading = true;
-      let ticketBizId = null;
-      let ticketTitleName = null;
-      let ticketDescription = null;
-      let ticketContent = null;
-      const queryValue = this.searchKey.queryValue.trim();
-      switch (this.searchKey.queryType) {
-        case 'BIZ_ID':
-          ticketBizId = queryValue || null;
-          break;
-        case 'DESCRIPTION':
-          ticketDescription = queryValue || null;
-          break;
-        case 'CONTENT':
-          ticketContent = queryValue || null;
-          break;
-        default:
-          ticketTitleName = queryValue || null;
-      }
+      // 快捷时间只传区间的一端为空的情况不会出现：选「全部」时两段都为 null，后端据此不加时间条件。
+      const startTimeMs = this.searchKey.timeRange ? Date.now() - this.searchKey.timeRange * 24 * 60 * 60 * 1000 : null;
       const res = await this.$services.rdpTicketListBasic({
         data: {
           ...this.ownershipFilter,
           ticketId: null,
           userName: '',
-          startTimeMs: new Date(this.searchKey.daterange[0]).getTime(),
-          endTimeMs: new Date(this.searchKey.daterange[1]).getTime(),
-          ticketBizId,
-          ticketTitleName,
-          ticketDescription,
-          ticketContent,
+          startTimeMs,
+          endTimeMs: null,
+          ticketBizId: null,
+          ticketTitleName: null,
+          ticketDescription: null,
+          ticketContent: null,
           ticketListType: this.ticketListType,
           page: {
             pageSize: this.pageSize,
@@ -389,6 +407,18 @@ export default {
   height: 100%;
   min-height: 0;
   overflow: hidden;
+}
+
+// 操作列：查看为路由链接，复制为同级行内链接，两者共用全局链接色。
+.ticket-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+}
+
+.ticket-actions__copy {
+  cursor: pointer;
 }
 
 .ticket-resource {

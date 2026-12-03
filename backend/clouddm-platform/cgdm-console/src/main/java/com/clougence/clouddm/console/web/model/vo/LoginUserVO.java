@@ -46,6 +46,8 @@ public class LoginUserVO {
 
     private String          phone;
 
+    private String          avatar;
+
     private String          loginAccount;
 
     private AccountType     accountType;

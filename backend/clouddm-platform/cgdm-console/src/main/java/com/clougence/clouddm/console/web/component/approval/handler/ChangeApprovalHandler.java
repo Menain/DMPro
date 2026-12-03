@@ -209,7 +209,18 @@ public class ChangeApprovalHandler implements ApprovalHandler {
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
     public void runningCheck(long approvalId, ApprovalBiz bizType, ImSenderService sender) {
         DmApprovalDO ticketDO = this.approvalDal.approvalMapper().queryById(approvalId);
+        if (ticketDO == null) {
+            log.warn("[ChangeApproval] runningCheck skipped: ticket {} no longer exists", approvalId);
+            return;
+        }
         DmExecAutoJobDO jobDO = this.execDal.autoJobMapper().queryByDependOnBizId(ticketDO.getBizId());
+        if (jobDO == null) {
+            // V2 group jobs do not carry dependOnBizId, so a missing legacy job is expected for
+            // those tickets; their terminal state is aggregated from the group jobs instead.
+            log.warn("[ChangeApproval] runningCheck skipped: no legacy dependOnBizId job for ticket {} ({})",
+                approvalId, ticketDO.getBizId());
+            return;
+        }
         this.updateExecutionStatus(approvalId, jobDO.getStatus(), sender);
     }
 

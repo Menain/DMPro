@@ -377,12 +377,10 @@ export default {
     async getDataSourceData() {
       this.treeData = [];
       await this.listLevels();
-      const hasStoredExpandedKeys = this.$refs.dataSourceTree?.hasStoredExpandedKeys;
+      // 环境节点（连同其下实例）由数据源树在 handleSetData 之后统一展开并懒加载，
+      // 这里不再单独预加载某个环境的实例。
       if (this.treeData.length) {
         this.hasDatasource = true;
-        if (!hasStoredExpandedKeys) {
-          await this.listLevels(this.treeData[0], {}, () => {});
-        }
       }
     },
     setDataViewImage() {

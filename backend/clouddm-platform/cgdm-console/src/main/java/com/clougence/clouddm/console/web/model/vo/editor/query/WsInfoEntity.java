@@ -30,4 +30,18 @@ public class WsInfoEntity {
     private MessageMode  mode;
     private boolean      timestamp;
     private String       message;
+
+    /**
+     * Statement outcome echo. The console lays these out itself (sequence / cost / affected rows /
+     * error text) instead of un-picking a localized sentence; {@link #message} stays as the plain
+     * text for clients that only read strings (open API). All null on ordinary informational messages.
+     */
+    /** 1-based statement position in the submitted script. */
+    private Integer      statementSeq;
+    /** Whole-statement cost in milliseconds (integer ms — no sub-millisecond precision is claimed). */
+    private Long         costMs;
+    /** Update count for DML; null for statements that returned a result set. */
+    private Long         affectedRows;
+    /** null on non-statement messages; true/false on a statement outcome. */
+    private Boolean      statementSuccess;
 }

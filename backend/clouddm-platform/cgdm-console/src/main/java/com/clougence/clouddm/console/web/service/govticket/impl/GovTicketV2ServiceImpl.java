@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -1983,6 +1984,7 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             java.util.Locale locale = DmI18nUtils.getLocale();
             String languageTag = locale.toLanguageTag();
             int position = 0;
+            List<Map<String, Object>> dispatchFailures = new ArrayList<>();
             for (DmTicketDbStmtDO group : allGroups) {
                 final int groupPosition = position++;
                 String execStatus = group.getExecStatus();
@@ -2004,7 +2006,19 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
                 } catch (Exception e) {
                     log.error("[GovTicketV2] Failed to dispatch group for ticket {}, group {} (External resubmit)",
                         ticketId, group.getId(), e);
+                    String message = StringUtils.defaultIfBlank(e.getMessage(), e.getClass().getSimpleName());
+                    if (message.length() > 500) {
+                        message = message.substring(0, 500);
+                    }
+                    this.ticketDbStmtDal.stmtMapper().updateExecStatus(group.getId(), EXEC_STATUS_FAILED, message);
+                    Map<String, Object> failure = new LinkedHashMap<>();
+                    failure.put("groupId", group.getId());
+                    failure.put("message", message);
+                    dispatchFailures.add(failure);
                 }
+            }
+            if (!dispatchFailures.isEmpty()) {
+                appendSystemDispatchFailedEvent(ticketId, ticketChangeType, dispatchFailures);
             }
             // Mark dispatch time so PREPARATION step closes at the real dispatch moment
             // (mirrors GovAutoAdvanceServiceImpl L206)
@@ -2482,6 +2496,8 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
 
         boolean hasDdl = false;
         boolean hasDml = false;
+        boolean hasMetadataRead = false;
+        boolean hasTransactionControl = false;
         List<GovTicketV2CheckVO.StmtPreview> stmtPreviews = new ArrayList<>();
         for (SplitScript script : scripts) {
             Set<SplitQueryType> types = script.getType();
@@ -2493,6 +2509,24 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
                         stmtIsDml = true;
                     } else if (GovStmtSplitServiceImpl.isDdlType(type)) {
                         stmtIsDdl = true;
+                    } else if (GovStmtSplitServiceImpl.isMetadataReadType(type)) {
+                        hasMetadataRead = true;
+                    } else if (type == SplitQueryType.TRANSACTION) {
+                        // BEGIN / COMMIT / ROLLBACK change no data on their own. The structural
+                        // validation that makes them safe (pairing, nesting, body-only-DML) is the
+                        // planner's job above; rejecting them here made every TRANSACTION unit
+                        // unreachable through the ticket path.
+                        hasTransactionControl = true;
+                    } else {
+                        // Anything else is a statement the ticket cannot carry: session controls
+                        // (SET/USE/LOCK TABLES), privilege reads (SHOW GRANTS), performance/log
+                        // reads (SHOW PROCESSLIST) and the admin buckets. Rejecting here is what
+                        // keeps them out of the durable execution plan instead of failing later
+                        // at dispatch.
+                        result.setCheckStatus("FAIL");
+                        result.setErrorMessage(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_STMT_TYPE_UNSUPPORTED.name(),
+                            result.getDbName(), (int) script.getIndex() + 1, type.name()));
+                        return result;
                     }
                 }
             }
@@ -2519,6 +2553,20 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
             stmtPreviews.add(sp);
         }
         result.setStatements(stmtPreviews);
+
+        // A ticket needs at least one real statement. Transaction control alone (BEGIN; COMMIT;)
+        // changes nothing and carries no query, so it cannot form a ticket by itself. A metadata
+        // read alone is rejected for the same reason: it would make the ticket a plain query
+        // executed through the change process. A SELECT is admitted (it is graded DML), so a
+        // read-only query ticket reaches the normal approval flow. Scoped to these two shapes on
+        // purpose: a statement set with no type at all is the pre-existing unparsable/UNKNOWN path,
+        // which stays on its fail-closed HIGH grading instead of becoming a new rejection here.
+        if (!hasDdl && !hasDml && (hasMetadataRead || hasTransactionControl)) {
+            result.setCheckStatus("FAIL");
+            result.setErrorMessage(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_CHANGE_REQUIRED.name(),
+                result.getDbName()));
+            return result;
+        }
 
         String changeType;
         if (hasDdl && hasDml) {
@@ -3118,7 +3166,18 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
                 return true;
             }
             for (SplitQueryType type : types) {
-                if (!GovStmtSplitServiceImpl.isDmlType(type) && !GovStmtSplitServiceImpl.isDdlType(type)) {
+                if (GovStmtSplitServiceImpl.isMetadataReadType(type)) {
+                    // A schema-metadata read (DESC TABLE, SHOW COLUMNS/CREATE/…) touches no session
+                    // context, so it does not poison the group's batch routing. It is admitted to
+                    // the ticket, so this must not silently downgrade a routable DML beside it.
+                    continue;
+                }
+                // SELECT is DML by the ticket's changeType classification, but that is a different
+                // question: a batch tick opens a FRESH session, and SELECT can carry connection
+                // state into the next statement (SELECT ... INTO @v, set_config()). Keep this
+                // gate's own reading of the type set instead of inheriting the DML grouping.
+                if (type == SplitQueryType.SELECT
+                    || (!GovStmtSplitServiceImpl.isDmlType(type) && !GovStmtSplitServiceImpl.isDdlType(type))) {
                     return true;
                 }
             }
@@ -3711,6 +3770,24 @@ public class GovTicketV2ServiceImpl implements GovTicketV2Service {
      * bypass (WAIT_CONFIRM→WAIT_EXEC). operatorUid = the caller uid (service account for
      * open command, owner for console). eventData carries via=EXTERNAL_RESUBMIT + changeType.
      */
+    private void appendSystemDispatchFailedEvent(long ticketId, ChangeType changeType,
+                                                 List<Map<String, Object>> failures) {
+        DmDbChangeEventDO event = new DmDbChangeEventDO();
+        event.setTicketId(ticketId);
+        event.setEventType(GovEventType.SYSTEM_DISPATCH_FAILED.name());
+        event.setFromStatus(ApprovalStatus.WAIT_EXEC.name());
+        event.setToStatus(ApprovalStatus.WAIT_EXEC.name());
+        event.setOperatorUid("SYSTEM");
+
+        Map<String, Object> data = new HashMap<>();
+        data.put("changeType", changeType.name());
+        data.put("via", "EXTERNAL_RESUBMIT");
+        data.put("failures", failures);
+        event.setEventData(JsonUtils.toJson(data));
+
+        dbChangeEventDal.eventMapper().insert(event);
+    }
+
     private void appendSystemConfirmEvent(long ticketId, String uid, ChangeType changeType) {
         DmDbChangeEventDO event = new DmDbChangeEventDO();
         event.setTicketId(ticketId);

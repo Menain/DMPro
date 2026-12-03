@@ -135,12 +135,6 @@ const routes = [
         meta: { requiredAuth: 'RDP_WORKER_ORDER_READ' }
       },
       {
-        path: 'dbChange/ledger/detail',
-        name: 'DbChange_Ledger_Detail',
-        component: () => import(/* webpackChunkName: "db-change" */ '../views/dbChange/ledgerDetail'),
-        meta: { requiredAuth: 'RDP_WORKER_ORDER_READ' }
-      },
-      {
         path: 'dbChange/release',
         name: 'DbChange_Release',
         component: () => import(/* webpackChunkName: "db-change" */ '../views/dbChange/release'),
@@ -160,20 +154,17 @@ const routes = [
       {
         path: 'session',
         name: 'SessionManage',
-        component: () => import(/* webpackChunkName: "session" */ '../views/session/index'),
-        meta: { requiredAuth: 'DM_SESSION_READ' }
+        component: () => import(/* webpackChunkName: "session" */ '../views/session/index')
       },
       {
         path: 'lockAnalysis',
         name: 'LockAnalysis',
-        component: () => import(/* webpackChunkName: "lock-analysis" */ '../views/lockAnalysis/index'),
-        meta: { requiredAuth: 'DM_LOCK_READ' }
+        component: () => import(/* webpackChunkName: "lock-analysis" */ '../views/lockAnalysis/index')
       },
       {
         path: 'space',
         name: 'SpaceUsage',
-        component: () => import(/* webpackChunkName: "space" */ '../views/space/index'),
-        meta: { requiredAuth: 'DM_SPACE_READ' }
+        component: () => import(/* webpackChunkName: "space" */ '../views/space/index')
       },
       {
         path: 'dmdatasource',

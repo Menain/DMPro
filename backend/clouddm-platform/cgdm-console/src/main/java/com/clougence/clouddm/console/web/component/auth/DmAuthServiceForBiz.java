@@ -16,6 +16,7 @@
 package com.clougence.clouddm.console.web.component.auth;
 
 import java.util.List;
+import java.util.Set;
 
 import com.clougence.clouddm.console.web.component.auth.model.QueryRelationAuthResult;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
@@ -48,6 +49,13 @@ public interface DmAuthServiceForBiz {
     QueryRelationAuthResult checkQueryRelationAuth(String puid, String uid, DsLevels levels, List<QueryRequest> requests);
 
     boolean checkResPathChildrenWithoutError(String puid, String uid, long resID, AuthKind authKind, DsResPath resPath, String dataAuthLabel);
+
+    /**
+     * Every data-auth label the user effectively holds on this resource path, taken from the same
+     * rows the per-label checks read. The browse menu uses it to hide operations that would be
+     * rejected, so it must stay at least as permissive as the checks themselves.
+     */
+    Set<String> listResPathAuthLabels(String puid, String uid, long resID, AuthKind authKind, DsResPath resPath);
 
     boolean checkRoleAuthWithoutError(String puid, String uid, String roleAuthLabel);
 

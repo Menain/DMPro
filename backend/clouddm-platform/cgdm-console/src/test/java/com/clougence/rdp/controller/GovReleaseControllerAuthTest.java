@@ -160,13 +160,14 @@ public class GovReleaseControllerAuthTest {
     }
 
     @Test
-    public void returnRelease_hasRefPrimaryOrMaintainer() throws Exception {
+    public void returnRelease_admitsAnyAuthenticatedSessionWithInMethodAdminCheck() throws Exception {
         Method method = GovReleaseController.class.getDeclaredMethod("returnRelease",
             ProdReleaseReturnFO.class, jakarta.servlet.http.HttpServletRequest.class);
         RequestAuth auth = method.getAnnotation(RequestAuth.class);
         assertNotNull("returnRelease must have @RequestAuth", auth);
-        assertEquals("returnRelease must use RefPrimaryOrMaintainer (D1: admin/primary only)",
-            RequestAuth.AuthStrategy.RefPrimaryOrMaintainer, auth.strategy());
+        // 主账号/维护者由方法体内的业务校验判定，以便返回明确业务错误而不是认证拦截器的 406。
+        assertEquals("returnRelease admits any authenticated session (admin/primary checked in method)",
+            RequestAuth.AuthStrategy.RefAnyOnes, auth.strategy());
     }
 
     @Test

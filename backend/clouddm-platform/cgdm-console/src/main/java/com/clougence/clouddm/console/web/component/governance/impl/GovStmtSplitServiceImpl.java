@@ -70,6 +70,7 @@ public class GovStmtSplitServiceImpl implements GovStmtSplitService {
             Set<SplitQueryType> types = script.getType();
             boolean stmtIsDml = false;
             boolean stmtIsDdl = false;
+            boolean stmtIsReadOnly = false;
 
             if (types != null) {
                 for (SplitQueryType type : types) {
@@ -77,9 +78,11 @@ public class GovStmtSplitServiceImpl implements GovStmtSplitService {
                         stmtIsDml = true;
                     } else if (isDdlType(type)) {
                         stmtIsDdl = true;
+                    } else if (isMetadataReadType(type)) {
+                        stmtIsReadOnly = true;
                     } else {
                         throw new ErrorMessageException(
-                            "Governance ticket only accepts DDL and DML, rejected statement type: " + type.name());
+                            "Governance ticket only accepts DDL, DML and metadata read statements, rejected statement type: " + type.name());
                     }
                 }
             }
@@ -99,10 +102,21 @@ public class GovStmtSplitServiceImpl implements GovStmtSplitService {
                 row.setChangeType(ChangeType.MIXED);
             } else if (stmtIsDml) {
                 row.setChangeType(ChangeType.DML);
-            } else {
+            } else if (stmtIsDdl) {
                 row.setChangeType(ChangeType.DDL);
+            } else {
+                // A pure metadata read makes no change: label it read-only instead of claiming a
+                // DDL/DML change the statement cannot make. Its changeType stays null — the
+                // read-only rows are the ticket's companions, the DDL/DML rows classify it.
+                row.setReadOnly(true);
             }
             rows.add(row);
+        }
+
+        // A read-only statement only ever accompanies a change: with no DDL and no DML the ticket
+        // would be a plain query executed through the change process.
+        if (!hasDdl && !hasDml) {
+            throw new ErrorMessageException("Governance ticket requires at least one DDL or DML statement");
         }
 
         GovSplitResult result = new GovSplitResult();
@@ -117,9 +131,19 @@ public class GovStmtSplitServiceImpl implements GovStmtSplitService {
         return result;
     }
 
+    /**
+     * The DML/DQL family a ticket may carry: SELECT alongside INSERT/UPDATE/DELETE/MERGE.
+     * <p>
+     * SELECT is a query, not a change, so {@code changeType} alone cannot distinguish a read from a
+     * write — that is what {@link GovStmtRow#isReadOnly()} and the per-statement type set are for.
+     * Grouping it here keeps this predicate identical to the risk assessor's (which has always
+     * counted SELECT as DML), instead of two classifications drifting apart. One consumer means
+     * something else by "DML": {@code groupCarriesSessionState} asks whether a statement can carry
+     * connection state, and SELECT can ({@code SELECT ... INTO @v}), so it checks SELECT explicitly.
+     */
     public static boolean isDmlType(SplitQueryType type) {
         return switch (type) {
-            case INSERT, UPDATE, DELETE, MERGE -> true;
+            case SELECT, INSERT, UPDATE, DELETE, MERGE -> true;
             default -> false;
         };
     }
@@ -143,5 +167,18 @@ public class GovStmtSplitServiceImpl implements GovStmtSplitService {
             || type == SplitQueryType.GRANT
             || type == SplitQueryType.REVOKE
             || type == SplitQueryType.TRANSFER_PRIVILEGE;
+    }
+
+    /**
+     * Read-only statements a ticket may carry alongside its DDL/DML: the METADATA class only
+     * (DESC/DESCRIBE TABLE, SHOW COLUMNS/TABLES/CREATE/INDEX/…). It changes nothing on the
+     * database, so it neither counts as a change nor lets a ticket exist without one.
+     * <p>
+     * Deliberately narrow: SHOW GRANTS / SHOW PRIVILEGES parse as {@code PRIVILEGE_READ}, and
+     * SHOW PROCESSLIST and friends parse as PERFORMANCE/LOG_READ — the excluded families stay
+     * outside the ticket.
+     */
+    public static boolean isMetadataReadType(SplitQueryType type) {
+        return type == SplitQueryType.METADATA;
     }
 }

@@ -151,6 +151,39 @@ public class ApprovalControlSkipContinueTest {
         verify(autoExecService).continueTask(BIZ_ID, TASK_ID);
     }
 
+    @Test
+    public void skipTask_readOnlyDatasourceGrantCannotControlAnotherUsersJob() {
+        DmAuthUserDO subAccount = new DmAuthUserDO();
+        subAccount.setUid(UID);
+        subAccount.setAccountType(AccountType.SUB_ACCOUNT);
+        subAccount.setParentId(1L);
+        when(userMapper.queryByUid(UID)).thenReturn(subAccount);
+
+        DmApprovalDO ticket = new DmApprovalDO();
+        ticket.setId(TICKET_ID);
+        ticket.setBizId(BIZ_ID);
+        ticket.setOwnerUid("owner");
+        ticket.setPrimaryUid(PUID);
+        ticket.setBindDsId(10L);
+        ticket.setTargetInfo("/inst/db");
+        when(approvalMapper.queryById(TICKET_ID)).thenReturn(ticket);
+
+        com.clougence.clouddm.platform.dal.model.auth.RsAuthPersonObj person =
+            new com.clougence.clouddm.platform.dal.model.auth.RsAuthPersonObj();
+        person.setUid(UID);
+        person.setResAuthLabel(java.util.List.of(
+            com.clougence.clouddm.sdk.security.auth.def.SecDataAuthLabel.DM_DAUTH_QUERY));
+        when(userMapper.queryApproPerson(any(), anyLong(), any(), any())).thenReturn(java.util.List.of(person));
+
+        try {
+            service.skipTask(PUID, UID, buildFO());
+            fail("a read-only datasource grant controlled another user's execution job");
+        } catch (ErrorMessageException expected) {
+            // expected: only DM_DAUTH_TICKET (processing authority) may skip/continue/end
+        }
+        verify(autoExecService, never()).skipTask(any(), anyLong());
+    }
+
     // ======= helpers =======
 
     // ==================== C10 detail assembly (task 10-14, design D5 + red line 4) ====================

@@ -20,6 +20,7 @@ import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.RDP_D
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -125,6 +126,20 @@ public class ActionController {
         vo.setDanger(mo.getActionType().isDanger());
         vo.setSql(StringUtils.join(result.toArray(), "\n\n"));
         return ResWebDataUtils.buildSuccess(vo);
+    }
+
+    @RequestAuth(DM_QUERY_CONSOLE)
+    @RequestMapping(value = "/nodeAuths", method = RequestMethod.POST)
+    public ResWebData<?> nodeAuths(@Valid @RequestBody BrowseNodeAuthFO fo, HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+
+        DsLevels levels = this.checkOwnDataSourceAndReturnDsLevels(puid, fo.getLevels());
+        Long dsID = levels.dsDO().getId();
+        DsResPathObj dsResource = RdpAuthUtils.genResPathByList(levels.dbLevels(), fo.getTargetName());
+
+        Set<String> labels = this.dmAuthServiceForBiz.listResPathAuthLabels(puid, uid, dsID, AuthKind.DataSource, dsResource);
+        return ResWebDataUtils.buildSuccess(labels);
     }
 
     @RequestAuth(DM_QUERY_CONSOLE)

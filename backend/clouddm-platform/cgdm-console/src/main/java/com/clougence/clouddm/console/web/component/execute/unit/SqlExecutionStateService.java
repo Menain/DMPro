@@ -405,8 +405,7 @@ public class SqlExecutionStateService {
     }
 
     /** An offline heartbeat is evidence of missing results, never proof that SQL stopped. */
-    public DmSqlExecutionPlanDO markLostAttempt(long jobId, String reason) {
-        DmSqlExecutionAttemptDO hint = attemptMapper.queryByJobId(jobId);
+    public DmSqlExecutionPlanDO markLostAttempt(long jobId, String reason) {        DmSqlExecutionAttemptDO hint = attemptMapper.queryByJobId(jobId);
         if (hint == null) {
             return null;
         }
@@ -430,8 +429,7 @@ public class SqlExecutionStateService {
     }
 
     /** Only call after an authoritative worker quiescence/identity check; not an applicant claim. */
-    public DmSqlExecutionPlanDO confirmAttemptStopped(long jobId, String attemptId, String operator, String proof) {
-        DmSqlExecutionAttemptDO hint = attemptMapper.queryByJobId(jobId);
+    public DmSqlExecutionPlanDO confirmAttemptStopped(long jobId, String attemptId, String operator, String proof) {        DmSqlExecutionAttemptDO hint = attemptMapper.queryByJobId(jobId);
         require(hint != null && Objects.equals(hint.getAttemptId(), attemptId) && StringUtils.isNotBlank(proof));
         DmSqlExecutionPlanDO plan = planMapper.queryForUpdate(hint.getPlanId());
         DmSqlExecutionAttemptDO attempt = attemptMapper.queryForUpdate(attemptId);
@@ -472,6 +470,50 @@ public class SqlExecutionStateService {
         plan.setActiveAttemptId(null);
         plan.setStateJson(stateJson);
         plan.setStatus(status);
+        return plan;
+    }
+
+    /**
+     * A dispatch-time preparation failure belongs to ONE unit, not to the whole attempt: the unit never
+     * reached the database, so recording it FAILED both stops the plan at the right statement and lets
+     * the applicant see which statement was rejected. Without this the attempt was closed with every
+     * unit still PENDING and the detail page named no statement at all.
+     * <p>
+     * Callable only while the attempt is still unassigned (no worker sequence number): once a worker
+     * could have received it, the outcome must stay UNKNOWN until fenced.
+     */
+    public DmSqlExecutionPlanDO failUndispatchedUnit(long jobId, String unitId, String reason) {
+        DmSqlExecutionAttemptDO hint = attemptMapper.queryByJobId(jobId);
+        if (hint == null) {
+            return null;
+        }
+        DmSqlExecutionPlanDO plan = planMapper.queryForUpdate(hint.getPlanId());
+        DmSqlExecutionAttemptDO attempt = attemptMapper.queryForUpdate(hint.getAttemptId());
+        if (plan == null || !Objects.equals(plan.getActiveAttemptId(), attempt.getAttemptId())
+            || attempt.getWorkerSeqNumber() != null) {
+            return plan;
+        }
+        Map<String, SqlUnitResultDTO> states = resultMap(plan);
+        SqlUnitResultDTO failed = new SqlUnitResultDTO();
+        failed.setJobId(jobId);
+        failed.setUnitId(unitId);
+        failed.setUnitVersion(plan.getRevision());
+        failed.setAttemptId(attempt.getAttemptId());
+        failed.setStatus("FAILED");
+        failed.setMessage(DbErrorSanitizer.sanitize(reason));
+        failed.setStartedAt(System.currentTimeMillis());
+        failed.setFinishedAt(failed.getStartedAt());
+        states.put(unitId, failed);
+
+        String stateJson = JsonUtils.toJson(new ArrayList<>(states.values()));
+        require(attemptMapper.finish(attempt.getAttemptId(), plan.getRevision(), null, "FAILED",
+            JsonUtils.toJson(List.of(failed)), new Date()) == 1);
+        require(planMapper.finishAttempt(plan.getId(), plan.getRevision(), attempt.getAttemptId(), stateJson, "FAILED") == 1);
+        plan.setActiveAttemptId(null);
+        plan.setStateJson(stateJson);
+        plan.setStatus("FAILED");
+        log.info("[SqlExecution] stage=unit_preparation_failed, planId={}, jobId={}, attemptId={}, unitId={}",
+            plan.getId(), jobId, attempt.getAttemptId(), unitId);
         return plan;
     }
 

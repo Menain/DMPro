@@ -44,4 +44,6 @@ public class UserData {
     private String deptIds;
     private String deptNames;
     private String dingtalkUserId;
+    // IdP profile picture URL (OIDC "picture" claim). Raw pass-through; the console validates it.
+    private String avatar;
 }

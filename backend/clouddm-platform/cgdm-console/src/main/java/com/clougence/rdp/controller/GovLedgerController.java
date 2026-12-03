@@ -27,6 +27,9 @@ import com.clougence.clouddm.api.common.rpc.ResWebDataUtils;
 import com.clougence.clouddm.console.web.constants.DmControllerUrlPrefix;
 import com.clougence.clouddm.console.web.global.jwtsession.RequestAuth;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.GovLedgerDetailFO;
+import com.clougence.clouddm.console.web.model.fo.prodrelease.GovLedgerExcludeFO;
+import com.clougence.clouddm.console.web.model.fo.prodrelease.GovLedgerExclusionQueryFO;
+import com.clougence.clouddm.console.web.model.fo.prodrelease.GovLedgerRestoreFO;
 import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2GroupVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.GovLedgerTicketVO;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
@@ -74,5 +77,34 @@ public class GovLedgerController {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         List<GovTicketV2GroupVO> data = govLedgerService.detail(puid, fo);
         return ResWebDataUtils.buildSuccess(data);
+    }
+
+    /** Administrator: remove a ticket from the ledger so it can never be merged into a release again. */
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefPrimaryOrMaintainer)
+    @RequestMapping(value = "/govledger/exclude", method = RequestMethod.POST)
+    public ResWebData<?> exclude(@Valid @RequestBody GovLedgerExcludeFO fo, HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+        boolean administrator = puid.equals(uid) || Boolean.TRUE.equals(request.getAttribute(RdpUserService.IS_MAINTAINER));
+        govLedgerService.exclude(puid, uid, administrator, fo);
+        return ResWebDataUtils.buildSuccess();
+    }
+
+    /** Administrator: put a previously excluded ticket back into the ledger. */
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefPrimaryOrMaintainer)
+    @RequestMapping(value = "/govledger/restore", method = RequestMethod.POST)
+    public ResWebData<?> restore(@Valid @RequestBody GovLedgerRestoreFO fo, HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+        boolean administrator = puid.equals(uid) || Boolean.TRUE.equals(request.getAttribute(RdpUserService.IS_MAINTAINER));
+        govLedgerService.restore(puid, uid, administrator, fo);
+        return ResWebDataUtils.buildSuccess();
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefAnyOnes)
+    @RequestMapping(value = "/govledger/exclusions", method = RequestMethod.POST)
+    public ResWebData<?> exclusions(@RequestBody(required = false) GovLedgerExclusionQueryFO fo, HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        return ResWebDataUtils.buildSuccess(govLedgerService.listExclusions(puid, fo));
     }
 }

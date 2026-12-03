@@ -28,6 +28,7 @@ import com.clougence.clouddm.console.web.component.config.RootUserConfig;
 import com.clougence.clouddm.console.web.component.config.UserConfigService;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
 import com.clougence.clouddm.console.web.component.execute.QueryService;
+import com.clougence.clouddm.console.web.service.security.AuditService;
 import com.clougence.clouddm.console.web.util.DmDsUtils;
 import com.clougence.clouddm.platform.dal.access.SystemDal;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
@@ -71,6 +72,8 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
     private QueryAnalysisService queryAnalysisService;
     @Resource
     private QueryService         queryService;
+    @Resource
+    private AuditService         auditService;
     @Resource
     private DmDsConfigService    dmDsConfigService;
     @Resource
@@ -567,6 +570,8 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
                                                               DmlExplainStatistics statistics, List<DmlExplainResultMO> results) {
         statistics.incrementExecutedCount();
         request.setUseExplain(true);
+        // Pre-analysis EXPLAIN is real database traffic; the audit row goes first (SQL_END only updates by queryId).
+        this.auditService.prepareAudit(context.getDsLevels().dsDO().getId(), context.getApproval().getOwnerUid(), request);
         ResultList resultList = this.queryService.syncExecuteQuery(context.getApproval().getOwnerUid(), sessionId, request);
         List<Result> rawResults = resultList == null ? Collections.emptyList() : resultList.getResultList();
         Result failure = rawResults == null ? null : rawResults.stream().filter(value -> {

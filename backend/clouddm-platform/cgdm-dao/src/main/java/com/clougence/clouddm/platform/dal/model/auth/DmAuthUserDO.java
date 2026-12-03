@@ -60,6 +60,7 @@ public class DmAuthUserDO {
     private String          bindAccount;
     private String          dingtalkUserId;
     private String          dingtalkDeptId;
+    private String          avatar;
     private boolean         allowLocal;
     private boolean         disable;
     private Long            parentId;

@@ -116,6 +116,10 @@ public class AutoExecScheduleService implements UnifiedPostConstruct, DmWorkerRe
             threadPoolExecutor.execute(() -> {
                 try {
                     autoExecService.dispatchJob(id);
+                } catch (RuntimeException e) {
+                    // dispatchJob has already recorded the failure on job/plan; without this log the
+                    // thread pool would swallow the rethrow and leave the console side silent.
+                    log.error("dispatch auto exec job failed, jobId: " + id + ", msg:" + ExceptionUtils.getRootCauseMessage(e), e);
                 } finally {
                     this.taskInQueueSet.remove(id);
                 }

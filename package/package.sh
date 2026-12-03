@@ -24,7 +24,7 @@ VERSION="${CG_CLOUDDM_MAIN_VERSION:-$(grep '^cg\.clouddm\.main\.version=' "$BACK
 DO_BUILD=0
 DO_DOCKER=0
 DOCKER_ARCH=""
-USE_MIRRORS=0
+MIRROR_HOST="${CGDM_MIRROR_HOST:-mirrors.tencentyun.com}"
 
 print_help() {
   if [ "${1:-}" = "--with-version" ]; then
@@ -32,7 +32,7 @@ print_help() {
     echo ""
   fi
   cat <<'HELP'
-Usage: ./package.sh [--build] [--docker [x86_64|arm64]] [--mirrors]
+Usage: ./package.sh [--build] [--docker [x86_64|arm64]] [--mirror-host HOST]
 
 Build modes (at least one required):
   --build                 Compile backend/frontend and create tgz packages.
@@ -41,7 +41,9 @@ Build modes (at least one required):
                           If ARCH is omitted, build all platforms.
 
 Options:
-  --mirrors               Use built-in Ubuntu mirror apt sources while building Docker images.
+  --mirror-host HOST      Package mirror domain used inside Docker builds
+                          (default: mirrors.tencentyun.com, the Tencent Cloud VPC
+                          domain). Use mirrors.cloud.tencent.com outside the VPC.
   -h, --help              Show this help.
 
 Common commands:
@@ -63,8 +65,8 @@ Common commands:
   ./package.sh --build --docker x86_64
       Compile, create tgz packages, then build x86_64 Docker images.
 
-  ./package.sh --docker arm64 --mirrors
-      Build arm64 Docker images with built-in Ubuntu mirrors.
+  ./package.sh --docker arm64 --mirror-host mirrors.cloud.tencent.com
+      Build arm64 Docker images using the public Tencent Cloud mirror domain.
 
 Generated artifacts:
   package/build/
@@ -87,7 +89,15 @@ while [ $# -gt 0 ]; do
         DOCKER_ARCH="$1"; shift
       fi
       ;;
-    --mirrors)  USE_MIRRORS=1; shift ;;
+    --mirrors)
+      # 兼容旧参数：镜像源现在由 --mirror-host 控制，该开关已无作用。
+      echo "warning: --mirrors is deprecated and has no effect; use --mirror-host HOST" >&2
+      shift
+      ;;
+    --mirror-host)
+      MIRROR_HOST="${2:?--mirror-host requires a value}"
+      shift 2
+      ;;
     -h|--help)
       print_help
       exit 0
@@ -129,11 +139,7 @@ if [ "$DO_DOCKER" -eq 1 ]; then
   echo "=== Docker: starting image build ==="
   run_docker_build() {
     local platform_arg="$1"
-    if [ "$USE_MIRRORS" -eq 1 ]; then
-      bash "$SCRIPT_DIR/docker/build-docker.sh" "$VERSION" "$platform_arg" --mirrors
-    else
-      bash "$SCRIPT_DIR/docker/build-docker.sh" "$VERSION" "$platform_arg"
-    fi
+    bash "$SCRIPT_DIR/docker/build-docker.sh" "$VERSION" "$platform_arg" --mirror-host "$MIRROR_HOST"
   }
 
   if [ -z "$DOCKER_ARCH" ]; then

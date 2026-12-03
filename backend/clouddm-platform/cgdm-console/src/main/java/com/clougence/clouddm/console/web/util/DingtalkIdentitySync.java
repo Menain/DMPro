@@ -21,6 +21,7 @@ public class DingtalkIdentitySync {
         if (data == null) {
             return;
         }
+        syncAvatar(uid, data.getAvatar());
         String userId = StringUtils.trimToEmpty(data.getDingtalkUserId()).trim();
         if (userId.isEmpty() || userId.length() > 128) {
             userId = null;
@@ -47,6 +48,27 @@ public class DingtalkIdentitySync {
             authDal.userMapper().updateDingtalkIdentity(uid, userId, deptId);
         } catch (Exception e) {
             log.error("DingTalk identity synchronization failed for uid={}", uid, e);
+        }
+    }
+
+    /** 仅接受 http(s) 绝对地址，长度不超过列宽；非法或为空则保持库中原值不变。 */
+    private void syncAvatar(String uid, String rawAvatar) {
+        String avatar = StringUtils.trimToEmpty(rawAvatar).trim();
+        if (avatar.isEmpty() || avatar.length() > 1024) {
+            return;
+        }
+        String lower = avatar.toLowerCase();
+        if (!lower.startsWith("https://") && !lower.startsWith("http://")) {
+            return;
+        }
+        try {
+            DmAuthUserDO storedUser = authDal.userMapper().queryByUid(uid);
+            if (storedUser == null || avatar.equals(storedUser.getAvatar())) {
+                return;
+            }
+            authDal.userMapper().updateAvatar(uid, avatar);
+        } catch (Exception e) {
+            log.error("Avatar synchronization failed for uid={}", uid, e);
         }
     }
 

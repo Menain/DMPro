@@ -106,6 +106,7 @@ public class ProdReleaseServiceImplTest {
     // ADR-013 M3: the frozen-manifest mapper (plan-drift gate reads) + the segment orchestrator
     private com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseStmtSegmentMapper segmentMapper;
     private com.clougence.clouddm.console.web.component.governance.ReleaseSegmentService releaseSegmentService;
+    private com.clougence.clouddm.platform.dal.mapper.prodrelease.DmGovLedgerExclusionMapper ledgerExclusionMapper;
 
     private static final String PUID = "puid-001";
     private static final String UID  = "uid-001";
@@ -237,6 +238,10 @@ public class ProdReleaseServiceImplTest {
         ReflectionTestUtils.setField(service, "releaseSegmentService", releaseSegmentService);
         ReflectionTestUtils.setField(service, "releaseUnitRouteService",
             mock(com.clougence.clouddm.console.web.component.governance.ReleaseUnitRouteService.class));
+        // Administrator ledger exclusions: no ticket excluded unless a test says so.
+        ledgerExclusionMapper = mock(com.clougence.clouddm.platform.dal.mapper.prodrelease.DmGovLedgerExclusionMapper.class);
+        when(ledgerExclusionMapper.selectCount(any())).thenReturn(0L);
+        ReflectionTestUtils.setField(service, "ledgerExclusionMapper", ledgerExclusionMapper);
     }
 
     // ==================== createRelease four-condition rejection branches ====================
@@ -482,8 +487,27 @@ public class ProdReleaseServiceImplTest {
         }
     }
 
-    // ==================== createRelease tenant check (R1: open-to-all + cross-tenant block) ====================
+    @Test
+    public void createRelease_ledgerExcludedTicket_throws_zeroInserts() {
+        // An administrator removed the ticket from the ledger because it was already executed
+        // by hand on production. Merging it into a release would execute it a second time.
+        long ticketId = 135L;
+        when(approvalMapper.queryById(ticketId)).thenReturn(buildTicket(ticketId, ApprovalStatus.FINISHED, "PRE_DDL"));
+        when(ledgerExclusionMapper.selectCount(any())).thenReturn(1L);
 
+        ProdReleaseCreateFO fo = new ProdReleaseCreateFO();
+        fo.setTicketIds(List.of(ticketId));
+
+        try {
+            service.createRelease(PUID, UID, fo);
+            fail("Expected ErrorMessageException for ledger-excluded ticket");
+        } catch (ErrorMessageException ex) {
+            assertTrue(ex.getMessage().contains(String.valueOf(ticketId)));
+        }
+        verify(releaseMapper, never()).insert(any(DmProdReleaseDO.class));
+    }
+
+    // ==================== createRelease tenant check (R1: open-to-all + cross-tenant block) ====================
     @Test
     public void createRelease_crossTenantTicket_throws_zeroInserts() {
         long ticketId = 110L;

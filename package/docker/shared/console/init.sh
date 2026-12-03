@@ -67,15 +67,22 @@ DST_CONF_FILE=/root/cgdm/console/conf/console.properties
 if [ ! -f "$DST_CONF_FILE" ]; then
   echo "first startup: generating console.properties from env."
   mkdir -p /root/cgdm/console/conf
-  APP_WEB_PORT_SED=$(sed_replacement_escape "${APP_WEB_PORT:-}")
+  # 这两个是启动强依赖，必须兜底：clouddm.rsocket.console.port 写成空串会让
+  # ConsoleConfig.rsocketConsolePort（int）注入失败，整个 Spring 上下文起不来。
+  # 默认值与 Dockerfile 里的 ENV 保持一致。DB_HOST 刻意不兜底，它本来就允许为空，
+  # 为空时下面会跳过 wait_for_db。
+  APP_WEB_PORT_SED=$(sed_replacement_escape "${APP_WEB_PORT:-8222}")
   APP_WEB_JWT_SED=$(sed_replacement_escape "${APP_WEB_JWT:-}")
-  APP_SERVE_NAME_SED=$(sed_replacement_escape "${APP_SERVE_NAME:-}")
-  APP_SERVE_PORT_SED=$(sed_replacement_escape "${APP_SERVE_PORT:-}")
+  APP_SERVE_NAME_SED=$(sed_replacement_escape "${APP_SERVE_NAME:-127.0.0.1}")
+  APP_SERVE_PORT_SED=$(sed_replacement_escape "${APP_SERVE_PORT:-8008}")
   DB_HOST_SED=$(sed_replacement_escape "${DB_HOST:-}")
   DB_PORT_SED=$(sed_replacement_escape "${DB_PORT:-}")
   DB_DATABASE_SED=$(sed_replacement_escape "${DB_DATABASE:-}")
   DB_USERNAME_SED=$(sed_replacement_escape "${DB_USERNAME:-}")
   DB_PASSWORD_SED=$(sed_replacement_escape "${DB_PASSWORD:-}")
+  CONSOLE_CROSS_ORIGINS_SED=$(sed_replacement_escape "${CONSOLE_CROSS_ORIGINS:-*}")
+  REPORT_ENABLED_SED=$(sed_replacement_escape "${REPORT_ENABLED:-true}")
+  UPGRADE_ENABLED_SED=$(sed_replacement_escape "${UPGRADE_ENABLED:-true}")
   sed -e "s/%APP_WEB_PORT%/$APP_WEB_PORT_SED/g" \
       -e "s/%APP_WEB_JWT%/$APP_WEB_JWT_SED/g" \
       -e "s/%APP_SERVE_NAME%/$APP_SERVE_NAME_SED/g" \
@@ -85,6 +92,9 @@ if [ ! -f "$DST_CONF_FILE" ]; then
       -e "s/%DB_DATABASE%/$DB_DATABASE_SED/g" \
       -e "s/%DB_USERNAME%/$DB_USERNAME_SED/g" \
       -e "s/%DB_PASSWORD%/$DB_PASSWORD_SED/g" \
+      -e "s/%CONSOLE_CROSS_ORIGINS%/$CONSOLE_CROSS_ORIGINS_SED/g" \
+      -e "s/%REPORT_ENABLED%/$REPORT_ENABLED_SED/g" \
+      -e "s/%UPGRADE_ENABLED%/$UPGRADE_ENABLED_SED/g" \
     /docker-entrypoint-init/copy_console.properties > "$DST_CONF_FILE"
 fi
 

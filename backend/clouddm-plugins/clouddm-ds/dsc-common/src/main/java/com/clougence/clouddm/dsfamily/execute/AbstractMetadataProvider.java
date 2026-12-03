@@ -270,15 +270,15 @@ public abstract class AbstractMetadataProvider {
             if (CollectionUtils.isEmpty(rdbTables)) {
                 return null;
             }
-            RdbTable result = rdbTables.get(0);
-            Map<String, List<RdbColumn>> allColumns = this.fetchTableColumns(conn, catalog, schema, tables);
-            List<RdbColumn> rdbColumns = allColumns.get(table);
-            Map<String, RdbColumn> columnHashMap = new HashMap<>();
-            for (RdbColumn rdbColumn : rdbColumns) {
-                columnHashMap.put(rdbColumn.getName(), rdbColumn);
-            }
-            result.setColumns(columnHashMap);
-            return result;
+            RdbTableUtilsInfo batchInfo = new RdbTableUtilsInfo();
+            batchInfo.setAllColumns(this.fetchTableColumns(conn, catalog, schema, tables));
+            batchInfo.setPkUkMap(this.fetchPrimaryUnique(conn, catalog, schema, tables));
+            batchInfo.setFkMap(this.fetchForeignKeys(conn, catalog, schema, tables));
+            batchInfo.setIndexMap(this.fetchIndexes(conn, catalog, schema, tables));
+            batchInfo.setPartitionMap(this.fetchTablePartition(conn, catalog, schema, tables));
+            batchInfo.setConstraintMap(this.fetchTableConstraints(conn, catalog, schema, tables));
+            List<RdbTable> filled = RdbTableUtils.fillRdbTable(rdbTables, batchInfo);
+            return filled.isEmpty() ? null : filled.get(0);
         }
     }
 

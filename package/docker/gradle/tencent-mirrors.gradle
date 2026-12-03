@@ -1,0 +1,77 @@
+// ============================================================================
+// 构建期仓库重定向：把所有 Maven / Gradle 插件下载指向腾讯云镜像。
+//
+// 只在容器构建里通过 `gradlew --init-script` 加载，不进入仓库的 buildSrc，
+// 本地开发仍走 mavenCentral()。宿主通过 -Dcgdm.mirrorHost= 传入镜像域名，
+// 默认 mirrors.tencentyun.com（腾讯云 VPC 内网域名）。
+//
+// 覆盖到的三处仓库声明（都在 backend/ 下）：
+//   backend/buildSrc/build.gradle:21                 mavenCentral() + gradlePluginPortal()
+//   .../com.clougence.java-conventions.gradle:21     mavenCentral()
+//   .../com.clougence.plugin-conventions.gradle:24   mavenCentral()
+// 以及内置驱动下载（MavenResourcePreparer 的 cg.driver.maven.repository，
+// 默认 repo1.maven.org，由下面的 JavaExec 注入覆盖）。
+// ============================================================================
+
+def mirrorHost = System.getProperty('cgdm.mirrorHost') ?: System.getenv('CGDM_MIRROR_HOST') ?: 'mirrors.tencentyun.com'
+def mavenPublic = "https://${mirrorHost}/nexus/repository/maven-public/"
+def gradlePlugins = "https://${mirrorHost}/nexus/repository/gradle-plugins/"
+def builtinDriverRepo = mavenPublic
+
+def mavenCentralHosts = ['repo.maven.apache.org', 'repo1.maven.org'] as Set
+def pluginPortalHosts = ['plugins.gradle.org'] as Set
+
+def redirect = { String host, String current, String fallback ->
+    if (mavenCentralHosts.contains(host)) {
+        return mavenPublic
+    }
+    if (pluginPortalHosts.contains(host)) {
+        return gradlePlugins
+    }
+    return current
+}
+
+// 插件解析（settings.pluginManagement）—— 对主构建与 buildSrc 都生效。
+gradle.beforeSettings { settings ->
+    settings.pluginManagement.repositories {
+        clear()
+        maven {
+            name = 'tencentGradlePlugins'
+            url = gradlePlugins
+        }
+    }
+}
+
+// 依赖解析（各 project 的 repositories）。
+gradle.beforeProject { project ->
+    project.repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+        def host = repo.url?.host
+        if (host != null) {
+            def redirected = redirect(host, repo.url.toString(), null)
+            if (redirected != null) {
+                repo.url = new URI(redirected)
+            }
+        }
+    }
+
+    // 内置驱动 bundle（:pkg-builtin-drivers:generateBuiltinDrivers）是 fork 出去的
+    // JavaExec 子进程，不继承 Gradle daemon 的 -D 参数，必须显式注入。
+    project.tasks.withType(org.gradle.api.tasks.JavaExec).configureEach { task ->
+        task.systemProperty('cg.driver.maven.repository', builtinDriverRepo)
+    }
+}
+
+// 自检：传 -Dcgdm.mirrorDebug=true 时打印实际生效的仓库地址，便于确认重定向生效。
+if (System.getProperty('cgdm.mirrorDebug') == 'true') {
+    gradle.projectsEvaluated { g ->
+        g.rootProject.allprojects { p ->
+            def urls = p.repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).collect { it.url.toString() }
+            if (!urls.isEmpty()) {
+                println "[cgdm-mirror] ${g.rootProject.name}${p.path} -> ${urls}"
+            }
+        }
+        g.rootProject.tasks.withType(org.gradle.api.tasks.JavaExec).configureEach { t ->
+            t.doFirst { println "[cgdm-mirror] JavaExec ${t.path} cg.driver.maven.repository=${t.systemProperties['cg.driver.maven.repository']}" }
+        }
+    }
+}

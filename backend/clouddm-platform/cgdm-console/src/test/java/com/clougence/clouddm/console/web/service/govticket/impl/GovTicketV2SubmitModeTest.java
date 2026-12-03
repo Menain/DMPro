@@ -668,6 +668,10 @@ public class GovTicketV2SubmitModeTest {
         ReflectionTestUtils.setField(admission, "pairs", ReflectionTestUtils.getField(service, "dbPairDal"));
         ReflectionTestUtils.setField(admission, "datasources", ReflectionTestUtils.getField(service, "dsDal"));
         ReflectionTestUtils.setField(admission, "namingDao", namingDao);
+        var resAuth = mock(com.clougence.clouddm.console.web.component.auth.DmResAuthService.class);
+        when(resAuth.listResByUserContainAnyAuth(UID, com.clougence.clouddm.sdk.security.auth.AuthKind.DataSource))
+            .thenReturn(java.util.List.of(10L, 20L));
+        ReflectionTestUtils.setField(admission, "dmResAuthService", resAuth);
         ReflectionTestUtils.setField(admission, "engine", engine);
         var manager = mock(org.springframework.transaction.PlatformTransactionManager.class);
         when(manager.getTransaction(any())).thenAnswer(i -> new org.springframework.transaction.support.SimpleTransactionStatus());

@@ -53,6 +53,7 @@ import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.component.execute.QueryService;
 import com.clougence.clouddm.console.web.component.governance.TicketSegment;
 import com.clougence.clouddm.console.web.component.opsdiag.OpsDiagnosticExecutor;
+import com.clougence.clouddm.console.web.service.security.AuditService;
 import com.clougence.clouddm.console.web.service.asyntask.AsyncTaskServiceService;
 import com.clougence.clouddm.console.web.service.dmlbatch.asyntask.DmlBatchAsyncTask;
 import com.clougence.clouddm.console.web.service.dmlbatch.asyntask.DmlBatchAsyncTaskConfig;
@@ -181,6 +182,7 @@ public class DmlBatchServiceProbeTest {
         when(queryService.createSession(anyString(), any(), any())).thenReturn(DIAG_SESSION);
 
         ReflectionTestUtils.setField(diagnosticExecutor, "queryService", queryService);
+        ReflectionTestUtils.setField(diagnosticExecutor, "auditService", mock(AuditService.class));
         ReflectionTestUtils.setField(service, "diagnosticExecutor", diagnosticExecutor);
         ReflectionTestUtils.setField(service, "systemDal", systemDal);
         ReflectionTestUtils.setField(service, "asyncTaskServiceService", asyncTaskServiceService);

@@ -12,7 +12,7 @@
 
 - 页面与路由:`views/system/ghost/settings.vue`(「无锁变更」配置页 `/system/ghost/settings`:gh-ost 区块+无锁数据变更区块+钉钉桥接区块三块并列独立保存)、`views/ticket/components/GhostGroupPanel.vue`+`DmlBatchGroupPanel.vue`(段视图/批进度/控制按钮/人工裁决 modal,C10 措辞纪律零触碰面)、`components/function/GhostProgressBar.vue`(survey E5);
 - 后端:`GhostController`(`/api/entry/ghost`)、`DmlBatchController`(`/dmlBatch`)、`DockTaskController`(dock guard);GhostService/DmlBatchService/两 AsyncTask+通道 C(OpsDiagnosticExecutor,无独立 UI=设计使然);插件 plus-online-ddl;
-- 权限点:DM_GHOST_EXEC(B7 复用裁决 #15,含 DM_SPACE_READ);
+- 权限点:DM_GHOST_EXEC(B7 复用裁决 #15;原 `include = DM_SPACE_READ` 已随诊断三页对所有人开放而移除,空间占用接口现为仅登录);
 - KV:ghostSizeThresholdMb/ghostRowThreshold/ghostDefaultOptions/ghostAutoRoute+dmlRowThreshold/dmlBatchSize/dmlBatchIntervalMs/dmlLagThresholdSec/dmlBatchTimeoutSec/dmlBatchAutoRoute(六 KV 失效安全解析);
 - 不覆盖:发布链段派发/override(→e4 E4-06~13+IS-C7-*)、审计行(→e8)、错误净化(→e2 E2-12a)、工单链完整契约(两手册)。
 

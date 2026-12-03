@@ -96,9 +96,6 @@ export default {
       if (path === '/dbChange/ledger' || path === '/dbChange/ledger/') {
         return this.$t('bian-geng-tai-zhang-lie-biao');
       }
-      if (path.indexOf('/dbChange/ledger') === 0) {
-        return this.$t('bian-geng-tai-zhang');
-      }
       if (path === '/dbChange/release' || path === '/dbChange/release/') {
         return this.$t('sheng-chan-fa-bu-dan-lie-biao');
       }
@@ -346,12 +343,6 @@ export default {
       }
       if (path === '/ticket_create') {
         return [ticketRoot, { label: this.$t('chuang-jian-gong-dan'), to: this.$route.fullPath }];
-      }
-      if (path === '/dbChange/ledger/detail') {
-        return [
-          { label: this.$t('bian-geng-tai-zhang-lie-biao'), to: '/dbChange/ledger' },
-          { label: this.$t('tai-zhang-xiang-qing'), to: this.$route.fullPath }
-        ];
       }
       if (/^\/dbChange\/release\/[^/]+$/.test(path)) {
         return [

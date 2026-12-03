@@ -712,6 +712,42 @@ public class SqlExecutionStateServiceTest {
         assertEquals(0, JsonUtils.toObj(paused.getStateJson(), SqlUnitResultDTO[].class).length);
     }
 
+    @Test
+    public void undispatchedPreparationFailureMarksTheExactUnitFailed() {
+        // A statement that dies in prepare() never reaches claimUnit, so the attempt has no
+        // current unit for markLostAttempt to hang the failure on: every unit would stay PENDING
+        // and the detail page would show nothing in error. The failing unit id travels in
+        // SqlUnitPreparationException and is recorded here instead.
+        when(attempts.queryByJobId(99L)).thenReturn(attempt);
+        attempt.setWorkerSeqNumber(null);
+        attempt.setCurrentUnitId(null);
+        when(attempts.finish(eq("attempt"), eq(3), isNull(), eq("FAILED"), anyString(), any())).thenReturn(1);
+        when(plans.finishAttempt(eq(10L), eq(3), eq("attempt"), anyString(), eq("FAILED"))).thenReturn(1);
+
+        DmSqlExecutionPlanDO failed = service.failUndispatchedUnit(99L, "B", "desc table has no select node");
+
+        assertEquals("FAILED", failed.getStatus());
+        assertNull(failed.getActiveAttemptId());
+        SqlUnitResultDTO[] states = JsonUtils.toObj(failed.getStateJson(), SqlUnitResultDTO[].class);
+        assertEquals(1, states.length);
+        assertEquals("B", states[0].getUnitId());
+        assertEquals("FAILED", states[0].getStatus());
+        assertEquals("desc table has no select node", states[0].getMessage());
+        verify(attempts).finish(eq("attempt"), eq(3), isNull(), eq("FAILED"), anyString(), any());
+    }
+
+    @Test
+    public void undispatchedFailureIsIgnoredOnceTheWorkerAlreadyRegistered() {
+        // Once the worker reports in, the normal report/markLost path owns the plan; a late
+        // preparation failure must not overwrite a live attempt.
+        when(attempts.queryByJobId(99L)).thenReturn(attempt); // setup leaves workerSeqNumber = "worker"
+        assertSame(plan, service.failUndispatchedUnit(99L, "B", "too late"));
+        assertEquals("RUNNING", plan.getStatus());
+        assertEquals("attempt", plan.getActiveAttemptId());
+        verify(attempts, never()).finish(anyString(), anyInt(), anyString(), anyString(), anyString(), any());
+        verify(plans, never()).finishAttempt(anyLong(), anyInt(), anyString(), anyString(), anyString());
+    }
+
     private SqlExecutionUnitPlan script(String... sqls) {
         SqlExecutionUnitPlan plan = new SqlExecutionUnitPlan();
         List<SqlExecutionUnit> units = new ArrayList<>();

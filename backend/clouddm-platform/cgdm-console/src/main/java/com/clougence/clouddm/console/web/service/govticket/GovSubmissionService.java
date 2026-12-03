@@ -10,8 +10,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.console.web.component.approval.model.ApprovalMO;
 import com.clougence.clouddm.console.web.component.bridge.DingBridgeOutboundService;
+import com.clougence.clouddm.console.web.component.auth.DmResAuthService;
 import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
 import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
+import com.clougence.clouddm.console.web.global.i18n.I18nRdpMsgKeys;
 import com.clougence.clouddm.console.web.model.fo.govticket.*;
 import com.clougence.clouddm.console.web.model.vo.govticket.*;
 import com.clougence.clouddm.console.web.service.govticket.impl.GovTicketV2ServiceImpl;
@@ -43,6 +45,7 @@ public class GovSubmissionService {
     @Resource private com.clougence.clouddm.console.web.service.envparam.DmEnvParamService envParams;
     @Resource private ProjectOwnershipService ownership;
     @Resource private NamingDao namingDao;
+    @Resource private DmResAuthService dmResAuthService;
     @Resource private com.clougence.clouddm.console.web.service.dmlbatch.DmlBatchRejectTrailService rejectionTrail;
     @Resource private SqlExecutionStateService states;
     @Resource private GovSqlExpandService sqlExpander;
@@ -121,6 +124,7 @@ public class GovSubmissionService {
             long dsId = targetId;
             var ds = datasources.dsMapper().queryDsIdentityById(dsId);
             require(ds != null && puid.equals(ds.getUid()));
+            checkDsAccess(uid, dsId);
             // Applying for a change does not require the resource's approval/execution permission.
             // The controller checks the submission role; processing endpoints keep their own guards.
             if ("PROD_DML".equals(fo.getTicketType()) && "DIRECT".equals(mode)) {
@@ -507,5 +511,17 @@ public class GovSubmissionService {
     }
     private ErrorMessageException invalid() {
         return new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+    }
+
+    /**
+     * Submitting a change does not require processing rights, but the applicant must still have
+     * an effective authorization on the target datasource (same rule as the Open API list filter).
+     */
+    private void checkDsAccess(String uid, long dsId) {
+        List<Long> authedDsIds = dmResAuthService.listResByUserContainAnyAuth(uid, com.clougence.clouddm.sdk.security.auth.AuthKind.DataSource);
+        if (authedDsIds == null || !authedDsIds.contains(dsId)) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nRdpMsgKeys.AUTH_NO_AUTH_ERROR.name(),
+                com.clougence.clouddm.sdk.security.auth.def.SecDataAuthLabel.DM_DAUTH_QUERY));
+        }
     }
 }

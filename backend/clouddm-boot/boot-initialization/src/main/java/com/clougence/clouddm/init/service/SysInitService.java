@@ -96,6 +96,9 @@ public class SysInitService {
     public TestDbResult testDbConnection(String jdbcUrl, String username, String password) {
         TestDbResult result = new TestDbResult();
         try {
+            if (SysInitDefService.MASKED_SECRET.equals(password)) {
+                password = this.defService.loadSystemProperties().getProperty("spring.datasource.password");
+            }
             DatabaseInspection info = inspectDatabase(jdbcUrl, username, password, true);
             applyInspectionResult(result, info);
         } catch (Exception e) {
@@ -669,17 +672,32 @@ public class SysInitService {
         if (normalizedConfig.containsKey(JDBC_URL_CONFIG_KEY)) {
             normalizedConfig.put(JDBC_URL_CONFIG_KEY, normalizeJdbcUrlForPersistence(normalizedConfig.get(JDBC_URL_CONFIG_KEY)));
         }
+        // A masked secret means "keep the configured value". Dropping the key lets both
+        // resolveConfigValue and replaceConfigLines fall back to the existing property.
+        for (String key : SysInitDefService.SECRET_KEYS) {
+            if (SysInitDefService.MASKED_SECRET.equals(normalizedConfig.get(key))) {
+                normalizedConfig.remove(key);
+            }
+        }
         return normalizedConfig;
     }
 
+    /**
+     * Only trims for persistence: the driver parameters after {@code ?} are part of the connection
+     * contract (e.g. {@code allowPublicKeyRetrieval} for MySQL 8 SHA-2 accounts, {@code serverTimezone}),
+     * so dropping them here would silently break the next startup.
+     */
     private String normalizeJdbcUrlForPersistence(String jdbcUrl) {
         if (StringUtils.isBlank(jdbcUrl)) {
             return jdbcUrl;
         }
+        return jdbcUrl.trim();
+    }
 
-        String normalizedJdbcUrl = jdbcUrl.trim();
-        int queryIndex = normalizedJdbcUrl.indexOf('?');
-        return queryIndex >= 0 ? normalizedJdbcUrl.substring(0, queryIndex) : normalizedJdbcUrl;
+    /** Server-level URL for CREATE DATABASE: no database name and no driver parameters. */
+    private String stripJdbcUrlQuery(String jdbcUrl) {
+        int queryIndex = jdbcUrl.indexOf('?');
+        return queryIndex >= 0 ? jdbcUrl.substring(0, queryIndex) : jdbcUrl;
     }
 
     private boolean shouldPersistInitField(String key) {
@@ -705,7 +723,7 @@ public class SysInitService {
     private String resolveConfigValue(Map<String, String> userConfig, Properties props, String key) {
         if (userConfig != null && userConfig.containsKey(key)) {
             String value = userConfig.get(key);
-            if (StringUtils.isNotBlank(value)) {
+            if (StringUtils.isNotBlank(value) && !SysInitDefService.MASKED_SECRET.equals(value)) {
                 return value;
             }
         }
@@ -727,7 +745,7 @@ public class SysInitService {
             throw new SQLException("JDBC URL 不能为空");
         }
 
-        String base = normalizeJdbcUrlForPersistence(jdbcUrl);
+        String base = stripJdbcUrlQuery(jdbcUrl.trim());
         int slashIndex = base.lastIndexOf('/');
         if (slashIndex < 0 || slashIndex == base.length() - 1) {
             throw new SQLException("JDBC URL 缺少数据库名");

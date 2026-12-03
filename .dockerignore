@@ -1,0 +1,44 @@
+# 构建上下文是仓库根目录，本文件用于把无关内容挡在上下文之外。
+# 注意：不要排除任何构建需要的路径 —— backend/、frontend/src、
+# frontend/package-lock.json、package/pkg、package/legal、LICENSE.txt 必须保留。
+
+# 版本控制与 IDE
+.git
+.gitignore
+.idea
+.vscode
+.DS_Store
+
+# 构建产物与缓存
+**/build/
+**/.gradle/
+backend/logs
+backend/data
+backend/install_upgrade.log
+backend/config/
+frontend/dist
+frontend/node_modules
+frontend/.cache
+package/build
+package/docker/build
+out
+target
+
+# 本地运行时目录与临时文件
+/data
+/logs
+install_upgrade.log
+*.tar
+*.tar.gz
+
+# Agent / 协作工具目录，与构建无关
+.claude
+.trellis
+.design_docs
+dev-alone.sh
+
+# 内置驱动缓存：由 generateBuiltinDrivers 在构建阶段重新解析（约 155MB）。
+# `.cache/bundle` 是 Dockerfile 里通过 CG_BUILTIN_DRIVERS_BUNDLE_DIR 指定的位置，
+# 挂载为 type=cache，不会进镜像层；`bundle` 是宿主机本地构建的默认输出。
+package/pkg/builtin-drivers/bundle
+package/pkg/builtin-drivers/.cache

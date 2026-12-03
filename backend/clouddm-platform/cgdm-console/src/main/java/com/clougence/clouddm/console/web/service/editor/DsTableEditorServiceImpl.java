@@ -37,6 +37,7 @@ import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
 import com.clougence.clouddm.console.web.model.fo.editor.table.*;
 import com.clougence.clouddm.console.web.model.vo.editor.table.TableEditorForm;
 import com.clougence.clouddm.console.web.service.editor.model.ResultSetDTO;
+import com.clougence.clouddm.console.web.service.security.AuditService;
 import com.clougence.clouddm.console.web.util.DmDsUtils;
 import com.clougence.clouddm.console.web.util.TableEditorUiDataUtils;
 import com.clougence.clouddm.console.web.util.UiWebUtil;
@@ -85,6 +86,8 @@ public class DsTableEditorServiceImpl implements DsTableEditorService {
     private DmDsConfigService                  dmDsConfigService;
     @Resource
     private QueryService                       queryService;
+    @Resource
+    private AuditService                       auditService;
     private final Map<String, TableEditorForm> dsUiEditorCache = new ConcurrentHashMap<>();
 
     /** for service API '/editor/table/editorDef' */
@@ -228,10 +231,14 @@ public class DsTableEditorServiceImpl implements DsTableEditorService {
             List<ResultSetDTO> dtos = new ArrayList<>();
             for (String sql : execFO.getSqlList()) {
                 QueryRequest request = queryDTO.clone();
+                // clone() keeps the template's queryId; the audit row is keyed by it and CONSOLE reuses must not collide.
+                request.setQueryId(PluginManager.findSessionSpi(dsDO.getDataSourceType()).newQueryId());
                 request.setQueryBody(sql);
                 request.setQueryArgs(Collections.emptyList());
                 request.setQueryTypes(Set.of(SplitQueryType.UNKNOWN)); // TODO bad way
                 request.setRequester(Requester.CONSOLE);
+
+                this.auditService.prepareAudit(dsDO.getId(), uid, request);
 
                 ResultList list = this.queryService.syncExecuteQuery(uid, sessionId, request);
                 List<Result> collect = list.getResultList().stream().filter(r -> r.getResultType() == ResultType.ResultCount).collect(Collectors.toList());
