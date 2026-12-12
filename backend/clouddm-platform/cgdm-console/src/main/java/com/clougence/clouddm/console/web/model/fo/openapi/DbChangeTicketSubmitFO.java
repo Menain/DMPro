@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -28,9 +28,9 @@ import lombok.Setter;
 /**
  * FO for the open API /tickets/submit endpoint (governance ticket proxy submit).
  * <p>
- * {@code ownerAccount} is the platform account of the ticket applicant — the ticket
- * will be created with this user as ownerUid (used for return/IM notification routing).
- * The caller's puid (from AK/SK) must match the resolved user's primaryUid.
+ * {@code ownerAccount} optionally names the ticket applicant (the ticket becomes this user's,
+ * which decides return/IM notification routing). Omit it to submit as the AK's own account;
+ * when present, the caller's puid (from AK/SK) must match the resolved user's primaryUid.
  * <p>
  * The remaining fields are the GovTicketV2SubmitFO open subset: ticketType, approvalMode,
  * groups (pairId + sqlContent), ticketTitle, description, projectGroupId.
@@ -44,8 +44,8 @@ public class DbChangeTicketSubmitFO {
     private String submissionKey;
 
 
-    @McpField(value = DmMcpI18nKey.F_OWNER_ACCOUNT_DESC, required = true)
-    @NotBlank(message = "ownerAccount is required")
+    /** Optional: defaults to the AK's own account. Set it only to submit on someone else's behalf. */
+    @McpField(value = DmMcpI18nKey.F_OWNER_ACCOUNT_DESC, required = false)
     private String ownerAccount;
 
     @McpField(value = DmMcpI18nKey.F_TICKET_TYPE_DESC, required = true)

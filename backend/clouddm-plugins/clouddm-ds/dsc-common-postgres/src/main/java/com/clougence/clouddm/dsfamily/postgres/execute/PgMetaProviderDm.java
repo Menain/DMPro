@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -47,7 +47,7 @@ public class PgMetaProviderDm extends AbstractMetadataProvider implements MetaDa
 
     private Long                  serverVersionNumber;
 
-    private static final String   QUERY_TABLE_DETAIL   = "SELECT   nc.nspname, ###SPECIALCOLUMN### C.relname,  C.relkind,  C.relpersistence,  CASE\n"
+    private static final String   QUERY_TABLE_DETAIL   = "SELECT   nc.nspname, ###SPECIALCOLUMN### C.relname,  C.relkind,  C.relpersistence,  ###RELISPARTITION_SELECT###,  CASE\n"
                                                          + "        WHEN ts.spcname IS NULL THEN 'pg_default'    ELSE ts.spcname    END AS spcname,\n"
                                                          + "    d.description AS table_comment,\n"
                                                          + "    STRING_AGG(inh.inhparent::regclass::text, ',') AS parent_table,   C.reloptions FROM\n"
@@ -55,7 +55,7 @@ public class PgMetaProviderDm extends AbstractMetadataProvider implements MetaDa
                                                          + "LEFT JOIN pg_tablespace ts ON C.reltablespace = ts.oid LEFT JOIN pg_inherits inh ON C.oid = inh.inhrelid LEFT JOIN pg_description d ON C.oid = d.objoid AND d.objsubid=0\n"
                                                          + "WHERE   NOT pg_is_other_temp_schema(nc.oid)   AND ###CONDITION###\n"
                                                          + "    AND nc.nspname = ###NSPNAME###    AND C.relname  IN ###RELNAME###  GROUP BY    nc.nspname,\n"
-                                                         + "    C.relname,    C.relkind,   C.relpersistence,   ts.spcname,  ###SPECIALCOLUMN###  C.relfilenode, C.reloptions,  d.description;";
+                                                         + "    C.relname,    C.relkind,   C.relpersistence,   ###RELISPARTITION_GROUP###ts.spcname,  ###SPECIALCOLUMN###  C.relfilenode, C.reloptions,  d.description;";
 
     private static final String   QUERY_VIEW_DETAIL    = "SELECT   nc.nspname, ###SPECIALCOLUMN### C.relname,  C.relkind,  C.relpersistence, V.definition, CASE\n"
                                                          + "        WHEN ts.spcname IS NULL THEN 'pg_default'    ELSE ts.spcname    END AS spcname,\n"
@@ -73,7 +73,7 @@ public class PgMetaProviderDm extends AbstractMetadataProvider implements MetaDa
                                                          + "      C.relname AS TABLE_NAME,   A.attname AS COLUMN_NAME,  A.atttypid AS type_oid,\n"
                                                          + "      A.atttypmod AS type_mod,  CASE      WHEN T.typtype = 'd' THEN\n"
                                                          + "         format_type ( T.typbasetype, NULL :: INTEGER ) ELSE format_type ( A.atttypid, NULL :: INTEGER ) \n"
-                                                         + "      END AS type_name,   ( T.typelem <> 0 :: oid AND T.typlen = '-1' :: INTEGER ) AS type_is_array,\n"
+                                                         + "      END AS type_name, format_type ( A.atttypid, A.atttypmod ) AS full_type_name, ( T.typelem <> 0 :: oid AND T.typlen = '-1' :: INTEGER ) AS type_is_array,\n"
                                                          + "         T.typbasetype,    T.typtype,   A.attnotnull \n"
                                                          + "         OR ( T.typtype = 'd' AND T.typnotnull ) AS not_null,A.attndims, A.attlen,\n"
                                                          + "         information_schema._pg_char_max_length ( information_schema._pg_truetypid ( A.*, T.* ), information_schema._pg_truetypmod ( A.*, T.* ) ) AS character_maximum_length,\n"
@@ -107,6 +107,7 @@ public class PgMetaProviderDm extends AbstractMetadataProvider implements MetaDa
     private static final String   COLUMNS_VERSION_LE10 = COLUMNS_BASIS.replace("###RESULT_SET###", "").replace("###JOIN_TABLE###", "");
 
     private static final String   CONST_PUI            = "SELECT tmp.table_schema, tmp.TABLE_NAME, tmp.isunique, tmp.isprimary, tmp.index_name, tmp.TYPE, tmp.attnum,\n"
+                                                         + "\tCASE WHEN tmp.attnum > tmp.indnkeyatts THEN TRUE ELSE FALSE END AS is_include,\n"
                                                          + "\tTRIM ( BOTH '\"' FROM pg_catalog.pg_get_indexdef ( tmp.ci_oid, tmp.attnum, FALSE ) ) AS COLUMN_NAME, CASE\n"
                                                          + " WHEN tmp.am_name = 'btree' THEN CASE "
                                                          + "\t\t\tWHEN tmp.i_indoption [ tmp.attnum - 1 ] & 1 = 1 THEN 'D' ELSE 'A'  END ELSE NULL \n"
@@ -118,7 +119,7 @@ public class PgMetaProviderDm extends AbstractMetadataProvider implements MetaDa
                                                          + "\t\tct.relname AS TABLE_NAME, i.indisunique AS isunique, i.indisprimary AS isprimary,\n"
                                                          + "\t\tci.relname AS index_name, A.attnum, CASE  WHEN i.indisclustered = TRUE THEN 1 ELSE CASE "
                                                          + "\t\t\t\tWHEN am.amname = 'hash' THEN 2 ELSE 3 END END AS TYPE,\n"
-                                                         + "\t\t\tci.oid AS ci_oid, i.indoption AS i_indoption, am.amname AS am_name,\n"
+                                                         + "\t\t\tci.oid AS ci_oid, ###KEYATTS### AS indnkeyatts, i.indoption AS i_indoption, am.amname AS am_name,\n"
                                                          + "\t\t\tcon.condeferrable AS DEFERRABLE, CASE WHEN con.condeferred = FALSE THEN\n"
                                                          + "\t\t\t\t'INITIALLY IMMEDIATE' ELSE 'INITIALLY DEFERRED' END AS INITIALLY, co.collname AS COLLATION_NAME,\n"
                                                          + "\t\t\tnc.nspname AS collation_schema_name, po.opcname, np.nspname AS opcname_schema_name,a.attcollation,ci.reloptions,pt.spcname        as tablespace,  pg_get_expr(i.indpred, i.indrelid) AS predicate\n"
@@ -136,8 +137,11 @@ public class PgMetaProviderDm extends AbstractMetadataProvider implements MetaDa
                                                          + "\t\t\tAND n.nspname = ###SCHEMA_NAME### AND ct.relname IN  ###TABLE_NAME### ###PUI### ) AS tmp\n"
                                                          + "\t\tLEFT JOIN pg_catalog.pg_description pd ON ( tmp.ci_oid = pd.objoid )  ORDER BY tmp.isunique,\n"
                                                          + "\t\ttmp.TYPE, tmp.index_name, tmp.attnum";
-    private static final String   CONST_PKUK           = CONST_PUI.replace("###PUI###", "and (i.indisprimary or i.indisunique)");
-    private static final String   CONST_INDEX          = CONST_PUI.replace("###PUI###", "and (i.indisprimary = false and i.indisunique = false)");
+    /** PostgreSQL 11 added INCLUDE columns; older servers treat every index column as a key column. */
+    private static String constSql(String pui, PostgresMainVersion version) {
+        boolean includeSupported = version != null && !PostgresMainVersion.PostgreSQL_11.isGt(version);
+        return CONST_PUI.replace("###PUI###", pui).replace("###KEYATTS###", includeSupported ? "i.indnkeyatts" : "i.indnatts");
+    }
     private static final String   FK                   = "select pkic.relname as pk_name, pkn.nspname as pk_table_schema, pkc.relname as pk_table_name, pka.attname as pk_column_name,\n"                                                                             //
                                                          + "       con.conname  as fk_name, fkn.nspname as fk_table_schema, fkc.relname as fk_table_name, fka.attname as fk_column_name,\n"                                                                           //
                                                          + "       pos.n        as key_seq,\n"                                                                                                                                                                        //
@@ -463,6 +467,16 @@ public class PgMetaProviderDm extends AbstractMetadataProvider implements MetaDa
     protected List<RdbTable> findByPart(Connection conn, String schema, List<String> tabs, String conditions) throws SQLException {
         PostgresMainVersion mainVersion = PostgresMainVersion.parserVersion(getVersion(conn));
         String sql = QUERY_TABLE_DETAIL.replace("###NSPNAME###", "?").replace("###RELNAME###", buildWhereIn(tabs)).replace("###CONDITION###", conditions);
+        // relispartition was introduced in PostgreSQL 10; older servers (and Greenplum on PG 9.x)
+        // must not see the column. The constant is also aliased so the SELECT still exposes the name,
+        // while the GROUP BY occurrence is dropped entirely (a constant is not a valid grouping element).
+        if (mainVersion != null && PostgresMainVersion.PostgreSQL_10.isGt(mainVersion)) {
+            sql = sql.replace("###RELISPARTITION_SELECT###", "FALSE AS relispartition")
+                .replace("###RELISPARTITION_GROUP###", "");
+        } else {
+            sql = sql.replace("###RELISPARTITION_SELECT###", "C.relispartition")
+                .replace("###RELISPARTITION_GROUP###", "C.relispartition,   ");
+        }
         //        if (!PostgresMainVersion.PostgreSQL_12.isGt(mainVersion)) {
         sql = sql.replace("###SPECIALCOLUMN###", "");
         //        } else {
@@ -530,7 +544,9 @@ public class PgMetaProviderDm extends AbstractMetadataProvider implements MetaDa
 
     @Override
     protected Map<String, List<RdbIndex>> fetchIndexes(Connection conn, String catalog, String schema, List<String> tabs) throws SQLException {
-        String sql = CONST_INDEX.replace("###SCHEMA_NAME###", "?").replace("###TABLE_NAME###", buildWhereIn(tabs));
+        PostgresMainVersion mainVersion = PostgresMainVersion.parserVersion(getVersion(conn));
+        String sql = constSql("and (i.indisprimary = false and i.indisunique = false)", mainVersion)
+            .replace("###SCHEMA_NAME###", "?").replace("###TABLE_NAME###", buildWhereIn(tabs));
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             List<String> params = new ArrayList<>(tabs);
             params.add(0, schema);
@@ -585,7 +601,9 @@ public class PgMetaProviderDm extends AbstractMetadataProvider implements MetaDa
 
     @Override
     protected Map<String, Map<String, UmiConstraint>> fetchPrimaryUnique(Connection conn, String catalog, String schema, List<String> tabs) throws SQLException {
-        String sql = CONST_PKUK.replace("###SCHEMA_NAME###", "?").replace("###TABLE_NAME###", buildWhereIn(tabs));
+        PostgresMainVersion mainVersion = PostgresMainVersion.parserVersion(getVersion(conn));
+        String sql = constSql("and (i.indisprimary or i.indisunique)", mainVersion)
+            .replace("###SCHEMA_NAME###", "?").replace("###TABLE_NAME###", buildWhereIn(tabs));
 
         Map<String, Map<String, UmiConstraint>> pkUkMap = new LinkedHashMap<>();
         try (PreparedStatement ps = conn.prepareStatement(sql)) {

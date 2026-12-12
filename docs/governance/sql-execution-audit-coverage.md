@@ -55,7 +55,38 @@
 
 改动：该进度消息改为 `receiveMessage(..., false)`（`notify=false`），仅用于前端提示，不触发审计终态。`MaxCompute` 的 LogViewURL 消息原本已采用同一约定。
 
-## 4. 残留缺口（不经过 QueryRequest 的通道）
+## 4. 被拒绝、未执行的 SQL（只进 `sql-audit` 日志）
+
+`prepareAudit` 位于 `ConsoleQueryService` 的鉴权与规则校验之后，因此**没有权限或在前置校验阶段被拒绝的 SQL 不会写入 `dm_exec_sql_audit`**，SQL 审计页面也看不到。
+
+覆盖范围：控制台 SQL 编辑器和 OpenAPI `syncQuery` 共用 `ConsoleQueryService.offerQueryRequest`，两类入口走同一套拒绝逻辑：
+
+| 拒绝阶段 | 典型原因 |
+|---|---|
+| 角色权限 | 缺少 `DM_QUERY_CONSOLE` |
+| 会话 / 连接 | sessionId 为空、worker 断线且事务会话无法恢复 |
+| 请求前置 | SQL 超过 2MB、会话配额耗尽、查询队列满 |
+| 解析 | SQL 语法错误、分析失败 |
+| 数据源权限 | 没有数据源 `DM_DAUTH_QUERY` 授权 |
+| 治理拦截 | 受治理预发库上的 DDL（提示走工单） |
+| 语句类型 | 环境只读时提交非只读语句、`use` / `set search_path` / 事务控制 |
+| 表列权限 | 表 / 列级查询权限不足 |
+| 规则校验 | 安全规则命中阻断级别 |
+
+改动：`ConsoleQueryService` 在每个拒绝分支调用 `AuditService.logRejectedQuery`，写入 `sql-audit` logger（与已执行 SQL 同一个滚动文件），格式：
+
+```text
+2026-12-06 10:00:00.000 sessionId: <id>, [REJECTED] uid: <uid>, username: <name>, dsId: <id>, requester: CONSOLE, reason: <拒绝原因>, sql: <SQL 文本>
+```
+
+边界：
+
+- 只写日志，不写 `dm_exec_sql_audit`，SQL 审计页面仍只展示实际提交到 worker 的语句；
+- SQL 文本与原因按审计表同样的 65500 字符上限截断；
+- 日志写入失败不影响拒绝流程（`logRejectedQuery` 内部吞掉异常并记一条 warn）；
+- 未进入 `requestQuery` 的非 SQL 操作（会话切换、事务提交 / 回滚、取消查询等）不记录。
+
+## 5. 残留缺口（不经过 QueryRequest 的通道）
 
 | 通道 | 现状 | 建议 |
 |---|---|---|
@@ -64,7 +95,7 @@
 | sidecar 内部辅助 SQL | `WorkerStatusRServiceProvider` 监控查询、`SqlUnitJob` 的 EXISTS/COUNT 探测、元数据 `executeQuery(callback)` 均不进入审计。 | 属于系统内部流量，建议维持不审计，避免污染用户 SQL 审计。 |
 | 审计行残留 | 除 `ConsoleQueryService` 外，`ActionServiceImpl`、`DiagSession`、`DmlExplainPreInitHandler`、`SqlRowEstimator`、v1 打包阶段在 RPC/会话创建失败时不会把已准备的 PENDING 行置为 ERROR；v1 任务取消后也可能留下 PENDING 行。 | 后续可统一异常收口（失败即 `SQL_END ERROR`）并增加超时/孤儿行清理；不影响已执行 SQL 的记录。 |
 
-## 5. 验证
+## 6. 验证
 
 - 新增 `SidecarSqlNotifyServiceImplTest`（4 例）：SELECT 成功记录返回总行数、空结果记录 0、失败清理缓存并记 FAILURE、进度 Info 不提前完成。
 - `./gradlew :cgdm-sidecar:test` 通过（35 例）。

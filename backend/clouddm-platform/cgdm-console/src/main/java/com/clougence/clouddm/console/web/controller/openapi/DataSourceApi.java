@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,7 +21,6 @@ import java.util.stream.Collectors;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.api.common.rpc.ResApiData;
 import com.clougence.clouddm.api.common.rpc.ResApiDataUtils;
 import com.clougence.clouddm.api.common.rpc.ResWebData;
@@ -35,8 +34,6 @@ import com.clougence.clouddm.console.web.component.dsconfig.mode.DsConfig;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.constants.DmControllerUrlPrefix;
 import com.clougence.clouddm.console.web.constants.DmMcpI18nKey;
-import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
-import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
 import com.clougence.clouddm.console.web.global.jwtsession.RequestAuth;
 import com.clougence.clouddm.console.web.global.mcp.McpApiProvider;
 import com.clougence.clouddm.console.web.global.mcp.model.McpTool;
@@ -77,7 +74,7 @@ import lombok.extern.slf4j.Slf4j;
 @RestController
 @RequestMapping(value = DmControllerUrlPrefix.OPEN_API_PREFIX + "/datasource")
 @Slf4j
-public class DataSourceApi extends BasicApi {
+public class DataSourceApi {
 
     @Resource
     private RdpDsOpenApiService rdpDsOpenApiService;
@@ -100,11 +97,6 @@ public class DataSourceApi extends BasicApi {
     @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
     @RequestMapping(value = "/dsSettings", method = { RequestMethod.POST })
     public ResWebData<List<DmConsoleSettingsVO>> dsSettings(HttpServletRequest request) {
-        String puid = (String) request.getAttribute(RdpUserService.PUID);
-        if (!this.isEnableMcp(puid)) {
-            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.AI_MCP_DISABLE_ERROR.name()));
-        }
-
         List<DmConsoleSettingsVO> settings = new ArrayList<>();
         Map<DataSourceType, DsConfig> dsConfigMap = this.dmDsConfigService.dsConstantSettings();
         dsConfigMap.forEach((dsType, dsConfig) -> {
@@ -127,9 +119,6 @@ public class DataSourceApi extends BasicApi {
     public ResApiData<List<DmApiDataSourceVO>> listDs(@RequestBody @Valid DmApiDsListFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         String uid = (String) request.getAttribute(RdpUserService.UID);
-        if (!this.isEnableMcp(puid)) {
-            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.AI_MCP_DISABLE_ERROR.name()));
-        }
 
         String requestId = (String) request.getAttribute(OpenApiSessionManager.OPEN_API_REQUEST_ID);
         log.info("listDs for open api request id :" + requestId);
@@ -173,9 +162,6 @@ public class DataSourceApi extends BasicApi {
     public ResApiData<ApiDataSourceVO> detailDs(@RequestBody @Valid DmApiDsDetailFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         String uid = (String) request.getAttribute(RdpUserService.UID);
-        if (!this.isEnableMcp(puid)) {
-            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.AI_MCP_DISABLE_ERROR.name()));
-        }
 
         String requestId = (String) request.getAttribute(OpenApiSessionManager.OPEN_API_REQUEST_ID);
         log.info("queryDs for open api request id :" + requestId);
@@ -211,9 +197,6 @@ public class DataSourceApi extends BasicApi {
     public ResWebData<List<BrowseLevelsVO>> listLevels(@Valid @RequestBody DmApiDsLevelsFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         String uid = (String) request.getAttribute(RdpUserService.UID);
-        if (!this.isEnableMcp(puid)) {
-            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.AI_MCP_DISABLE_ERROR.name()));
-        }
 
         if (CollectionUtils.isEmpty(fo.getLevels())) {
             // env list
@@ -263,9 +246,6 @@ public class DataSourceApi extends BasicApi {
     public ResWebData<List<BrowseLevelsVO>> listLeaf(@Valid @RequestBody DmApiDsLeafFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         String uid = (String) request.getAttribute(RdpUserService.UID);
-        if (!this.isEnableMcp(puid)) {
-            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.AI_MCP_DISABLE_ERROR.name()));
-        }
 
         if (fo.getLevels().size() < 2) {
             return ResWebDataUtils.buildSuccess(Collections.emptyList());
@@ -277,6 +257,11 @@ public class DataSourceApi extends BasicApi {
         this.dmAuthServiceForBiz.checkBrowseAuth(puid, uid, levels.dsDO().getId(), AuthKind.DataSource, dsResource, SecDataAuthLabel.DM_DAUTH_QUERY);
 
         UmiTypes leafType = UmiTypes.valueOfCode(fo.getLeafType());
+        if (leafType == null) {
+            // valueOfCode matches UmiTypes.typeName (TABLE/VIEW/FUNC/PROC/...); an unrecognized code
+            // used to surface as a NullPointerException from the metadata cache lookup.
+            throw new IllegalArgumentException("unsupported leafType: " + fo.getLeafType());
+        }
         List<BrowseLevelsVO> vos = this.browseService.listLeaf(puid, uid, levels, leafType, null, fo.isRefreshCache());
 
         ResourceAccessInfo resourceAccessInfo = this.dmDsAuthService.getAllowBrowseInfo(levels, uid);

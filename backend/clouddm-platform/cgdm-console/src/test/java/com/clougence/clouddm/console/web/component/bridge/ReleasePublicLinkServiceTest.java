@@ -19,6 +19,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.console.web.component.config.RootUserConfig;
+import com.clougence.clouddm.console.web.component.publiclink.PublicSnapshotWriter;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.ProdReleaseDetailVO;
 import com.clougence.clouddm.console.web.service.governance.ProdReleaseService;
 import com.clougence.clouddm.platform.dal.access.ApprovalDal;
@@ -63,6 +64,7 @@ public class ReleasePublicLinkServiceTest {
         ReflectionTestUtils.setField(service, "approvalDal", approvalDal);
         ReflectionTestUtils.setField(service, "releaseService", details);
         ReflectionTestUtils.setField(service, "systemDal", system);
+        ReflectionTestUtils.setField(service, "snapshotWriter", mock(PublicSnapshotWriter.class));
         ReflectionTestUtils.setField(service, "signingSecret", "legacy-secret");
         when(system.fetchSystemConf(RootUserConfig.Fields.dingBridgePublicBaseUrl, String.class))
                 .thenReturn("https://sql.example.com/");
@@ -96,7 +98,7 @@ public class ReleasePublicLinkServiceTest {
     }
 
     @Test public void registerUsesFixedTokenOnlyUrl() throws Exception {
-        assertEquals("https://sql.example.com/#/public/release?token=" + TOKEN, service.register("tenant", TOKEN));
+        assertEquals("https://sql.example.com/public/release/" + TOKEN + ".html", service.register("tenant", TOKEN));
         verify(tokens).insertReserved(hash(TOKEN), "tenant", "encrypted:" + TOKEN);
     }
 
@@ -140,8 +142,8 @@ public class ReleasePublicLinkServiceTest {
 
     @Test public void generatedOutboundUsesOneTokenAndPersistsAssociation() throws Exception {
         String url = service.createLink(16, 44, 1);
-        assertTrue(url.matches("https://sql.example.com/#/public/release\\?token=[A-Za-z0-9]{16}"));
-        String token = url.substring(url.indexOf("token=") + 6);
+        assertTrue(url.matches("https://sql.example.com/public/release/[A-Za-z0-9]{16}\\.html"));
+        String token = url.substring(url.lastIndexOf('/') + 1, url.length() - ".html".length());
         verify(tokens).insertBound(hash(token), "tenant", 16L, "encrypted:" + token);
     }
 
@@ -150,7 +152,7 @@ public class ReleasePublicLinkServiceTest {
         String url = service.createLink(16, 44, 1);
         approval.setApprovalRound(2);
         assertEquals(url, service.createLink(16, 44, 2));
-        assertTrue(url.endsWith("?token=" + TOKEN));
+        assertTrue(url.endsWith("/public/release/" + TOKEN + ".html"));
         verify(tokens, never()).insertBound(anyString(), anyString(), anyLong(), anyString());
     }
 
@@ -175,5 +177,49 @@ public class ReleasePublicLinkServiceTest {
         when(tokens.queryByHash(hash(TOKEN))).thenReturn(row);
         assertInvalid(() -> service.getDetail(0, 0, 0, 0, TOKEN));
         verifyNoInteractions(details);
+    }
+
+    @Test public void selectionReservationStoresTheTicketSetOnTheReleasePathToken() throws Exception {
+        when(tokens.insertSelection(anyString(), eq("tenant"), anyString(), anyString(), anyString())).thenReturn(1);
+
+        var reserved = service.reserveSelectionLink("tenant", java.util.List.of(51L, 12L));
+
+        assertTrue(reserved.token().matches("[A-Za-z0-9]{16}"));
+        assertTrue(reserved.expiresAt() > System.currentTimeMillis());
+        verify(tokens).insertSelection(hash(reserved.token()), "tenant", "encrypted:" + reserved.token(),
+            "[12,51]", hash("selection:tenant:[12,51]"));
+    }
+
+    @Test public void selectionReservationReusesAnUnboundTokenAndSkipsBoundOnes() {
+        DmReleasePublicTokenDO reusable = new DmReleasePublicTokenDO();
+        reusable.setPrimaryUid("tenant"); reusable.setTokenCipher("encrypted:" + TOKEN);
+        reusable.setTicketIdsJson("[12,51]"); reusable.setReleaseId(null);
+        reusable.setExpireAt(new Date(System.currentTimeMillis() + 86_400_000L));
+        when(tokens.queryBySelectionHash(anyString())).thenReturn(reusable);
+
+        var reserved = service.reserveSelectionLink("tenant", java.util.List.of(12L, 51L));
+        assertEquals(TOKEN, reserved.token());
+        verify(tokens, never()).insertSelection(anyString(), anyString(), anyString(), anyString(), anyString());
+
+        reusable.setReleaseId(16L);
+        when(tokens.insertSelection(anyString(), eq("tenant"), anyString(), anyString(), anyString())).thenReturn(1);
+        assertNotEquals(TOKEN, service.reserveSelectionLink("tenant", java.util.List.of(12L, 51L)).token());
+    }
+
+    @Test public void resolveSelectionTokenRejectsBoundExpiredForeignAndUnstoredTokens() throws Exception {
+        DmReleasePublicTokenDO row = new DmReleasePublicTokenDO();
+        row.setPrimaryUid("tenant"); row.setTicketIdsJson("[12,51]"); row.setReleaseId(null);
+        row.setExpireAt(new Date(System.currentTimeMillis() + 86_400_000L));
+        when(tokens.queryByHash(hash(TOKEN))).thenReturn(row);
+
+        var grant = service.resolveSelectionToken("tenant", TOKEN);
+        assertEquals(java.util.List.of(12L, 51L), grant.ticketIds());
+
+        assertInvalid(() -> service.resolveSelectionToken("other", TOKEN));
+        row.setReleaseId(16L);
+        assertInvalid(() -> service.resolveSelectionToken("tenant", TOKEN));
+        row.setReleaseId(null); row.setExpireAt(new Date(0));
+        assertInvalid(() -> service.resolveSelectionToken("tenant", TOKEN));
+        assertInvalid(() -> service.resolveSelectionToken("tenant", "bbbbbbbbbbbbbbbb"));
     }
 }

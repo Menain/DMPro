@@ -36,7 +36,7 @@
 | 集成 | `/integrations/im`、`/integrations/git`、`/integrations/approval`、`/integrations/sso` | IM、Git、审批桥接、SSO |
 | 日志审计 | `/manager/logs`、`/manager/logs/sql` | 操作日志、SQL 日志、详情、导出、保留期 |
 | OpenAPI | `/api/open/**` | AK/SK 签名、查询、数据源、工单、台账、发布单 |
-| 公共链接 | `/public/tickets`、`/public/release/:id` | 匿名只读、过期、非法 token |
+| 公共链接 | 公网静态站 `/public/release/<16位token>.html`（旧 43 位 `/public/tickets/` 已下线） | 选单/发布同一链接、过期、非法 token、零接口 |
 
 不覆盖：数据库插件对各数据库方言的逐条语法兼容性、钉钉/飞书/企业微信客户端内部页面、操作系统与部署编排本身。上述内容分别由 `tests/datasource/`、`tests/governance/dingtalk_bridge.md` 和部署手册承载。
 
@@ -1214,16 +1214,17 @@ await call('/api/entry/govrelease/overrideRevoke', { id: 1 });
 
 ### TC-RL-12 发布单公共链接（P1）
 
-**前置**：发布单详情可生成公共链接（或通过 OpenAPI `ledger/preview` 获取）。
+**前置**：公网静态站点已按部署文档挂载并指向快照目录；创建发布单后响应含 `releaseLink`。
 **UI**：
-1. 打开 `/#/public/release/<releaseId>?token=...`，确认无需登录可查看只读信息。
-2. 篡改 token/releaseId，确认提示失效。
-3. 等待/构造过期后访问。
-4. 检查页面不展示连接凭据、账号密码。
+1. 打开 `https://<公网域名>/public/release/<token>.html`，确认无需登录可查看只读信息。
+2. 篡改 token，确认返回 404；访问 `/public/release/` 与 `/api/` 路径，确认均为 404。
+3. 在开发者工具 Network 中确认只加载该 HTML，没有 XHR/fetch 与外部资源。
+4. 检查页面不展示连接凭据、账号密码、SELECT 结果行。
+5. 推动状态到下一关键节点后刷新，确认内容与生成时间更新。
 
-**API**：`GET /api/entry/public/release/detail?...`。
-**预期**：只读、脱敏；非法/过期 token 不泄露数据；无写操作；移动端布局可用。
-**清理**：无。
+**API**：创建发布单接口返回的 `releaseLink`；不调用任何公网详情接口。
+**预期**：纯静态、只读、脱敏；非法 token 不泄露数据；无写操作；移动端布局可用；关键节点刷新，非实时。
+**清理**：删除测试 token 文件与记录。
 
 ---
 
@@ -1855,27 +1856,27 @@ call("/api/open/dbchange/tickets/submit", {
 
 ### TC-PUB-01 工单汇总只读页（P1）
 
-**前置**：通过 OpenAPI `ledger/preview` 获取 `ticketLink`。
+**前置**：通过 OpenAPI `ledger/preview` 获取 `ticketLink`（`/public/release/<16位token>.html`）。
 **UI**：
 1. 未登录浏览器打开链接，确认展示风险等级、过期时间、工单 SQL 与状态。
-2. 修改 token、等待过期。
+2. Network 中确认只加载该 HTML，无 API 请求与外部资源；修改 token 返回 404。
 3. 检查页面无编辑/审批入口。
 
-**API**：`GET /api/entry/public/tickets/detail?token=...`。
-**预期**：匿名只读；非法/过期 token 显示“无效”；15 秒超时显示失败+重试；不泄露账号/连接信息。
-**清理**：无。
+**API**：无（纯静态页，公网不提供 `/api/entry/public/tickets/*`）。
+**预期**：匿名只读；非法/过期 token 返回 404；不泄露账号/连接信息；窄屏无横向溢出。
+**清理**：删除测试快照文件与链接记录。
 
 ### TC-PUB-02 发布单只读页（P1）
 
-**前置**：发布单公共链接（带 token）。
+**前置**：发布单创建响应中的 `releaseLink`（`/public/release/<token>.html`）。
 **UI**：
-1. 打开 `/#/public/release/<id>?token=...`，查看状态、来源工单、按库 SQL、执行单元、事件。
+1. 打开链接，查看状态、来源工单、按库 SQL、执行单元、事件。
 2. 在 `PER_TICKET_CONFIRM + PAUSED` 时确认暂停提示。
-3. 非法参数/过期。
+3. 非法 token / 目录路径 / `/api/` 路径均为 404；构造过期后等待清理任务。
 4. 移动端宽度。
 
-**API**：`GET /api/entry/public/release/detail`。
-**预期**：只读、脱敏；错误态区分“失效”和“请求失败”；刷新可访问；无横向溢出。
+**API**：无（纯静态页）；内容在创建、审批、执行等关键节点重写。
+**预期**：只读、脱敏；刷新读取最近一次快照而非实时请求；无横向溢出。
 **清理**：无。
 
 ---

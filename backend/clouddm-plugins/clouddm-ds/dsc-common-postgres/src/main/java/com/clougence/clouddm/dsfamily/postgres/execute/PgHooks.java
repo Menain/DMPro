@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -85,11 +85,26 @@ public class PgHooks implements SessionHook {
 
     @Override
     public void commit(Connection conn) throws SQLException {
+        // PgJDBC rejects Connection.commit() while autoCommit is on, yet an execution unit runs
+        // with autoCommit left on and opens its transaction with an explicit BEGIN statement.
+        // Keep JDBC commit for manual-commit sessions; end the explicit transaction with SQL.
+        if (conn.getAutoCommit()) {
+            try (Statement s = conn.createStatement()) {
+                s.execute("COMMIT");
+            }
+            return;
+        }
         conn.commit();
     }
 
     @Override
     public void rollback(Connection conn) throws SQLException {
+        if (conn.getAutoCommit()) {
+            try (Statement s = conn.createStatement()) {
+                s.execute("ROLLBACK");
+            }
+            return;
+        }
         conn.rollback();
     }
 

@@ -8,12 +8,12 @@ import jakarta.validation.constraints.Size;
 import lombok.Getter;
 import lombok.Setter;
 
-/** Authenticated DingTalk-originated creation; selectionToken is never a release publicLinkToken. */
+/** Authenticated DingTalk-originated creation; the 16-char token is also the public link. */
 @Getter
 @Setter
 public class DbChangeReleaseCreateByTokenFO {
     @NotBlank
-    @Pattern(regexp = "[A-Za-z0-9_-]{43}", message = "selectionToken must be a valid ticket selection token")
+    @Pattern(regexp = "[A-Za-z0-9]{16}", message = "selectionToken must be a valid ticket selection token")
     private String selectionToken;
     @NotBlank
     @Size(max = 256)

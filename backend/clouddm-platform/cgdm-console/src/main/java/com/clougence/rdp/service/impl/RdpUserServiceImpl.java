@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -492,6 +492,11 @@ public class RdpUserServiceImpl implements RdpUserService, DmUserService {
 
     @Override
     public ResWebData<String> resetAkSk(String uid, ResetUserAkSkFO fo) {
+        return resetSubAccountAkSk(uid);
+    }
+
+    @Override
+    public ResWebData<String> resetSubAccountAkSk(String uid) {
         String newAccessKey = this.namingDao.genAccessKey();
         String newSecretKey = CryptService.INSTANCE.encryptUseDefaultKeyAndSalt(this.namingDao.genSecretKey());
         this.authDal.userMapper().updateUserAkSk(uid, newAccessKey, newSecretKey);
@@ -529,6 +534,10 @@ public class RdpUserServiceImpl implements RdpUserService, DmUserService {
             return new UpdateUserInfoMO(false, DmI18nUtils.getMessage(I18nRdpMsgKeys.USER_IS_DISABLED_ERROR.name()));
         }
 
+        if (userDO.getBindType() == AccountBindType.OIDC) {
+            return new UpdateUserInfoMO(false, DmI18nUtils.getMessage(I18nRdpMsgKeys.USER_OIDC_PASSWORD_DISABLED.name()));
+        }
+
         String password = CryptService.INSTANCE.encryptForOneWay(fo.getPassword()).getEncryptPassword();
         authDal.userMapper().updatePasswdById(userDO.getId(), password);
 
@@ -538,6 +547,12 @@ public class RdpUserServiceImpl implements RdpUserService, DmUserService {
     @Override
     public UpdateUserInfoMO resetPwdWithOriginPwd(ResetPwdWithOriginPwdFO fo, String targetUid, String puid) {
         DmAuthUserDO userDO = this.authDal.userMapper().queryByUid(targetUid);
+        if (userDO.getBindType() == AccountBindType.OIDC) {
+            UpdateUserInfoMO mo = new UpdateUserInfoMO();
+            mo.setSuccess(false);
+            mo.setErrorMsg(DmI18nUtils.getMessage(I18nRdpMsgKeys.USER_OIDC_PASSWORD_DISABLED.name()));
+            return mo;
+        }
 
         UpdateUserInfoMO mo = new UpdateUserInfoMO();
         boolean notSame = RdpAuthUtils.isErrorPasswd(userDO.getPassword(), fo.getNewPassword());
@@ -800,7 +815,10 @@ public class RdpUserServiceImpl implements RdpUserService, DmUserService {
             }
         }
         boolean internalAccount = oldUser.getBindType() == AccountBindType.INTERNAL;
-        boolean allowLocal = internalAccount || (fo.getAllowLocal() == null ? oldUser.isAllowLocal() : Boolean.TRUE.equals(fo.getAllowLocal()));
+        boolean allowLocal = internalAccount;
+        if (!internalAccount && oldUser.getBindType() != AccountBindType.OIDC) {
+            allowLocal = fo.getAllowLocal() == null ? oldUser.isAllowLocal() : Boolean.TRUE.equals(fo.getAllowLocal());
+        }
         String localAccount = fo.getAccount() == null ? oldUser.getAccount() : fo.getAccount();
         if (internalAccount || allowLocal) {
             if (StringUtils.isBlank(localAccount)) {

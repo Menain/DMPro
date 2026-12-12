@@ -23,6 +23,18 @@
         </sift>
     </appender>
 
+    <appender name="patrol" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <File>${app.logPath:-.}/patrol.log</File>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <fileNamePattern>${app.logPath:-.}/%d{yyyy-MM-dd}/patrol-%d{yyyy-MM-dd}-%i.log.gz</fileNamePattern>
+            <maxFileSize>128MB</maxFileSize>
+            <maxHistory>30</maxHistory>
+        </rollingPolicy>
+        <encoder>
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level - %msg%n</pattern>
+        </encoder>
+    </appender>
+
     <appender name="toolsAppender" class="ch.qos.logback.classic.sift.SiftingAppender">
         <discriminator>
             <Key>sessionKey</Key>
@@ -92,6 +104,10 @@
             </appender>
         </sift>
     </appender>
+
+    <logger name="patrol-logger" additivity="false" level="INFO">
+        <appender-ref ref="patrol"/>
+    </logger>
 
     <logger name="tools-logger" additivity="false" level="INFO">
         <appender-ref ref="toolsAppender"/>

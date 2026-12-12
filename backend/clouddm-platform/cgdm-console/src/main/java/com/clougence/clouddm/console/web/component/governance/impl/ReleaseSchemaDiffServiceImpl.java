@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,10 +23,11 @@ import java.util.Map;
 import org.springframework.stereotype.Service;
 
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
-import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.component.governance.PrecheckConclusion;
 import com.clougence.clouddm.console.web.component.governance.ReleaseSchemaDiffService;
+import com.clougence.clouddm.console.web.component.governance.SchemaDialectSupport;
 import com.clougence.clouddm.console.web.component.governance.SchemaFingerprintUtils;
+import com.clougence.clouddm.console.web.component.governance.SchemaLevels;
 import com.clougence.clouddm.console.web.component.governance.SchemaViolation;
 import com.clougence.clouddm.console.web.component.schema.DsSchemaService;
 import com.clougence.clouddm.platform.dal.access.ProdReleaseDal;
@@ -38,6 +39,7 @@ import com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtSch
 import com.clougence.schema.umi.special.rdb.RdbTable;
 import com.clougence.schema.umi.struts.UmiTypes;
 import com.clougence.schema.umi.struts.Value;
+import com.clougence.utils.StringUtils;
 
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -111,7 +113,30 @@ public class ReleaseSchemaDiffServiceImpl implements ReleaseSchemaDiffService {
     }
 
     private PrecheckConclusion doDiff(DmProdReleaseStmtDO stmt) {
-        // 1. Load frozen snapshots for this release stmt
+        // 1. Resolve production DS identity (D3) before anything else: the dialect decides
+        // whether this gate can verify the statement at all, and a missing DS must not fall
+        // into the zero-snapshot legacy pass.
+        DmDsDO dsDO = dsDal.dsMapper().queryDsIdentityById(stmt.getProdDsId());
+        if (dsDO == null) {
+            return PrecheckConclusion.unverifiable("Production datasource not found: " + stmt.getProdDsId());
+        }
+        if (!SchemaDialectSupport.supportsSchemaFingerprint(dsDO.getDataSourceType())) {
+            // Neither the MySQL-shaped nor the PostgreSQL-shaped snapshot model can
+            // describe this dialect. Claiming PASS would be a silent fail-open: the
+            // pre-before capture writes FAILED rows for the same reason, and the live
+            // fetch cannot be interpreted.
+            return PrecheckConclusion.unverifiable("Schema diff does not support data source type "
+                                                  + dsDO.getDataSourceType() + " yet — structure cannot be verified");
+        }
+        boolean mysqlFamily = SchemaDialectSupport.isMysqlFamily(dsDO.getDataSourceType());
+        if (!mysqlFamily && StringUtils.isBlank(stmt.getProdSchemaName())) {
+            // Without the PostgreSQL namespace the live fetch cannot target the same table
+            // the snapshot describes — deny instead of comparing against an empty result.
+            return PrecheckConclusion.unverifiable("Production schema is not configured for PostgreSQL stmt "
+                                                  + stmt.getId() + " — structure cannot be verified");
+        }
+
+        // 2. Load frozen snapshots for this release stmt
         List<DmProdReleaseStmtSchemaDO> snapshots = prodReleaseDal.schemaMapper()
             .queryByReleaseStmtId(stmt.getId());
 
@@ -133,21 +158,10 @@ public class ReleaseSchemaDiffServiceImpl implements ReleaseSchemaDiffService {
                     + " (release " + stmt.getReleaseId() + " has snapshots for other statements — capture-chain gap)");
         }
 
-        // 2. Resolve production DS identity (D3)
-        DmDsDO dsDO = dsDal.dsMapper().queryDsIdentityById(stmt.getProdDsId());
-        if (dsDO == null) {
-            return PrecheckConclusion.unverifiable("Production datasource not found: " + stmt.getProdDsId());
-        }
-
         // 3. Build levelsParam for the production DB (D4)
         Map<UmiTypes, Object> levelsParam;
         try {
-            List<String> levels = new ArrayList<>();
-            levels.add(dsDO.getDsEnvId().toString());
-            levels.add(dsDO.getId().toString());
-            levels.add(stmt.getProdDbName());
-            DsLevels dsLevels = configService.parseLevels(levels);
-            levelsParam = dsLevels.levelsParam();
+            levelsParam = SchemaLevels.param(configService, dsDO, stmt.getProdDbName(), stmt.getProdSchemaName());
         } catch (Exception e) {
             return PrecheckConclusion.unverifiable("Failed to parse levels: " + e.getMessage());
         }
@@ -169,7 +183,7 @@ public class ReleaseSchemaDiffServiceImpl implements ReleaseSchemaDiffService {
             }
 
             // Exclusive table → full equivalence diff
-            diffExclusiveTable(snap, tableName, dsDO, levelsParam, violations, notes);
+            diffExclusiveTable(snap, tableName, dsDO, levelsParam, mysqlFamily, violations, notes);
         }
 
         if (!violations.isEmpty()) {
@@ -182,7 +196,7 @@ public class ReleaseSchemaDiffServiceImpl implements ReleaseSchemaDiffService {
     }
 
     private void diffExclusiveTable(DmProdReleaseStmtSchemaDO snap, String tableName,
-                                   DmDsDO dsDO, Map<UmiTypes, Object> levelsParam,
+                                   DmDsDO dsDO, Map<UmiTypes, Object> levelsParam, boolean mysqlFamily,
                                    List<SchemaViolation> violations, List<PrecheckConclusion.Note> notes) {
         // Fetch live production table
         RdbTable liveTable = null;
@@ -219,10 +233,10 @@ public class ReleaseSchemaDiffServiceImpl implements ReleaseSchemaDiffService {
         }
 
         // Both exist — compare fingerprints
-        String liveFingerprint = SchemaFingerprintUtils.fingerprint(liveTable);
+        String liveFingerprint = SchemaFingerprintUtils.fingerprint(liveTable, mysqlFamily);
         if (liveFingerprint.equals(snap.getFingerprint())) {
             // BLOCK-level structure matches — check WARN-level (ENGINE, comments)
-            String liveJson = SchemaFingerprintUtils.canonicalJson(liveTable);
+            String liveJson = SchemaFingerprintUtils.canonicalJson(liveTable, mysqlFamily);
             if (liveJson != null && !liveJson.equals(snap.getSchemaJson())) {
                 // D6 — only WARN-level fields changed: ruled design degradation
                 // (SchemaFingerprintUtils explicitly excludes ENGINE/comments) → PASS + note

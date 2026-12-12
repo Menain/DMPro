@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,13 +20,16 @@ import lombok.Getter;
 import lombok.Setter;
 
 /**
- * FO for cancelling (discarding) a RETURNED release.
- * Only requires releaseId — no reason needed (the release was already returned with a reason).
+ * FO for cancelling a release from the console: a RETURNED release is discarded, while an
+ * APPROVING/APPROVED release that has not started executing is cancelled together with its
+ * approval flow. The reason is optional and recorded on the approval / cancellation event.
  */
 @Getter
 @Setter
 public class ProdReleaseCancelFO {
 
     @NotNull
-    private Long releaseId;
+    private Long   releaseId;
+
+    private String reason;
 }

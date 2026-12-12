@@ -139,8 +139,36 @@ public class SqlUnitJobAdapterTest {
     }
 
     @Test
-    public void nonMysqlStillUsesItsExistingExecutionPath() {
+    public void postgresWithExecutionUnitCapabilityIsSupported() {
         datasource.setDataSourceType(DataSourceType.PostgreSQL);
+        SqlEngineSpi engine = mock(SqlEngineSpi.class);
+        SplitAnalysisSpi split = mock(SplitAnalysisSpi.class);
+        when(configs.fetchSqlEngineSpi(config)).thenReturn(engine);
+        when(engine.splitAnalysisSpi(any())).thenReturn(split);
+        when(split.supportsExecutionUnits()).thenReturn(true);
+        assertTrue(adapter.supports(20L));
+    }
+
+    @Test
+    public void postgresWithOldParserFailsClosedInsteadOfFallingBackToLegacy() {
+        datasource.setDataSourceType(DataSourceType.PostgreSQL);
+        SqlEngineSpi engine = mock(SqlEngineSpi.class);
+        SplitAnalysisSpi split = mock(SplitAnalysisSpi.class);
+        when(configs.fetchSqlEngineSpi(config)).thenReturn(engine);
+        when(engine.splitAnalysisSpi(any())).thenReturn(split);
+        when(split.supportsExecutionUnits()).thenReturn(false);
+        try {
+            adapter.supports(20L);
+            fail("Expected an explicit plugin upgrade error");
+        } catch (ErrorMessageException error) {
+            assertEquals(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_PLUGIN_UPGRADE_REQUIRED.name()),
+                error.getMessage());
+        }
+    }
+
+    @Test
+    public void dialectsWithoutUnitPlannerStillUseTheirExistingExecutionPath() {
+        datasource.setDataSourceType(DataSourceType.Oracle);
         assertFalse(adapter.supports(20L));
         verify(configs, never()).fetchSqlEngineSpi(any(DataSourceConfig.class));
     }

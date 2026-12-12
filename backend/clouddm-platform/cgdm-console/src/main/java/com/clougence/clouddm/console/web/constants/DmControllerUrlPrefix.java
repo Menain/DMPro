@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,4 +23,6 @@ public interface DmControllerUrlPrefix {
     String CONSOLE_PREFIX    = "/api/entry";
     String OPEN_API_PREFIX   = "/api/open";
     String DM_MCP_API_PREFIX = "/api/mcp";
+    /** Public, content-only endpoints (no JWT / AK-SK). Serves the dbms-ai-sql skill package. */
+    String SKILL_PREFIX      = "/api/skill";
 }

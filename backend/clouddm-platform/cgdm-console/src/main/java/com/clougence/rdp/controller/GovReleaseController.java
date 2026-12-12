@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -42,6 +42,7 @@ import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseResubmi
 import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReturnFO;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseReturnStmtFO;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseRetryStmtFO;
+import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseStmtUnitsFO;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.RouteOverrideGrantFO;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.RouteOverrideListFO;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.SchemaGateOverrideGrantFO;
@@ -114,7 +115,9 @@ public class GovReleaseController {
     @RequestMapping(value = "/govrelease/detail", method = RequestMethod.POST)
     public ResWebData<?> detail(@Valid @RequestBody ProdReleaseDetailFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
-        ProdReleaseDetailVO data = prodReleaseService.getDetail(puid, fo.getReleaseId());
+        boolean includeSql = fo.getIncludeSql() == null || fo.getIncludeSql();
+        boolean includePreview = fo.getIncludePreview() == null || fo.getIncludePreview();
+        ProdReleaseDetailVO data = prodReleaseService.getDetail(puid, fo.getReleaseId(), includeSql, includePreview);
         if (data.getApprovalId() != null && data.getApprovalId() > 0) {
             var query = new com.clougence.clouddm.console.web.model.fo.ticket.RdpQueryTicketDetailFO();
             query.setTicketId(data.getApprovalId());
@@ -126,13 +129,20 @@ public class GovReleaseController {
     }
 
     @RequestAuth(strategy = RequestAuth.AuthStrategy.RefAnyOnes)
+    @RequestMapping(value = "/govrelease/stmtUnits", method = RequestMethod.POST)
+    public ResWebData<?> stmtUnits(@Valid @RequestBody ProdReleaseStmtUnitsFO fo, HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        return ResWebDataUtils.buildSuccess(prodReleaseService.getStmtUnits(puid, fo.getReleaseId(), fo.getStmtId()));
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefAnyOnes)
     @RequestMapping(value = "/govrelease/execute", method = RequestMethod.POST)
     public ResWebData<?> execute(@Valid @RequestBody ProdReleaseDetailFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         String uid = (String) request.getAttribute(RdpUserService.UID);
         boolean administrator = puid != null && uid != null
             && (puid.equals(uid) || Boolean.TRUE.equals(request.getAttribute(RdpUserService.IS_MAINTAINER)));
-        ProdReleaseDetailVO detail = prodReleaseService.getDetail(puid, fo.getReleaseId());
+        ProdReleaseDetailVO detail = prodReleaseService.getDetail(puid, fo.getReleaseId(), false, false);
         boolean applicant = detail != null && uid != null && uid.equals(detail.getCreatorUid());
         if (!administrator && !applicant) {
             throw new ErrorMessageException("Only the release applicant or an administrator may execute the release");
@@ -245,7 +255,7 @@ public class GovReleaseController {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         String uid = (String) request.getAttribute(RdpUserService.UID);
         boolean isMaintainer = Boolean.TRUE.equals(request.getAttribute(RdpUserService.IS_MAINTAINER));
-        prodReleaseService.cancelRelease(puid, uid, isMaintainer, fo.getReleaseId());
+        prodReleaseService.cancelRelease(puid, uid, isMaintainer, fo.getReleaseId(), fo.getReason());
         return ResWebDataUtils.buildSuccess();
     }
 

@@ -2,13 +2,14 @@
 
 ## Purpose
 
-验证发布单退回（RETURNED）、重提（resubmit）、作废（cancel）全链路以及转生产全员开放后的前端交互。重点防止：退回按钮越权可见（非管理员/主账号可见退回按钮）、重提时不可用工单被静默剔除而非明确报错、重提后审批流未重建、作废后状态未迁移、创建发布单失败无显式反馈、RETURNED 状态徽章/事件标签缺失。
+验证发布单退回（RETURNED）、重提（resubmit）、作废（RETURNED → CANCELLED）与审批中/已审批未执行的撤销（APPROVING/APPROVED → CANCELLED，含钉钉流程撤销）全链路，以及转生产全员开放后的前端交互。重点防止：退回/撤销按钮越权可见（创建人、主账号、维护者之外可见）、重提时不可用工单被静默剔除而非明确报错、重提后审批流未重建、作废/撤销后状态未迁移、执行开始后仍显示撤销入口、创建发布单失败无显式反馈、RETURNED 状态徽章/事件标签缺失。
 
 ## Scope
 
 - 页面：台账页（`/dbChange/ledger`）、发布单详情页（`/dbChange/release/:releaseId`）。
 - 路由：`/#/dbChange/ledger`、`/#/dbChange/release/:releaseId`。
-- 接口：`govrelease/create`、`govrelease/return`、`govrelease/resubmit`、`govrelease/cancel`、`govrelease/detail`。
+- 接口：`govrelease/create`、`govrelease/return`、`govrelease/resubmit`、`govrelease/cancel`（RETURNED 作废与 APPROVING/APPROVED 撤销共用，按状态分发）、`govrelease/detail`。
+- 撤销：详情页「撤销发布单」在 `APPROVING`/`APPROVED` 且无执行历史时对创建人/主账号/维护者可见，确认后调用 `govrelease/cancel`，后端走 `releases/cancel-with-approval` 同源逻辑并通知钉桥撤销流程。
 - 状态：ProdReleaseStatus 含 RETURNED（非终态，warning 色系）。
 - 事件：RELEASE_RETURNED、RELEASE_RESUBMITTED。
 - 不覆盖：外部开放 API（`/api/open/dbchange/releases/return`）端点测试（外部系统专用，前端不调用）、后端审批流撤销机制内部、stmt 级退回（returnStmt，已独立上线）。
@@ -68,6 +69,15 @@
 
 ## Suites
 
+### RET-CANCEL-01 审批中/已审批未执行的撤销
+
+- 风险/目的：P0，防止撤销入口对无权限账号可见、页面与接口行为不一致、执行开始后仍可撤销。
+- 初始路由与状态：发布单详情页，发布单处于 `APPROVING`（或 `APPROVED` 待确认）且没有任何执行任务。
+- 测试数据：D01 创建的两张发布单，一张停在 APPROVING，一张审批通过停在 APPROVED 待确认。
+- 准备方法：创建人账号、主账号/维护者、无关子账号分别登录；External 通道下确认钉钉审批实例已发起。
+- Chrome 操作：分别用三个账号打开详情页观察「撤销发布单」按钮；创建人点击按钮，填写原因后确认；刷新页面查看状态、事件和钉钉流程；对另一张发布单先点击执行，再回到详情页观察按钮。
+- 预期结果：创建人及主账号/维护者可见按钮，无关子账号不可见；确认后按钮进入 loading，成功后详情刷新为 `CANCELLED`，审批进度显示关闭，事件出现 `RELEASE_CANCELLED`，钉钉流程被撤销；执行开始后按钮不再显示，直接调用接口返回“已开始执行或当前状态不允许撤销”。
+- 恢复/清理：撤销后的发布单保留为审计记录；无额外清理。
 ### RET-DESC-01 创建与重提的变更说明
 
 - 风险/目的：P0，确认申请人说明传入本轮审批，不由页面指定钉钉身份、部门或风险。

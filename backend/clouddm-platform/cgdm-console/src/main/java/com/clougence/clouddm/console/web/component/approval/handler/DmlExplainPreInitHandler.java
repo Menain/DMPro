@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -35,7 +35,6 @@ import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
 import com.clougence.clouddm.platform.plugin.DsPluginInfo;
 import com.clougence.clouddm.platform.plugin.PluginManager;
 import com.clougence.clouddm.sdk.execute.explain.ExplainPlan;
-import com.clougence.clouddm.sdk.execute.explain.ExplainPlanNode;
 import com.clougence.clouddm.sdk.execute.explain.ExplainPlanSpi;
 import com.clougence.clouddm.sdk.execute.resultset.echo.ReceiveMode;
 import com.clougence.clouddm.sdk.execute.resultset.echo.Result;
@@ -135,8 +134,9 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
 
     /**
      * Null-preserving aggregation (task 10-11 M1; aligned with the v2 submit-writeback semantics
-     * in GovTicketV2ServiceImpl): every per-statement estimate null (e.g. PG DML — the EXPLAIN SPI
-     * deliberately excludes DML) or no DML result at all → null, NEVER a fake 0; partial nulls →
+     * in GovTicketV2ServiceImpl): every per-statement estimate null (INSERT/MERGE native plans,
+     * estimation failure/timeout — UPDATE/DELETE are estimable for both dialects since 2026-12-06)
+     * or no DML result at all → null, NEVER a fake 0; partial nulls →
      * sum of the non-null estimates. The expected_affected_rows column is nullable — NULL keeps
      * "unknown" distinguishable from a true zero-row estimate. Rating behavior is unchanged:
      * levelByRows(null) == levelByRows(0) == LOW (plan-b ruling, design §3).
@@ -553,7 +553,8 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
         ExplainPlan plan = explainSpi.analyze(Collections.emptyList(), request.getRelations());
         for (DmlExplainResultMO result : results) {
             result.setExplainPlan(plan);
-            result.setEstimatedAffectedRows(insertAffectedRows(result.getSubjects(), plan));
+            result.setEstimatedAffectedRows(
+                com.clougence.clouddm.console.web.component.governance.SqlRowEstimator.estimateForSubjects(result.getSubjects(), plan));
             result.setStatus(DmlExplainStatus.SUCCESS);
         }
         return results;
@@ -592,26 +593,13 @@ public class DmlExplainPreInitHandler extends AbstractPreInitHandler {
         ExplainPlan plan = explainSpi.analyze(rawResults, request.getRelations());
         for (DmlExplainResultMO result : results) {
             result.setExplainPlan(plan);
-            result.setEstimatedAffectedRows(insertAffectedRows(result.getSubjects(), plan));
+            // same matcher as the v2 submit-time estimator: exact path first, then the node's
+            // path tail (a native plan names the relation, not the resource path)
+            result.setEstimatedAffectedRows(
+                com.clougence.clouddm.console.web.component.governance.SqlRowEstimator.estimateForSubjects(result.getSubjects(), plan));
             result.setStatus(DmlExplainStatus.SUCCESS);
         }
         return results;
-    }
-
-    private static Long insertAffectedRows(List<String> subjects, ExplainPlan plan) {
-        if (subjects == null || subjects.isEmpty() || plan == null || plan.getNodes() == null) {
-            return null;
-        }
-        List<Double> estimates = plan.getNodes()
-            .stream()
-            .filter(node -> subjects.contains(node.getObjectPath()))
-            .map(ExplainPlanNode::getEstimatedRows)
-            .filter(Objects::nonNull)
-            .toList();
-        if (estimates.isEmpty()) {
-            return null;
-        }
-        return Math.round(estimates.stream().mapToDouble(Double::doubleValue).sum());
     }
 
     private static List<DmlExplainResultMO> createResultsByAffectedObjects(QueryRequest request, long statementBytes) {

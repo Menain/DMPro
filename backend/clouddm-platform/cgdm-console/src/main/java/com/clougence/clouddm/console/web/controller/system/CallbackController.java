@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -394,14 +394,24 @@ public class CallbackController {
         String state = params.getOrDefault("state", null);
         String provider = params.getOrDefault("provider", null);
 
-        // for args
-        DmAuthCsrfTokenDO tokenDO = this.csrfTokenService.pullToken(state);
-        if (tokenDO == null) {
-            return this.redirectOrDone(request, response, "/");
-        }
+        // consume the one-time state token, if any
+        this.csrfTokenService.pullToken(state);
 
-        response.addCookie(RdpWebUtils.newCookie(JwtService.jwtTokenName, StringUtils.EMPTY, true, 0));
-        return this.redirectOrDone(request, response, "/");
+        // Clear both the domain-scoped and host-only variants: an older build refreshed the token
+        // as a host-only cookie, and browsers keep it as a separate entry from the login cookie.
+        RdpWebUtils.clearCookie(response, JwtService.jwtTokenName);
+        return this.redirectOrDone(request, response, this.loginPageUrl());
+    }
+
+    private String loginPageUrl() {
+        String context = this.config.getDeployContextPath();
+        if (StringUtils.isBlank(context)) {
+            return "/#/login";
+        }
+        if (!context.endsWith("/")) {
+            context += "/";
+        }
+        return context + "#/login";
     }
 
     private Object redirectOrDone(HttpServletRequest request, HttpServletResponse response, String redirectUrl) throws IOException {

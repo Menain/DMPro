@@ -348,14 +348,21 @@ export default {
       let selectedSql = this.monacoEditor.getModel().getValueInRange(selection);
       let position = selection;
       if (!hasSelection) {
-        const targetState = this.$refs.editor?.getExecutableSqlTargetState?.();
-        if (!targetState?.hasStatement) {
-          this.showNoExecutableSqlError();
-          return;
+        if (type === 'run') {
+          // 没有选中时执行编辑器内全部 SQL，由后端按语句拆分后依次执行；
+          // 不再只取光标所在语句，也不因为光标停在空行就提示“没有要执行的 SQL”。
+          selectedSql = this.monacoEditor.getModel().getValue();
+          position = new monaco.Selection(1, 1, 1, 1);
+        } else {
+          const targetState = this.$refs.editor?.getExecutableSqlTargetState?.();
+          if (!targetState?.hasStatement) {
+            this.showNoExecutableSqlError();
+            return;
+          }
+          const target = this.$refs.editor.getCurrentSqlTarget();
+          selectedSql = target.sql;
+          position = target.position || selection;
         }
-        const target = this.$refs.editor.getCurrentSqlTarget();
-        selectedSql = target.sql;
-        position = target.position || selection;
       }
 
       if (!selectedSql || !selectedSql.trim()) {

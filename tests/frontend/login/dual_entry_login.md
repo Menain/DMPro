@@ -2,14 +2,15 @@
 
 ## Purpose
 
-验证登录拆分为两个 URL 入口后的行为:`#/dologin` 完整保留本地账密 + OIDC 选择登录页全部功能;`#/login` 无回调参数时自动发起一次 OIDC 跳转且不渲染账密表单/提供方切换按钮,带 `token` / `mfa=1` / `error` 回调参数时复用补全 / MFA / 错误处理且不自动跳转。主要防止的回归:直跳页泄露账密表单或选择按钮、自动跳转重复触发或死循环重试、回调三形态被直跳劫持、选择页「重新登录」误跳直跳页、退出登录 / 401 会话过期落点错误、`#/dologin` 直达被 bootstrap 的 getUserInfo 探测 401 劫持回 `#/login`。
+验证登录拆分为两个 URL 入口后的行为:`#/dologin` 完整保留本地账密 + OIDC 选择登录页全部功能;`#/login` 无回调参数时自动发起一次 OIDC 跳转且不渲染账密表单/提供方切换按钮,带 `token` / `mfa=1` / `error` 回调参数时复用补全 / MFA / 错误处理且不自动跳转。主要防止的回归:直跳页泄露账密表单或选择按钮、自动跳转重复触发或死循环重试、回调三形态被直跳劫持、选择页「重新登录」误跳直跳页、退出登录后仍处于登录态或落点错误、401 会话过期落点错误、`#/dologin` 直达被 bootstrap 的 getUserInfo 探测 401 劫持回 `#/login`。
 
 ## Scope
 
 - 页面与路由:`#/dologin`(name `DoLogin`)、`#/login`(name `Login`,route meta `directOidc`),同一组件 `frontend/src/views/login/index.vue` 双路由复用。
 - 入口:直接输入 URL / 刷新、后端 SSO 回调重定向(`CallbackController` → `#/login?token=…` / `#/login?mfa=1&…` / `#/login?error=…`)、退出登录、Logo 点击、401 会话过期。
 - 关联接口与状态:`/globalSettings`、`/api/entry/dmGlobalSettings`(loginDef / loginDefault / personal / publicKey)、`/requestJumpUrl`、`/login`、`/loginMfaValid`、`/checkSupplement`、`/api/entry/user/queryLoginUser`(bootstrap 探测)。
-- 关联源码:`frontend/src/router/index.js`、`frontend/src/views/login/index.vue`、`frontend/src/App.vue`(登录入口 hash 快速路径);零改动约束文件:`frontend/src/services/http/request.js`(`SELF_HANDLED_ERROR_URLS` 与 401 跳转)、`components/DmLogoHeader.vue`、`components/layout/AppUserActions.vue`、`views/system/UserCenter.vue`、backend/ 全部。
+- 关联源码:`frontend/src/router/index.js`、`frontend/src/views/login/index.vue`、`frontend/src/App.vue`(登录入口 hash 快速路径)、`components/layout/AppUserActions.vue`(退出后跳 `#/dologin`);零改动约束文件:`frontend/src/services/http/request.js`(`SELF_HANDLED_ERROR_URLS` 与 401 跳转)、`components/DmLogoHeader.vue`、`views/system/UserCenter.vue`。
+- 后端退出链路(2026-12-05 起):`DmHomeController` / `CallbackController` 退出后重定向 `#/login`,并清理 `dm_jwt_token` 的全部作用域(带 Domain 与 host-only 两种,见部署文档 §7.3);`#/dologin` 不作为对外入口,只由登录页回退链接进入。401 会话过期同样由前端跳 `#/login`。
 - 不覆盖:后端 `CallbackController` 回调生成逻辑、IdP 侧认证流程本身、初始化页(`#/initialization`)、桌面端(isDesktop)分支、注册补全字段的后端校验规则。
 
 ## Preconditions
@@ -78,7 +79,7 @@
     1. 登录成功后离开登录页,进入工作台(默认 `/sql` 或 defaultRedirectUrl)。
     2. 全程 URL 未出现 `#/login` 直跳态。
     3. 密码错误时出现错误 Toast,停留在 `#/dologin`,表单不丢失焦点状态。
-- 恢复/清理:退出登录回到未登录态(注意退出会落到 `#/login`,见 DUAL-MAIN-05)。
+- 恢复/清理:退出登录回到未登录态(退出落到 `#/login`,见 DUAL-MAIN-07)。
 
 ### DUAL-MAIN-02 选择页提供方切换与大跳转按钮
 
@@ -160,19 +161,22 @@
     4. 后退回到 `#/login` 时重新进入直跳逻辑(重新判定一次,仍失败则再次显示错误态,不循环)。
 - 恢复/清理:无。
 
-### DUAL-MAIN-07 退出登录落点
+### DUAL-MAIN-07 退出登录落点与登录态清除
 
-- 风险/目的:P0,确认既有 `name:'Login'` 调用点零改动下,退出登录落到 `#/login` 直跳页。
+- 风险/目的:P0,确认退出登录后固定落到唯一对外入口 `#/login` 且不再处于登录态;防止旧版本 logout 响应里刷新逻辑写出第二条 host-only cookie,导致「点了注销又回到系统里」。
 - 初始路由与状态:D01 已登录,位于工作台任意页。
 - 测试数据:D01。
-- 准备方法:开启 Network 过滤 `requestJumpUrl`。
+- 准备方法:开启 Network 面板;本地退出与 OIDC 退出各执行一次(账号绑定方式决定走哪条分支)。
 - Chrome 操作:
     1. 通过用户菜单执行「退出登录」。
-    2. 观察落点 URL 与页面。
+    2. 观察落点 URL、页面与 Network 中的 `/logout`、`/callback/logout` 响应。
+    3. 在落点页按浏览器刷新;再新开一个标签页访问站点根地址。
 - 预期结果:
-    1. 退出后 URL 为 `#/login`(不是 `#/dologin`)。
-    2. OIDC 可用环境:显示「正在跳转统一认证…」并自动发起 1 次 `/requestJumpUrl` 跳转 IdP。
-    3. OIDC 不可用环境:显示错误态 + 回退链接,点击可到 `#/dologin` 账密登录。
+    1. 退出后 URL 为 `#/login`(不是 `#/dologin`):OIDC 可用时显示「正在跳转统一认证…」并自动发起 1 次 `/requestJumpUrl`;OIDC 不可用时显示错误态 + 回退链接。
+    2. `/logout` 与 `/callback/logout` 均为 302,`Location` 指向 IdP 退出地址或 `<部署地址>/#/login`,不出现跳回工作台的整页刷新。
+    3. 落点页刷新后仍按 `#/login` 直跳逻辑处理;新标签访问根地址进入登录页而不是工作台,期间无 `queryLoginUser` 成功返回用户信息的认证态。
+    4. 不出现自动 `#/dologin` 落点;`#/dologin` 只由登录页回退链接进入。
+    5. 观察期间不读取 Cookie / Token 等认证数据,只依据 URL、页面与接口认证结果判断。
 - 恢复/清理:保持未登录态或按需重新登录。
 
 ### DUAL-FAILURE-01 401 会话过期落点

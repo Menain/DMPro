@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.clougence.clouddm.platform.dal.mapper.govarchive.DmGovSchemaArchiveRunMapper">
+
+    <resultMap id="dmGovSchemaArchiveRunDO" type="com.clougence.clouddm.platform.dal.model.govarchive.DmGovSchemaArchiveRunDO">
+        <result column="id" property="id"/>
+        <result column="gmt_create" property="gmtCreate"/>
+        <result column="gmt_modified" property="gmtModified"/>
+        <result column="patrol_run_id" property="patrolRunId"/>
+        <result column="snapshot_date" property="snapshotDate"/>
+        <result column="trigger_type" property="triggerType"/>
+        <result column="status" property="status"/>
+        <result column="pairs_total" property="pairsTotal"/>
+        <result column="pairs_done" property="pairsDone"/>
+        <result column="tables_archived" property="tablesArchived"/>
+        <result column="error" property="error"/>
+    </resultMap>
+
+    <sql id="dmGovSchemaArchiveRun">
+        id,
+        gmt_create,
+        gmt_modified,
+        patrol_run_id,
+        snapshot_date,
+        trigger_type,
+        status,
+        pairs_total,
+        pairs_done,
+        tables_archived,
+        error
+    </sql>
+
+    <insert id="insertRun" parameterType="com.clougence.clouddm.platform.dal.model.govarchive.DmGovSchemaArchiveRunDO"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO dm_gov_schema_archive_run
+            (patrol_run_id, snapshot_date, trigger_type, status, pairs_total, pairs_done, tables_archived, error)
+        VALUES
+            (#{patrolRunId}, #{snapshotDate}, #{triggerType}, #{status}, #{pairsTotal}, #{pairsDone}, #{tablesArchived}, #{error})
+    </insert>
+
+    <select id="queryById" resultMap="dmGovSchemaArchiveRunDO">
+        SELECT
+            <include refid="dmGovSchemaArchiveRun"/>
+        FROM
+            dm_gov_schema_archive_run
+        WHERE
+            id = #{id}
+    </select>
+
+    <select id="listRuns" resultMap="dmGovSchemaArchiveRunDO">
+        SELECT
+            <include refid="dmGovSchemaArchiveRun"/>
+        FROM
+            dm_gov_schema_archive_run
+        ORDER BY
+            snapshot_date DESC, id DESC
+    </select>
+
+    <select id="queryRunning" resultMap="dmGovSchemaArchiveRunDO">
+        SELECT
+            <include refid="dmGovSchemaArchiveRun"/>
+        FROM
+            dm_gov_schema_archive_run
+        WHERE
+            status = 'RUNNING'
+        LIMIT 1
+    </select>
+
+    <update id="updateStatus">
+        UPDATE
+            dm_gov_schema_archive_run
+        SET
+            status          = #{status},
+            pairs_done      = #{pairsDone},
+            tables_archived = #{tablesArchived},
+            error           = #{error}
+        WHERE
+            id = #{id}
+    </update>
+
+</mapper>

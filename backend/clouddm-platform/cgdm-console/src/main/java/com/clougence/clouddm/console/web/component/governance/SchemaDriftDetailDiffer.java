@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -77,6 +77,9 @@ public final class SchemaDriftDetailDiffer {
             diffScalar(detail, "charset", pre, prod, "characterSet");
             diffScalar(detail, "collation", pre, prod, "collation");
             diffScalar(detail, "engine", pre, prod, "engine");
+            diffScalar(detail, "tableType", pre, prod, "tableType");
+            diffScalar(detail, "relpersistence", pre, prod, "relpersistence");
+            diffScalar(detail, "isPartition", pre, prod, "isPartition");
             diffScalar(detail, "tableComment", pre, prod, "tableComment");
 
             // Columns

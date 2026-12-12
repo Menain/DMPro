@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,10 +15,13 @@
  */
 package com.clougence.clouddm.console.web.service.dbpair.impl;
 
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.dao.DuplicateKeyException;
@@ -103,14 +106,17 @@ public class DbPairServiceImpl implements DbPairService {
         pairDO.setProjectGroupId(fo.getProjectGroupId());
         pairDO.setPreDsId(fo.getPreDsId());
         pairDO.setPreDbName(fo.getPreDbName());
+        pairDO.setPreSchemaName(normalizeSchema(fo.getPreSchemaName()));
         pairDO.setProdDsId(fo.getProdDsId());
         pairDO.setProdDbName(fo.getProdDbName());
+        pairDO.setProdSchemaName(normalizeSchema(fo.getProdSchemaName()));
         pairDO.setStatus(STATUS_ENABLED);
         pairDO.setRemark(fo.getRemark());
         try {
             dbPairDal.pairMapper().insert(pairDO);
         } catch (DuplicateKeyException e) {
-            String msg = buildConflictMessage(fo.getPreDsId(), fo.getPreDbName(), fo.getProdDsId(), fo.getProdDbName());
+            String msg = buildConflictMessage(fo.getPreDsId(), fo.getPreDbName(),
+                fo.getProdDsId(), fo.getProdDbName());
             throw new ErrorMessageException(msg);
         }
 
@@ -183,13 +189,20 @@ public class DbPairServiceImpl implements DbPairService {
         return "DB pair already exists with the same datasource + database name";
     }
 
+    /** Schema columns are NOT NULL with a '' default so the unique keys keep MySQL semantics. */
+    private static String normalizeSchema(String schema) {
+        return StringUtils.isBlank(schema) ? "" : schema.trim();
+    }
+
     private DbPairVO toDbPairVO(DmDbPairDO pair) {
         DbPairVO vo = new DbPairVO();
         vo.setId(pair.getId());
         vo.setPreDsId(pair.getPreDsId());
         vo.setPreDbName(pair.getPreDbName());
+        vo.setPreSchemaName(pair.getPreSchemaName());
         vo.setProdDsId(pair.getProdDsId());
         vo.setProdDbName(pair.getProdDbName());
+        vo.setProdSchemaName(pair.getProdSchemaName());
         vo.setStatus(pair.getStatus());
         vo.setRemark(pair.getRemark());
         vo.setGmtCreate(pair.getGmtCreate());
@@ -296,6 +309,40 @@ public class DbPairServiceImpl implements DbPairService {
         }
 
         return pairs.stream().map(this::toDbPairVO).collect(Collectors.toList());
+    }
+
+    @Override
+    public Set<Long> prodDsIdsReachableThrough(Collection<Long> authedDsIds) {
+        if (CollectionUtils.isEmpty(authedDsIds)) {
+            return Collections.emptySet();
+        }
+        List<DmDbPairDO> pairs = dbPairDal.pairMapper().selectList(
+            new LambdaQueryWrapper<DmDbPairDO>()
+                .eq(DmDbPairDO::getStatus, STATUS_ENABLED)
+                .in(DmDbPairDO::getPreDsId, authedDsIds));
+        if (CollectionUtils.isEmpty(pairs)) {
+            return Collections.emptySet();
+        }
+        Set<Long> reachable = new HashSet<>();
+        for (DmDbPairDO pair : pairs) {
+            if (pair.getPreDsId() != null && authedDsIds.contains(pair.getPreDsId()) && pair.getProdDsId() != null) {
+                reachable.add(pair.getProdDsId());
+            }
+        }
+        return reachable;
+    }
+
+    @Override
+    public List<Long> preDsIdsPairedToProd(long prodDsId) {
+        List<DmDbPairDO> pairs = dbPairDal.pairMapper().selectList(
+            new LambdaQueryWrapper<DmDbPairDO>()
+                .eq(DmDbPairDO::getStatus, STATUS_ENABLED)
+                .eq(DmDbPairDO::getProdDsId, prodDsId)
+                .isNotNull(DmDbPairDO::getPreDsId));
+        if (CollectionUtils.isEmpty(pairs)) {
+            return Collections.emptyList();
+        }
+        return pairs.stream().map(DmDbPairDO::getPreDsId).distinct().collect(Collectors.toList());
     }
 
 }

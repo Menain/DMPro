@@ -1,5 +1,11 @@
 export default [
   {
+    path: '/system/opsDefaults',
+    name: 'Ops_Defaults',
+    component: () => import(/* webpackChunkName: "system-home" */ '@/views/system/opsDefaults/index'),
+    meta: { requiredAuth: 'RDP_PRI_USER_KV_CONF_W' }
+  },
+  {
     path: '/system/sqlExecution',
     name: 'Sql_Execution',
     component: () => import(/* webpackChunkName: "system-home" */ '@/views/system/SqlExecution'),
@@ -192,6 +198,12 @@ export default [
     meta: { primaryOrMaintainerOnly: true }
   },
   {
+    path: '/manager/monitor',
+    name: 'Management_PlatformMonitor',
+    component: () => import('@/views/system/monitor/index'),
+    meta: { primaryOrMaintainerOnly: true }
+  },
+  {
     path: '/manager/dbPair',
     name: 'Management_DbPair',
     component: () => import(/* webpackChunkName: "system-db-pair" */ '@/views/system/dbPair/index'),
@@ -201,7 +213,15 @@ export default [
     path: '/manager/schemaPatrol',
     name: 'Management_SchemaPatrol',
     component: () => import(/* webpackChunkName: "system-schema-patrol" */ '@/views/system/schemaPatrol/index'),
-    meta: { requiredAuth: 'GOV_DB_PAIR_MANAGE' }
+    // 巡检结果 / 对齐 SQL / 导出对任何登录账号开放；手动巡检与停止由服务端再做管理员校验。
+    meta: {}
+  },
+  {
+    path: '/manager/pocSync',
+    name: 'Management_PocSync',
+    component: () => import(/* webpackChunkName: "system-poc-sync" */ '@/views/system/pocSync/index'),
+    // 任何登录账号可查看发布单语句与巡检结果；执行 / 人工跳过 / 立即巡检由页面按管理员身份隐藏，服务端再次校验。
+    meta: {}
   },
   {
     path: 'management/logs',

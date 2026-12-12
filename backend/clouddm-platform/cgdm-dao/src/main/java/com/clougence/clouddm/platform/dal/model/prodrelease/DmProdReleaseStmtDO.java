@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -51,6 +51,9 @@ public class DmProdReleaseStmtDO {
     private Long   prodDsId;
 
     private String prodDbName;
+
+    /** Optional PostgreSQL namespace; empty string means the datasource has no second level (MySQL family). */
+    private String prodSchemaName;
 
     private int    seq;
 

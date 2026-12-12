@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -73,4 +73,10 @@ public class ApprovalMO {
     // rebuilt at resubmit; null on legacy tickets and whenever no group is routed (zero-DDL
     // additive field, ignoreUnknown).
     private List<Boolean> ghostRouteFlags;
+
+    // Administrator forced the ticket past a failing precheck (POST /dbChangeV2/forceSkipPrecheck).
+    // Additive field in the ticketInfo JSON; null on every normally submitted ticket, so the
+    // legacy shape is unchanged. The per-group FAIL verdicts stay in precheck_result — reviewers
+    // still see what was overridden; the operator/reason pair lives in the TICKET_ADMIN_REPAIR event.
+    private Boolean precheckForced;
 }

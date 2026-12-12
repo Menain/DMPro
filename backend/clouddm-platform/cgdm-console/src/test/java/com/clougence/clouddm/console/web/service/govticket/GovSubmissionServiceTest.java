@@ -16,6 +16,10 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.console.web.component.auth.DmAuthServiceForBiz;
+import com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService;
+import com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionViewVO;
+import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
+import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2SubmitFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2ResubmitFO;
 import com.clougence.clouddm.console.web.component.approval.model.ApprovalMO;
@@ -31,6 +35,7 @@ import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
 import com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
 import com.clougence.clouddm.platform.dal.model.dbpair.DmDbPairDO;
+import com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO;
 import com.clougence.clouddm.platform.dal.model.govticket.DmGovSubmissionTaskDO;
 import com.clougence.clouddm.platform.dal.model.govticket.DmTicketDbStmtDO;
 
@@ -51,7 +56,9 @@ public class GovSubmissionServiceTest {
     @Mock private com.clougence.clouddm.console.web.component.auth.DmResAuthService dmResAuthService;
     @Mock private DmEnvParamService envParams;
     @Mock private ProjectOwnershipService ownership;
+    @Mock private SqlExecutionStateService states;
     @Mock private NamingDao namingDao;
+    @Mock(answer = org.mockito.Answers.RETURNS_DEEP_STUBS) private DbChangeEventDal events;
     @Mock private org.springframework.transaction.PlatformTransactionManager txManager;
 
     private DmDbPairDO pair;
@@ -117,6 +124,37 @@ public class GovSubmissionServiceTest {
     @Test
     public void productionDmlViaReleaseIsAcceptedWithoutProcessingPermission() {
         assertAccepted(request("PROD_DML", "VIA_RELEASE"), 20L, "prod_db");
+    }
+
+    /**
+     * Production datasources grant nobody direct access, so a production DML application is
+     * authorized through the pair's PRE side. Requiring the PROD datasource itself would reject
+     * exactly the applicants the ticket workflow exists for.
+     */
+    @Test
+    public void productionDmlIsAuthorizedThroughThePairPreSide() {
+        when(dmResAuthService.listResByUserContainAnyAuth(eq(UID),
+            eq(com.clougence.clouddm.sdk.security.auth.AuthKind.DataSource))).thenReturn(List.of(10L));
+        assertAccepted(request("PROD_DML", "DIRECT"), 20L, "prod_db");
+    }
+
+    /** The relaxation is tied to the production target: PRE changes still need the PRE datasource. */
+    @Test
+    public void preDdlStillRequiresThePreSideDatasource() {
+        when(dmResAuthService.listResByUserContainAnyAuth(eq(UID),
+            eq(com.clougence.clouddm.sdk.security.auth.AuthKind.DataSource))).thenReturn(List.of(20L));
+        assertRejected(request("PRE_DDL", "DIRECT"));
+    }
+
+    /**
+     * A mapping without a PRE side leaves the applicant nothing to prove access on, so production
+     * DML against it is rejected rather than silently skipping the access check.
+     */
+    @Test
+    public void productionDmlWithoutPreSideMappingIsRejected() {
+        pair.setPreDsId(null);
+        pair.setPreDbName(null);
+        assertRejected(request("PROD_DML", "DIRECT"));
     }
 
     @Test
@@ -223,6 +261,237 @@ public class GovSubmissionServiceTest {
         assertRevisionRejected(revision, UID);
         ticket.setTicketStatus(ApprovalStatus.REVISION);
         assertRevisionRejected(revision, UID);
+    }
+
+    @Test
+    public void executionRevisionWithoutReplacementUnitsIsRejectedBeforeEnqueue() {
+        DmApprovalDO ticket = new DmApprovalDO();
+        ticket.setId(99L); ticket.setPrimaryUid(PUID); ticket.setOwnerUid(UID);
+        ticket.setTicketStatus(ApprovalStatus.REVISION);
+        ApprovalMO mo = new ApprovalMO(); mo.setTicketType("PROD_DML");
+        ticket.setTicketInfo(JsonUtils.toJson(mo));
+        when(approvals.approvalMapper().selectByIdForUpdate(99L)).thenReturn(ticket);
+
+        DmTicketDbStmtDO group = new DmTicketDbStmtDO();
+        group.setId(7L); group.setTicketId(99L); group.setExecStatus("FAILED"); group.setExecutionModelVersion(2);
+        when(groups.stmtMapper().queryById(7L)).thenReturn(group);
+
+        DmSqlExecutionPlanDO plan = new DmSqlExecutionPlanDO();
+        plan.setRevision(1);
+        when(states.findRevisionPlanForGroup(7L)).thenReturn(plan);
+        SqlExecutionViewVO view = new SqlExecutionViewVO();
+        view.setResumeFromUnitId("unit-1"); view.setUnits(List.of());
+        when(states.view(plan)).thenReturn(view);
+
+        var input = new GovTicketV2ResubmitFO.GroupInput();
+        input.setGroupId(7L); input.setExpectedRevision(1); input.setResumeFromUnitId("unit-1");
+        input.setReplacementSql("UPDATE users SET active=1 WHERE id=7;");
+        var revision = new GovTicketV2ResubmitFO(); revision.setTicketId(99L); revision.setGroups(List.of(input));
+
+        try {
+            service.acceptRevision(PUID, UID, revision, false);
+            fail("A revision that omits replacementUnits must be rejected before enqueue");
+        } catch (ErrorMessageException expected) {
+            verify(tasks, never()).insert(any(DmGovSubmissionTaskDO.class));
+            verify(approvals.approvalMapper(), never()).updateById(any(DmApprovalDO.class));
+        }
+    }
+
+    @Test
+    public void partialBatchFailureRevisionIsRefusedWithTypedReasonBeforeEnqueue() {
+        String runtime = "[{\"segIdx\":1,\"type\":\"DML_BATCH\",\"status\":\"FAILED\",\"stmtIndex\":1,"
+            + "\"summary\":{\"batchesDone\":1}}]";
+        // the group has NO model-2 boundary yet: the typed refusal must win over the generic
+        // execution-state guard, which is exactly the M4f indistinguishable-1001 defect
+        assertUnsafeBatchRevisionRejected(runtime, false,
+            DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_DML_BATCH_REVISION_UNSAFE.name(), 1L));
+    }
+
+    @Test
+    public void unresolvedBatchRevisionIsRefusedWithTypedReasonBeforeEnqueue() {
+        String runtime = "[{\"segIdx\":1,\"type\":\"DML_BATCH\",\"status\":\"FAILED\",\"stmtIndex\":1,"
+            + "\"summary\":{\"batchesDone\":3,\"unresolvedIntent\":true}}]";
+        assertUnsafeBatchRevisionRejected(runtime, true,
+            DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_DML_BATCH_RESOLUTION_REQUIRED.name()));
+    }
+
+    private void assertUnsafeBatchRevisionRejected(String runtime, boolean model2, String expectedMessage) {
+        DmApprovalDO ticket = new DmApprovalDO();
+        ticket.setId(99L); ticket.setPrimaryUid(PUID); ticket.setOwnerUid(UID);
+        ticket.setTicketStatus(ApprovalStatus.REVISION);
+        ApprovalMO mo = new ApprovalMO(); mo.setTicketType("PROD_DML");
+        ticket.setTicketInfo(JsonUtils.toJson(mo));
+        when(approvals.approvalMapper().selectByIdForUpdate(99L)).thenReturn(ticket);
+
+        DmTicketDbStmtDO group = new DmTicketDbStmtDO();
+        group.setId(7L); group.setTicketId(99L); group.setExecStatus("FAILED");
+        group.setExecSegments(runtime);
+        if (model2) group.setExecutionModelVersion(2);
+        when(groups.stmtMapper().queryById(7L)).thenReturn(group);
+
+        var input = new GovTicketV2ResubmitFO.GroupInput();
+        input.setGroupId(7L);
+        var revision = new GovTicketV2ResubmitFO(); revision.setTicketId(99L); revision.setGroups(List.of(input));
+
+        try {
+            service.acceptRevision(PUID, UID, revision, false);
+            fail("An unsafe batch revision must be rejected synchronously");
+        } catch (ErrorMessageException expected) {
+            assertEquals(expectedMessage, expected.getMessage());
+            verify(tasks, never()).insert(any(DmGovSubmissionTaskDO.class));
+            verify(approvals.approvalMapper(), never()).updateById(any(DmApprovalDO.class));
+            verify(states, never()).revise(anyLong(), anyInt(), anyString(), any(), any(), anyString());
+        }
+    }
+
+    @Test
+    public void forceSkipPrecheckRequeuesTheFailedSubmitWithTheForceMarker() {
+        DmApprovalDO ticket = failedPrecheckTicket();
+        when(approvals.approvalMapper().selectByIdForUpdate(99L)).thenReturn(ticket);
+        var previous = new DmGovSubmissionTaskDO();
+        previous.setKind("SUBMIT"); previous.setStatus("FAILED"); previous.setOperatorUid(UID);
+        previous.setPayload(JsonUtils.toJson(request("PRE_DDL", "DIRECT")));
+        when(tasks.latestForTicket(99L)).thenReturn(previous);
+
+        service.forceSkipPrecheck(PUID, PUID, 99L, "approved out-of-band");
+
+        assertEquals(ApprovalStatus.PRECHECK_PENDING, ticket.getTicketStatus());
+        ArgumentCaptor<DmGovSubmissionTaskDO> queued = ArgumentCaptor.forClass(DmGovSubmissionTaskDO.class);
+        verify(tasks).insert(queued.capture());
+        assertEquals("SUBMIT_FORCE", queued.getValue().getKind());
+        assertEquals(previous.getPayload(), queued.getValue().getPayload());
+        verify(events.eventMapper()).insert(any(com.clougence.clouddm.platform.dal.model.dbchange.DmDbChangeEventDO.class));
+    }
+
+    @Test
+    public void forceSkipPrecheckRequiresMaintainerForANonPrimaryOperator() {
+        DmApprovalDO ticket = failedPrecheckTicket();
+        when(approvals.approvalMapper().selectByIdForUpdate(99L)).thenReturn(ticket);
+        DmAuthUserDO operator = new DmAuthUserDO();
+        operator.setMaintainer(false);
+        when(auth.userMapper().queryByUid("other")).thenReturn(operator);
+
+        try {
+            service.forceSkipPrecheck(PUID, "other", 99L, "reason");
+            fail("A non-maintainer must not force a precheck");
+        } catch (ErrorMessageException expected) {
+            verify(approvals.approvalMapper(), never()).updateById(any(DmApprovalDO.class));
+            verify(tasks, never()).insert(any(DmGovSubmissionTaskDO.class));
+        }
+    }
+
+    @Test
+    public void adminRetrySubmissionRejectsAnAliveTask() {
+        DmApprovalDO ticket = failedPrecheckTicket();
+        when(approvals.approvalMapper().selectByIdForUpdate(99L)).thenReturn(ticket);
+        var running = new DmGovSubmissionTaskDO();
+        running.setKind("SUBMIT"); running.setStatus("RUNNING");
+        when(tasks.latestForTicket(99L)).thenReturn(running);
+
+        try {
+            service.adminRetrySubmission(PUID, PUID, 99L);
+            fail("Only a FAILED latest attempt may be retried");
+        } catch (ErrorMessageException expected) {
+            verify(tasks, never()).insert(any(DmGovSubmissionTaskDO.class));
+            verify(approvals.approvalMapper(), never()).updateById(any(DmApprovalDO.class));
+        }
+    }
+
+    @Test
+    public void abortPrecheckCancelsTheAliveTaskAndFailsTheTicket() {
+        DmApprovalDO ticket = failedPrecheckTicket();
+        ticket.setTicketStatus(ApprovalStatus.PRECHECK_PENDING);
+        when(approvals.approvalMapper().selectByIdForUpdate(99L)).thenReturn(ticket);
+        var running = new DmGovSubmissionTaskDO();
+        running.setId(55L); running.setKind("SUBMIT"); running.setStatus("RUNNING");
+        when(tasks.latestForTicket(99L)).thenReturn(running);
+
+        service.abortPrecheck(PUID, PUID, 99L, "stuck in the queue");
+
+        assertEquals(ApprovalStatus.PRECHECK_FAILED, ticket.getTicketStatus());
+        verify(approvals.approvalMapper()).updateById(ticket);
+        verify(tasks).cancel(55L, "stuck in the queue");
+        verify(events.eventMapper()).insert(any(com.clougence.clouddm.platform.dal.model.dbchange.DmDbChangeEventDO.class));
+    }
+
+    @Test
+    public void abortPrecheckRejectsATicketThatIsNotPending() {
+        DmApprovalDO ticket = failedPrecheckTicket();
+        when(approvals.approvalMapper().selectByIdForUpdate(99L)).thenReturn(ticket);
+        var failed = new DmGovSubmissionTaskDO();
+        failed.setId(55L); failed.setKind("SUBMIT"); failed.setStatus("FAILED");
+        when(tasks.latestForTicket(99L)).thenReturn(failed);
+
+        try {
+            service.abortPrecheck(PUID, PUID, 99L, "reason");
+            fail("Only a pending precheck can be aborted");
+        } catch (ErrorMessageException expected) {
+            verify(tasks, never()).cancel(anyLong(), anyString());
+            verify(approvals.approvalMapper(), never()).updateById(any(DmApprovalDO.class));
+        }
+    }
+
+    @Test
+    public void adminRetrySubmissionReenqueuesASupersededAttempt() {
+        DmApprovalDO ticket = failedPrecheckTicket();
+        ticket.setTicketStatus(ApprovalStatus.PRECHECK_PENDING);
+        when(approvals.approvalMapper().selectByIdForUpdate(99L)).thenReturn(ticket);
+        var superseded = new DmGovSubmissionTaskDO();
+        superseded.setKind("SUBMIT_FORCE"); superseded.setStatus("SUPERSEDED"); superseded.setOperatorUid(UID);
+        superseded.setPayload(JsonUtils.toJson(request("PRE_DDL", "DIRECT")));
+        when(tasks.latestForTicket(99L)).thenReturn(superseded);
+
+        service.adminRetrySubmission(PUID, PUID, 99L);
+
+        ArgumentCaptor<DmGovSubmissionTaskDO> queued = ArgumentCaptor.forClass(DmGovSubmissionTaskDO.class);
+        verify(tasks).insert(queued.capture());
+        assertEquals("SUBMIT_FORCE", queued.getValue().getKind());
+        assertEquals(superseded.getPayload(), queued.getValue().getPayload());
+        verify(events.eventMapper()).insert(any(com.clougence.clouddm.platform.dal.model.dbchange.DmDbChangeEventDO.class));
+    }
+
+    @Test
+    public void abortPrecheckResolvesATicketLeftByASupersededTask() {
+        DmApprovalDO ticket = failedPrecheckTicket();
+        ticket.setTicketStatus(ApprovalStatus.PRECHECK_PENDING);
+        when(approvals.approvalMapper().selectByIdForUpdate(99L)).thenReturn(ticket);
+        var superseded = new DmGovSubmissionTaskDO();
+        superseded.setId(55L); superseded.setKind("SUBMIT_FORCE"); superseded.setStatus("SUPERSEDED");
+        when(tasks.latestForTicket(99L)).thenReturn(superseded);
+
+        service.abortPrecheck(PUID, PUID, 99L, "wedged");
+
+        assertEquals(ApprovalStatus.PRECHECK_FAILED, ticket.getTicketStatus());
+        verify(approvals.approvalMapper()).updateById(ticket);
+        verify(tasks).cancel(55L, "wedged");
+    }
+
+    @Test
+    public void forceSkipPrecheckRequeuesASupersededInitialSubmit() {
+        DmApprovalDO ticket = failedPrecheckTicket();
+        when(approvals.approvalMapper().selectByIdForUpdate(99L)).thenReturn(ticket);
+        var superseded = new DmGovSubmissionTaskDO();
+        superseded.setKind("SUBMIT"); superseded.setStatus("SUPERSEDED"); superseded.setOperatorUid(UID);
+        superseded.setPayload(JsonUtils.toJson(request("PRE_DDL", "DIRECT")));
+        when(tasks.latestForTicket(99L)).thenReturn(superseded);
+
+        service.forceSkipPrecheck(PUID, PUID, 99L, "recover wedged submission");
+
+        assertEquals(ApprovalStatus.PRECHECK_PENDING, ticket.getTicketStatus());
+        ArgumentCaptor<DmGovSubmissionTaskDO> queued = ArgumentCaptor.forClass(DmGovSubmissionTaskDO.class);
+        verify(tasks).insert(queued.capture());
+        assertEquals("SUBMIT_FORCE", queued.getValue().getKind());
+        assertEquals(superseded.getPayload(), queued.getValue().getPayload());
+    }
+
+    private DmApprovalDO failedPrecheckTicket() {
+        DmApprovalDO ticket = new DmApprovalDO();
+        ticket.setId(99L);
+        ticket.setPrimaryUid(PUID);
+        ticket.setOwnerUid(UID);
+        ticket.setApproBiz(com.clougence.clouddm.platform.dal.model.approval.ApprovalBiz.DM_CHANGE);
+        ticket.setTicketStatus(ApprovalStatus.PRECHECK_FAILED);
+        return ticket;
     }
 
     private GovTicketV2ResubmitFO initialRevision() {

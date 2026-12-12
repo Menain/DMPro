@@ -91,6 +91,20 @@ public class SqlExecutionStateServiceTest {
     }
 
     @Test
+    public void slimViewOmitsSqlAggregatesButKeepsUnitStatements() {
+        var full = service.view(plan);
+        var slim = service.view(plan, false);
+
+        assertEquals("A;\nB;\nC;", full.getFullSql());
+        assertNull(slim.getFullSql());
+        assertNull(slim.getLockedSql());
+        assertNull(slim.getEditableSql());
+        assertEquals(full.getUnits().size(), slim.getUnits().size());
+        assertEquals("A", slim.getUnits().get(0).getUnit().getStatements().get(0).getSql());
+        assertEquals(full.getExecutionUnitProgress(), slim.getExecutionUnitProgress());
+    }
+
+    @Test
     public void productionRevisionChangesOnlyFailedUnitsAndKeepsOtherIdentities() {
         plan.setExecutionScope("PROD"); plan.setActiveAttemptId(null); plan.setStatus("FAILED");
         plan.setStateJson(JsonUtils.toJson(List.of(result("A", "SUCCESS", "old"), result("B", "FAILED", "attempt"))));

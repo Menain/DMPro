@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,16 +15,15 @@
  */
 package com.clougence.clouddm.console.web.component.governance.impl;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import org.springframework.stereotype.Service;
 
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
-import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
+import com.clougence.clouddm.console.web.component.governance.SchemaDialectSupport;
 import com.clougence.clouddm.console.web.component.governance.SchemaFingerprintUtils;
+import com.clougence.clouddm.console.web.component.governance.SchemaLevels;
 import com.clougence.clouddm.console.web.component.governance.SchemaSnapshotService;
 import com.clougence.clouddm.console.web.component.schema.DsSchemaService;
 import com.clougence.clouddm.platform.dal.access.DbPairDal;
@@ -85,10 +84,13 @@ public class SchemaSnapshotServiceImpl implements SchemaSnapshotService {
             return;
         }
 
-        // Use the pair's preDsId — the stmt.getDsId() is already the pre DS id
-        // (resolveDsId in GovTicketV2ServiceImpl sets it from pair.getPreDsId() for PRE_DDL)
+        // The stmt carries whichever side it targets: PRE_DDL resolves to the pair's pre
+        // datasource/database, PROD_DML to the production side. Take the schema from the
+        // same side so the levels triple stays consistent.
         long preDsId = stmt.getDsId();
         String preDbName = stmt.getDbName();
+        boolean preSide = pair.getPreDsId() != null && pair.getPreDsId() == preDsId;
+        String schemaName = preSide ? pair.getPreSchemaName() : pair.getProdSchemaName();
         if (preDsId <= 0 || StringUtils.isBlank(preDbName)) {
             log.warn("[SchemaSnapshot] Missing dsId/dbName for stmt {}: dsId={}, dbName={}",
                 stmt.getId(), preDsId, preDbName);
@@ -109,25 +111,46 @@ public class SchemaSnapshotServiceImpl implements SchemaSnapshotService {
             log.warn("[SchemaSnapshot] DS not found: dsId={}", preDsId);
             return;
         }
+        if (!SchemaDialectSupport.supportsSchemaFingerprint(dsDO.getDataSourceType())) {
+            // Neither the MySQL-shaped nor the PostgreSQL-shaped snapshot model can
+            // describe this dialect. Record an explicit FAILED row per table so the audit
+            // trail shows why, instead of a CAPTURED "exists=0" row that the diff gate
+            // would mistake for evidence.
+            String error = "schema capture does not support data source type " + dsDO.getDataSourceType() + " yet";
+            for (String tableName : tableNames) {
+                writeFailedRow(stmt, ticketId, preDsId, preDbName, tableName, error);
+            }
+            return;
+        }
+        boolean mysqlFamily = SchemaDialectSupport.isMysqlFamily(dsDO.getDataSourceType());
+        if (!mysqlFamily && StringUtils.isBlank(schemaName)) {
+            // PostgreSQL cannot be addressed without its namespace level; silently skipping
+            // would leave zero snapshot rows and let the diff gate fall into the legacy pass.
+            String error = "Schema is not configured for PostgreSQL datasource " + preDsId
+                           + " / database " + preDbName + " — structure cannot be captured";
+            for (String tableName : tableNames) {
+                writeFailedRow(stmt, ticketId, preDsId, preDbName, tableName, error);
+            }
+            return;
+        }
 
-        // Build levelsParam for the pre-release DB
+        // Build levelsParam for the target DB
         Map<UmiTypes, Object> levelsParam;
         try {
-            List<String> levels = new ArrayList<>();
-            levels.add(dsDO.getDsEnvId().toString());
-            levels.add(String.valueOf(preDsId));
-            levels.add(preDbName);
-            DsLevels dsLevels = configService.parseLevels(levels);
-            levelsParam = dsLevels.levelsParam();
+            levelsParam = SchemaLevels.param(configService, dsDO, preDbName, schemaName);
         } catch (Exception e) {
             log.warn("[SchemaSnapshot] Failed to parse levels for stmt {}: {}", stmt.getId(), e.getMessage());
+            for (String tableName : tableNames) {
+                writeFailedRow(stmt, ticketId, preDsId, preDbName, tableName,
+                    "Failed to resolve schema levels: " + truncateError(e.getMessage()));
+            }
             return;
         }
 
         // Capture each table
         for (String tableName : tableNames) {
             try {
-                captureTableIfMissing(stmt, ticketId, preDsId, preDbName, dsDO, levelsParam, tableName);
+                captureTableIfMissing(stmt, ticketId, preDsId, preDbName, dsDO, levelsParam, tableName, mysqlFamily);
             } catch (Exception e) {
                 log.warn("[SchemaSnapshot] Failed to capture table {} for stmt {}: {}",
                     tableName, stmt.getId(), e.getMessage());
@@ -138,7 +161,8 @@ public class SchemaSnapshotServiceImpl implements SchemaSnapshotService {
     }
 
     private void captureTableIfMissing(DmTicketDbStmtDO stmt, long ticketId, long preDsId, String preDbName,
-                                       DmDsDO dsDO, Map<UmiTypes, Object> levelsParam, String tableName) {
+                                       DmDsDO dsDO, Map<UmiTypes, Object> levelsParam, String tableName,
+                                       boolean mysqlFamily) {
         // first-capture-wins: check if a row already exists
         DmTicketStmtSchemaDO existing = ticketDbStmtDal.schemaMapper()
             .queryByStmtAndTable(stmt.getId(), tableName);
@@ -166,8 +190,8 @@ public class SchemaSnapshotServiceImpl implements SchemaSnapshotService {
         String schemaJson;
         String fingerprint;
         if (exists && rdbTable != null) {
-            schemaJson = SchemaFingerprintUtils.canonicalJson(rdbTable);
-            fingerprint = SchemaFingerprintUtils.fingerprint(rdbTable);
+            schemaJson = SchemaFingerprintUtils.canonicalJson(rdbTable, mysqlFamily);
+            fingerprint = SchemaFingerprintUtils.fingerprint(rdbTable, mysqlFamily);
         } else {
             // Table doesn't exist on pre-release DB — valid pre-before state for CREATE TABLE
             schemaJson = null;

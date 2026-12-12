@@ -16,4 +16,6 @@ public interface DmGovSubmissionTaskMapper {
     int claim(@Param("id") long id, @Param("token") String token);
     int finish(@Param("id") long id, @Param("token") String token,
                @Param("status") String status, @Param("error") String error);
+    /** Administrator abort: terminal FAILED for a PENDING/RUNNING task, without needing the claim token. */
+    int cancel(@Param("id") long id, @Param("error") String error);
 }

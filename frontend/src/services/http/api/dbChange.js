@@ -10,6 +10,7 @@ export const dbChangeApi = {
   govReleaseCreate: '/api/entry/govrelease/create',
   govReleaseList: '/api/entry/govrelease/list',
   govReleaseDetail: '/api/entry/govrelease/detail',
+  govReleaseStmtUnits: '/api/entry/govrelease/stmtUnits',
   govReleaseExecute: '/api/entry/govrelease/execute',
   govReleaseForceRecover: '/api/entry/govrelease/forceRecover',
   govReleaseAdminRepair: '/api/entry/govrelease/adminRepair',

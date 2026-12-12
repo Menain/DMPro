@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -47,10 +47,12 @@ public interface DmlBatchService {
     /**
      * Version + dialect gate (裁决 #3, N1a handover obligation #2 — the rewrite SPI does NOT
      * gate versions, the console marking seam MUST): {@code dsType == MySQL ∧ version >= 8.0}
-     * or {@code dsType == PostgreSQL ∧ version >= 15}. A blank/unparsable version is treated as
-     * UNSUPPORTED (conservative — 不路由不拒绝, the statement keeps the direct chain exactly as
-     * today). Floor semantics: the validated targets are MySQL 8.0 / PG 15; later majors of the
-     * same dialect family parse identically and stay routed.
+     * or {@code dsType == PostgreSQL ∧ version >= 15}. A blank version triggers a one-time live
+     * detection persisted to {@code dm_ds.version} (legacy rows); detection failure keeps the
+     * conservative UNSUPPORTED status quo (不路由不拒绝, the statement keeps the direct chain
+     * exactly as today). An unparsable non-blank version stays UNSUPPORTED. Floor semantics:
+     * the validated targets are MySQL 8.0 / PG 15; later majors of the same dialect family parse
+     * identically and stay routed.
      */
     boolean isBatchRouteSupportedDs(DmDsDO dsDO);
 
@@ -70,6 +72,18 @@ public interface DmlBatchService {
 
     /** fail-safe six-KV resolution + defensive WhiteList clamping (dispatch-time snapshot). */
     DmlBatchEffectiveParams resolveEffectiveParams();
+
+    /**
+     * The schema a statement is expected to resolve in, for the batch shape gate
+     * ({@code RewriteContext.schemaName}). MySQL has schema == database, so the group dbName is
+     * the answer. PostgreSQL's group dbName is the CATALOG — its schema is a separate level: the
+     * mapping's schema when configured, PG's built-in default {@code public} otherwise. Passing
+     * the database name here made the plugin's fail-safe prefix comparison reject every
+     * schema-qualified PG statement with {@code DML_BATCH_SCHEMA_MISMATCH}.
+     *
+     * @param mappingSchema the pair's schema (pre/prod per ticket type); blank = not configured
+     */
+    String shapeSchema(DmDsDO dsDO, String dbName, String mappingSchema);
 
     /** dmlBatchAutoRoute kill switch — fail-safe read (null/exception → true, ghostAutoRoute pattern). */
     boolean isAutoRouteEnabled();

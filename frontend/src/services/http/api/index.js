@@ -33,6 +33,9 @@ import { lockAnalysisApi } from '@/services/http/api/lockAnalysis';
 import { spaceApi } from '@/services/http/api/space';
 import { ghostApi } from '@/services/http/api/ghost';
 import { dmlBatchApi } from '@/services/http/api/dmlBatch';
+import { pocSyncApi } from '@/services/http/api/pocSync';
+import { platformMonitorApi } from '@/services/http/api/monitor';
+import { opsDefaultsApi } from '@/services/http/api/opsDefaults';
 
 export const api = {
   ...authApi,
@@ -69,5 +72,8 @@ export const api = {
   ...lockAnalysisApi,
   ...spaceApi,
   ...ghostApi,
-  ...dmlBatchApi
+  ...dmlBatchApi,
+  ...pocSyncApi,
+  ...platformMonitorApi,
+  ...opsDefaultsApi
 };

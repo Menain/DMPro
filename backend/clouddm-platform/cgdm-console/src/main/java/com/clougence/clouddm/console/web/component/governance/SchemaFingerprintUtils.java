@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 import com.clougence.adapter.mysql.MyUmiAttributeNames;
+import com.clougence.adapter.postgre.PostgreAttributeNames;
 import com.clougence.schema.umi.special.rdb.RdbAttributeNames;
 import com.clougence.schema.umi.special.rdb.RdbColumn;
 import com.clougence.schema.umi.special.rdb.RdbForeignKey;
@@ -36,6 +37,8 @@ import com.clougence.schema.umi.special.rdb.RdbUniqueKey;
 import com.clougence.schema.umi.struts.constraint.NonNull;
 import com.clougence.schema.umi.struts.AttributeUmiData;
 import com.clougence.schema.umi.struts.UmiAttributeNames;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
  * Canonical JSON + fingerprint for schema snapshots (sub-task A).
@@ -46,19 +49,30 @@ import com.clougence.schema.umi.struts.UmiAttributeNames;
  * Field classification:
  * <ul>
  *   <li><b>BLOCK-level</b> (enters fingerprint): table name/charset/collation,
- *       columns (name/type/position/precision/nullability/default/unsigned/
+ *       columns (name/type/precision/nullability/default/unsigned/
  *       auto_increment/charset/collation), PK, UK, indices, FK.</li>
  *   <li><b>WARN-level</b> (enters schema_json, excluded from fingerprint):
  *       table ENGINE, table comment, column comment. Changes to these surface
  *       as WARN at the diff gate but never BLOCK.</li>
  *   <li><b>Environment noise</b> (excluded entirely): AUTO_INCREMENT counter,
- *       row counts, timestamps, data lengths.</li>
+ *       row counts, timestamps, data lengths, physical column order.</li>
  * </ul>
+ * <p>
+ * Physical column order is intentionally excluded: it carries no query semantics
+ * in these databases, and the alignment script never reorders columns (a full
+ * MODIFY...AFTER rewrite would rebuild large tables). Ordering a column set
+ * differently must therefore not surface as drift.
  * <p>
  * Critical: UNSIGNED and AUTO_INCREMENT are read from the MySQL plugin's
  * attribute bag (MyUmiAttributeNames.UNSIGNED / RdbAttributeNames.AUTO_INCREMENT),
  * NOT from the typed RdbColumn fields — the MySQL plugin never sets
  * {@code numericUnsigned} or {@code byteLength}.
+ * <p>
+ * The dialect-aware overloads ({@code mysqlFamily=false}) keep the same BLOCK/WARN
+ * split but read the PostgreSQL plugin's attributes instead: {@code DATA_TYPE} /
+ * {@code COLUMN_TYPE}, identity options ({@code VIRTUAL_TYPE*}) and
+ * {@code COLUMN_SORT_RULES}. The original no-flag methods are byte-identical to the
+ * MySQL document they always produced.
  */
 public final class SchemaFingerprintUtils {
 
@@ -76,6 +90,15 @@ public final class SchemaFingerprintUtils {
      * Returns null if table is null.
      */
     public static String canonicalJson(RdbTable table) {
+        return canonicalJson(table, true);
+    }
+
+    /**
+     * Dialect-aware variant. {@code mysqlFamily=true} keeps the original MySQL-shaped
+     * document byte-for-byte; PostgreSQL-family sources use the attribute names their
+     * plugin actually populates (identity, generated expression, column collation).
+     */
+    public static String canonicalJson(RdbTable table, boolean mysqlFamily) {
         if (table == null) {
             return null;
         }
@@ -84,28 +107,34 @@ public final class SchemaFingerprintUtils {
 
         // Table-level
         sb.append("\"name\":\"").append(escape(table.getName())).append("\"");
-        sb.append(",\"characterSet\":\"").append(escape(attr(table, MyUmiAttributeNames.CHARACTER_SET))).append("\"");
-        sb.append(",\"collation\":\"").append(escape(attr(table, MyUmiAttributeNames.COLLATION))).append("\"");
-        // WARN-level: ENGINE and comment
-        sb.append(",\"engine\":\"").append(escape(attr(table, MyUmiAttributeNames.ENGINE))).append("\"");
+        if (mysqlFamily) {
+            sb.append(",\"characterSet\":\"").append(escape(attr(table, MyUmiAttributeNames.CHARACTER_SET))).append("\"");
+            sb.append(",\"collation\":\"").append(escape(attr(table, MyUmiAttributeNames.COLLATION))).append("\"");
+            // WARN-level: ENGINE and comment
+            sb.append(",\"engine\":\"").append(escape(attr(table, MyUmiAttributeNames.ENGINE))).append("\"");
+        } else {
+            sb.append(",\"tableType\":\"").append(escape(table.getTableType())).append("\"");
+            sb.append(",\"relpersistence\":\"").append(escape(attr(table, PostgreAttributeNames.TABLE_TYPE))).append("\"");
+            sb.append(",\"isPartition\":\"").append(escape(attr(table, PostgreAttributeNames.PARTITION_TYPE))).append("\"");
+        }
         sb.append(",\"tableComment\":\"").append(escape(table.getComment())).append("\"");
 
         sb.append(",\"columns\":[");
         List<RdbColumn> cols = sortedColumns(table);
         for (int i = 0; i < cols.size(); i++) {
             if (i > 0) sb.append(",");
-            sb.append(canonicalColumn(cols.get(i)));
+            sb.append(canonicalColumn(cols.get(i), mysqlFamily));
         }
         sb.append("]");
 
         sb.append(",\"primaryKey\":");
-        sb.append(canonicalPk(table.getPrimaryKey()));
+        sb.append(canonicalPk(table.getPrimaryKey(), mysqlFamily));
 
         sb.append(",\"uniqueKeys\":[");
         List<RdbUniqueKey> uks = sortedUks(table);
         for (int i = 0; i < uks.size(); i++) {
             if (i > 0) sb.append(",");
-            sb.append(canonicalUk(uks.get(i)));
+            sb.append(canonicalUk(uks.get(i), mysqlFamily));
         }
         sb.append("]");
 
@@ -113,7 +142,7 @@ public final class SchemaFingerprintUtils {
         List<RdbIndex> idxs = sortedIdxs(table);
         for (int i = 0; i < idxs.size(); i++) {
             if (i > 0) sb.append(",");
-            sb.append(canonicalIdx(idxs.get(i)));
+            sb.append(canonicalIdx(idxs.get(i), mysqlFamily));
         }
         sb.append("]");
 
@@ -121,7 +150,7 @@ public final class SchemaFingerprintUtils {
         List<RdbForeignKey> fks = sortedFks(table);
         for (int i = 0; i < fks.size(); i++) {
             if (i > 0) sb.append(",");
-            sb.append(canonicalFk(fks.get(i)));
+            sb.append(canonicalFk(fks.get(i), mysqlFamily));
         }
         sb.append("]");
 
@@ -135,10 +164,14 @@ public final class SchemaFingerprintUtils {
      * For a non-existent table, use {@link #NON_EXISTENT_FINGERPRINT}.
      */
     public static String fingerprint(RdbTable table) {
+        return fingerprint(table, true);
+    }
+
+    public static String fingerprint(RdbTable table, boolean mysqlFamily) {
         if (table == null) {
             return NON_EXISTENT_FINGERPRINT;
         }
-        String blockJson = blockJson(table);
+        String blockJson = blockJson(table, mysqlFamily);
         return sha256Hex(blockJson.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -149,29 +182,39 @@ public final class SchemaFingerprintUtils {
      * This is what the fingerprint is computed from.
      */
     static String blockJson(RdbTable table) {
+        return blockJson(table, true);
+    }
+
+    static String blockJson(RdbTable table, boolean mysqlFamily) {
         StringBuilder sb = new StringBuilder();
         sb.append("{");
 
         sb.append("\"name\":\"").append(escape(table.getName())).append("\"");
-        sb.append(",\"characterSet\":\"").append(escape(attr(table, MyUmiAttributeNames.CHARACTER_SET))).append("\"");
-        sb.append(",\"collation\":\"").append(escape(attr(table, MyUmiAttributeNames.COLLATION))).append("\"");
+        if (mysqlFamily) {
+            sb.append(",\"characterSet\":\"").append(escape(attr(table, MyUmiAttributeNames.CHARACTER_SET))).append("\"");
+            sb.append(",\"collation\":\"").append(escape(attr(table, MyUmiAttributeNames.COLLATION))).append("\"");
+        } else {
+            sb.append(",\"tableType\":\"").append(escape(table.getTableType())).append("\"");
+            sb.append(",\"relpersistence\":\"").append(escape(attr(table, PostgreAttributeNames.TABLE_TYPE))).append("\"");
+            sb.append(",\"isPartition\":\"").append(escape(attr(table, PostgreAttributeNames.PARTITION_TYPE))).append("\"");
+        }
 
         sb.append(",\"columns\":[");
         List<RdbColumn> cols = sortedColumns(table);
         for (int i = 0; i < cols.size(); i++) {
             if (i > 0) sb.append(",");
-            sb.append(blockColumn(cols.get(i)));
+            sb.append(blockColumn(cols.get(i), mysqlFamily));
         }
         sb.append("]");
 
         sb.append(",\"primaryKey\":");
-        sb.append(canonicalPk(table.getPrimaryKey()));
+        sb.append(canonicalPk(table.getPrimaryKey(), mysqlFamily));
 
         sb.append(",\"uniqueKeys\":[");
         List<RdbUniqueKey> uks = sortedUks(table);
         for (int i = 0; i < uks.size(); i++) {
             if (i > 0) sb.append(",");
-            sb.append(canonicalUk(uks.get(i)));
+            sb.append(canonicalUk(uks.get(i), mysqlFamily));
         }
         sb.append("]");
 
@@ -179,7 +222,7 @@ public final class SchemaFingerprintUtils {
         List<RdbIndex> idxs = sortedIdxs(table);
         for (int i = 0; i < idxs.size(); i++) {
             if (i > 0) sb.append(",");
-            sb.append(canonicalIdx(idxs.get(i)));
+            sb.append(canonicalIdx(idxs.get(i), mysqlFamily));
         }
         sb.append("]");
 
@@ -187,7 +230,7 @@ public final class SchemaFingerprintUtils {
         List<RdbForeignKey> fks = sortedFks(table);
         for (int i = 0; i < fks.size(); i++) {
             if (i > 0) sb.append(",");
-            sb.append(canonicalFk(fks.get(i)));
+            sb.append(canonicalFk(fks.get(i), mysqlFamily));
         }
         sb.append("]");
 
@@ -198,12 +241,16 @@ public final class SchemaFingerprintUtils {
     // ==================== canonical builders (column: full + block) ====================
 
     private static String canonicalColumn(RdbColumn col) {
+        return canonicalColumn(col, true);
+    }
+
+    private static String canonicalColumn(RdbColumn col, boolean mysqlFamily) {
         // Full version includes comment (WARN-level). blockColumn() returns a
         // CLOSED '{...}' object — the comment must be spliced INSIDE it.
         // (Appending after the closing brace produced invalid JSON: every
         // detail-differ parse then died with "was expecting comma to separate
         // Array entries" and MISMATCH details degraded to an error note.)
-        String block = blockColumn(col);
+        String block = blockColumn(col, mysqlFamily);
         return block.substring(0, block.length() - 1)
             + ",\"comment\":\"" + escape(col.getComment()) + "\"}";
     }
@@ -212,15 +259,25 @@ public final class SchemaFingerprintUtils {
      * BLOCK-level column fields (no comment).
      */
     private static String blockColumn(RdbColumn col) {
+        return blockColumn(col, true);
+    }
+
+    private static String blockColumn(RdbColumn col, boolean mysqlFamily) {
         StringBuilder sb = new StringBuilder();
         sb.append("{");
         sb.append("\"name\":\"").append(escape(col.getName())).append("\"");
 
-        // DATA_TYPE and COLUMN_TYPE from attributes (MySQL plugin sets these)
-        sb.append(",\"dataType\":\"").append(escape(attr(col, MyUmiAttributeNames.DATA_TYPE))).append("\"");
-        sb.append(",\"columnType\":\"").append(escape(attr(col, MyUmiAttributeNames.COLUMN_TYPE))).append("\"");
-
-        sb.append(",\"position\":").append(col.getIndex() != null ? col.getIndex() : 0);
+        if (mysqlFamily) {
+            // DATA_TYPE and COLUMN_TYPE from attributes (MySQL plugin sets these)
+            sb.append(",\"dataType\":\"").append(escape(attr(col, MyUmiAttributeNames.DATA_TYPE))).append("\"");
+            sb.append(",\"columnType\":\"").append(escape(attr(col, MyUmiAttributeNames.COLUMN_TYPE))).append("\"");
+        } else {
+            // PostgreSQL-family plugin: COLUMN_TYPE / DATA_TYPE carry format_type();
+            // identity and generated columns are only visible through VIRTUAL_TYPE*.
+            sb.append(",\"dataType\":\"").append(escape(attr(col, PostgreAttributeNames.DATA_TYPE))).append("\"");
+            sb.append(",\"columnType\":\"").append(escape(attr(col, PostgreAttributeNames.COLUMN_TYPE))).append("\"");
+            sb.append(",\"fullColumnType\":\"").append(escape(attr(col, PostgreAttributeNames.FULL_COLUMN_TYPE))).append("\"");
+        }
 
         if (col.getCharLength() != null) {
             sb.append(",\"charLength\":").append(col.getCharLength());
@@ -242,49 +299,104 @@ public final class SchemaFingerprintUtils {
         boolean nullable = !col.hasConstraint(NonNull.class);
         sb.append(",\"nullable\":").append(nullable);
 
-        // UNSIGNED — from attribute bag (MySQL plugin uses attribute, not typed field)
-        sb.append(",\"unsigned\":\"").append(escape(attr(col, MyUmiAttributeNames.UNSIGNED))).append("\"");
+        if (mysqlFamily) {
+            // UNSIGNED — from attribute bag (MySQL plugin uses attribute, not typed field)
+            sb.append(",\"unsigned\":\"").append(escape(attr(col, MyUmiAttributeNames.UNSIGNED))).append("\"");
 
-        // AUTO_INCREMENT — from attribute bag (boolean "true"/"false")
-        sb.append(",\"autoIncrement\":\"").append(escape(attr(col, RdbAttributeNames.AUTO_INCREMENT))).append("\"");
+            // AUTO_INCREMENT — from attribute bag (boolean "true"/"false")
+            sb.append(",\"autoIncrement\":\"").append(escape(attr(col, RdbAttributeNames.AUTO_INCREMENT))).append("\"");
 
-        sb.append(",\"defaultCollationName\":\"").append(escape(attr(col, MyUmiAttributeNames.DEFAULT_COLLATION_NAME))).append("\"");
-        sb.append(",\"defaultCharacterSetName\":\"").append(escape(attr(col, MyUmiAttributeNames.DEFAULT_CHARACTER_SET_NAME))).append("\"");
+            sb.append(",\"defaultCollationName\":\"").append(escape(attr(col, MyUmiAttributeNames.DEFAULT_COLLATION_NAME))).append("\"");
+            sb.append(",\"defaultCharacterSetName\":\"").append(escape(attr(col, MyUmiAttributeNames.DEFAULT_CHARACTER_SET_NAME))).append("\"");
+        } else {
+            sb.append(",\"virtualType\":\"").append(escape(attr(col, PostgreAttributeNames.VIRTUAL_TYPE))).append("\"");
+            sb.append(",\"virtualTypeExpression\":\"").append(escape(attr(col, PostgreAttributeNames.VIRTUAL_TYPE_EXPRESSION))).append("\"");
+            sb.append(",\"identityIncrement\":\"").append(escape(attr(col, PostgreAttributeNames.VIRTUAL_TYPE_INCREMENTAL))).append("\"");
+            sb.append(",\"identityMin\":\"").append(escape(attr(col, PostgreAttributeNames.VIRTUAL_TYPE_MIN))).append("\"");
+            sb.append(",\"identityMax\":\"").append(escape(attr(col, PostgreAttributeNames.VIRTUAL_TYPE_MAX))).append("\"");
+            sb.append(",\"identityStart\":\"").append(escape(attr(col, PostgreAttributeNames.VIRTUAL_TYPE_START))).append("\"");
+            sb.append(",\"identityCache\":\"").append(escape(attr(col, PostgreAttributeNames.VIRTUAL_TYPE_CACHE))).append("\"");
+            sb.append(",\"identityLoop\":\"").append(escape(attr(col, PostgreAttributeNames.VIRTUAL_TYPE_LOOP))).append("\"");
+            sb.append(",\"columnSortRules\":\"").append(escape(attr(col, PostgreAttributeNames.COLUMN_SORT_RULES))).append("\"");
+        }
 
         sb.append("}");
         return sb.toString();
     }
 
     private static String canonicalPk(RdbPrimaryKey pk) {
+        return canonicalPk(pk, true);
+    }
+
+    private static String canonicalPk(RdbPrimaryKey pk, boolean mysqlFamily) {
         if (pk == null) {
             return "null";
         }
         StringBuilder sb = new StringBuilder();
         sb.append("{\"name\":\"").append(escape(pk.getName())).append("\"");
         sb.append(",\"columns\":").append(canonicalColumnList(pk.getColumnList()));
+        if (!mysqlFamily) {
+            sb.append(",\"constraintDelay\":\"").append(escape(attr(pk, PostgreAttributeNames.PK_CONSTRAINT_DELAY))).append("\"");
+            sb.append(",\"constraintInitial\":\"").append(escape(attr(pk, PostgreAttributeNames.PK_CONSTRAINT_INITIAL))).append("\"");
+            sb.append(",\"sortOrder\":\"").append(escape(attr(pk, PostgreAttributeNames.PK_SORT_ORDER))).append("\"");
+            sb.append(",\"include\":").append(canonicalIncludeList(pk));
+        }
         sb.append("}");
         return sb.toString();
     }
 
     private static String canonicalUk(RdbUniqueKey uk) {
+        return canonicalUk(uk, true);
+    }
+
+    private static String canonicalUk(RdbUniqueKey uk, boolean mysqlFamily) {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"name\":\"").append(escape(uk.getName())).append("\"");
         sb.append(",\"columns\":").append(canonicalColumnList(uk.getColumnList()));
+        if (!mysqlFamily) {
+            sb.append(",\"indexWay\":\"").append(escape(attr(uk, PostgreAttributeNames.INDEX_WAY))).append("\"");
+            sb.append(",\"constraintDelay\":\"").append(escape(attr(uk, PostgreAttributeNames.INDEX_CONSTRAINT_DELAY))).append("\"");
+            sb.append(",\"constraintInitial\":\"").append(escape(attr(uk, PostgreAttributeNames.INDEX_CONSTRAINT_INITIAL))).append("\"");
+            sb.append(",\"prefixLength\":\"").append(escape(attr(uk, PostgreAttributeNames.INDEX_PREFIX_LENGTH))).append("\"");
+            sb.append(",\"sortOrder\":\"").append(escape(attr(uk, PostgreAttributeNames.INDEX_SORT_ORDER))).append("\"");
+            sb.append(",\"operatorType\":\"").append(escape(attr(uk, PostgreAttributeNames.INDEX_OPERATOR_TYPE))).append("\"");
+            sb.append(",\"where\":\"").append(escape(attr(uk, PostgreAttributeNames.INDEX_WHERE))).append("\"");
+            sb.append(",\"include\":").append(canonicalIncludeList(uk));
+        }
         sb.append("}");
         return sb.toString();
     }
 
     private static String canonicalIdx(RdbIndex idx) {
+        return canonicalIdx(idx, true);
+    }
+
+    private static String canonicalIdx(RdbIndex idx, boolean mysqlFamily) {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"name\":\"").append(escape(idx.getName())).append("\"");
         RdbIndexType type = idx.getType();
         sb.append(",\"type\":\"").append(type != null ? type.getTypeName() : "").append("\"");
         sb.append(",\"columns\":").append(canonicalColumnList(idx.getColumnList()));
+        if (!mysqlFamily) {
+            sb.append(",\"indexMethod\":\"").append(escape(attr(idx, RdbAttributeNames.INDEX_TYPE))).append("\"");
+            sb.append(",\"indexWay\":\"").append(escape(attr(idx, PostgreAttributeNames.INDEX_WAY))).append("\"");
+            sb.append(",\"constraintDelay\":\"").append(escape(attr(idx, PostgreAttributeNames.INDEX_CONSTRAINT_DELAY))).append("\"");
+            sb.append(",\"prefixLength\":\"").append(escape(attr(idx, PostgreAttributeNames.INDEX_PREFIX_LENGTH))).append("\"");
+            sb.append(",\"sortOrder\":\"").append(escape(attr(idx, PostgreAttributeNames.INDEX_SORT_ORDER))).append("\"");
+            sb.append(",\"operatorType\":\"").append(escape(attr(idx, PostgreAttributeNames.INDEX_OPERATOR_TYPE))).append("\"");
+            sb.append(",\"nullsSort\":\"").append(escape(attr(idx, PostgreAttributeNames.INDEX_NULLS_SORT))).append("\"");
+            sb.append(",\"where\":\"").append(escape(attr(idx, PostgreAttributeNames.INDEX_WHERE))).append("\"");
+            sb.append(",\"include\":").append(canonicalIncludeList(idx));
+        }
         sb.append("}");
         return sb.toString();
     }
 
     private static String canonicalFk(RdbForeignKey fk) {
+        return canonicalFk(fk, true);
+    }
+
+    private static String canonicalFk(RdbForeignKey fk, boolean mysqlFamily) {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"name\":\"").append(escape(fk.getName())).append("\"");
         sb.append(",\"referenceTable\":\"").append(escape(fk.getReferenceTable())).append("\"");
@@ -296,6 +408,11 @@ public final class SchemaFingerprintUtils {
         }
         if (fk.getDeleteRule() != null) {
             sb.append(",\"deleteRule\":\"").append(escape(fk.getDeleteRule().name())).append("\"");
+        }
+        if (!mysqlFamily) {
+            sb.append(",\"matchOption\":\"").append(escape(attr(fk, PostgreAttributeNames.MATCH_OPTION))).append("\"");
+            sb.append(",\"constraintDelay\":\"").append(escape(attr(fk, PostgreAttributeNames.INDEX_CONSTRAINT_DELAY))).append("\"");
+            sb.append(",\"constraintInitial\":\"").append(escape(attr(fk, PostgreAttributeNames.INDEX_CONSTRAINT_INITIAL))).append("\"");
         }
         sb.append("}");
         return sb.toString();
@@ -313,6 +430,34 @@ public final class SchemaFingerprintUtils {
         }
         sb.append("]");
         return sb.toString();
+    }
+
+    private static final ObjectMapper INCLUDE_MAPPER = new ObjectMapper();
+
+    /**
+     * INCLUDE columns (PostgreSQL 11+) are non-key columns served by the index. They are
+     * listed by name and sorted so that a differing column order does not change the
+     * fingerprint; the attribute bag itself is an unordered JSON map.
+     */
+    private static String canonicalIncludeList(AttributeUmiData data) {
+        String json = attr(data, PostgreAttributeNames.INDEX_INCLUDE);
+        if (json.isEmpty()) {
+            return "[]";
+        }
+        TreeMap<String, String> included = new TreeMap<>();
+        try {
+            JsonNode node = INCLUDE_MAPPER.readTree(json);
+            if (node != null && node.isObject()) {
+                node.fields().forEachRemaining(entry -> {
+                    if (entry.getValue() != null && "true".equalsIgnoreCase(entry.getValue().asText())) {
+                        included.put(entry.getKey(), entry.getKey());
+                    }
+                });
+            }
+        } catch (Exception ignored) {
+            // A malformed attribute must not fail the whole fingerprint; treat as no INCLUDE.
+        }
+        return canonicalColumnList(new ArrayList<>(included.keySet()));
     }
 
     private static String canonicalRefMap(Map<String, String> map) {
@@ -334,18 +479,19 @@ public final class SchemaFingerprintUtils {
 
     // ==================== sorting (deterministic order) ====================
 
+    /**
+     * Columns are ordered by NAME, not by physical position: the canonical JSON must be
+     * identical for two tables whose column sets match but whose ordinal positions differ.
+     * Physical order is still preserved by the plugin's own {@code sortedColumns} where
+     * CREATE TABLE column order matters.
+     */
     private static List<RdbColumn> sortedColumns(RdbTable table) {
         Map<String, RdbColumn> cols = table.getColumns();
         if (cols == null || cols.isEmpty()) {
             return Collections.emptyList();
         }
         List<RdbColumn> list = new ArrayList<>(cols.values());
-        list.sort((a, b) -> {
-            int pa = a.getIndex() != null ? a.getIndex() : Integer.MAX_VALUE;
-            int pb = b.getIndex() != null ? b.getIndex() : Integer.MAX_VALUE;
-            if (pa != pb) return Integer.compare(pa, pb);
-            return safeCompare(a.getName(), b.getName());
-        });
+        list.sort((a, b) -> safeCompare(a.getName(), b.getName()));
         return list;
     }
 

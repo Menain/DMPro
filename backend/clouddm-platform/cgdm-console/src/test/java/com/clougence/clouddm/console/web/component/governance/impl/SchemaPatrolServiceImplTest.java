@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -33,6 +33,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import com.clougence.adapter.mysql.MyUmiAttributeNames;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
+import com.clougence.clouddm.console.web.component.governance.SchemaArchiveBatch;
+import com.clougence.clouddm.console.web.component.governance.SchemaArchiveService;
+import com.clougence.clouddm.console.web.component.patrol.GhostOldTableCleanupService;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.component.schema.DsSchemaService;
 import com.clougence.clouddm.platform.dal.access.DataSourceDal;
@@ -95,6 +98,8 @@ public class SchemaPatrolServiceImplTest {
     private DmGovSchemaPatrolItemMapper itemMapper;
     private SystemDal                systemDal;
     private ReleaseSchemaPrecheckServiceImpl precheckService;
+    private SchemaArchiveService      schemaArchiveService;
+    private GhostOldTableCleanupService ghostOldTableCleanupService;
 
     private DmDsDO preDsDO;
     private DmDsDO prodDsDO;
@@ -129,6 +134,8 @@ public class SchemaPatrolServiceImplTest {
         itemMapper = mock(DmGovSchemaPatrolItemMapper.class);
         systemDal = mock(SystemDal.class);
         precheckService = new ReleaseSchemaPrecheckServiceImpl();
+        schemaArchiveService = mock(SchemaArchiveService.class);
+        ghostOldTableCleanupService = mock(GhostOldTableCleanupService.class);
 
         when(dbPairDal.pairMapper()).thenReturn(pairMapper);
         when(dsDal.dsMapper()).thenReturn(dsMapper);
@@ -186,6 +193,8 @@ public class SchemaPatrolServiceImplTest {
         ReflectionTestUtils.setField(service, "govSchemaPatrolDal", patrolDal);
         ReflectionTestUtils.setField(service, "systemDal", systemDal);
         ReflectionTestUtils.setField(service, "precheckService", precheckService);
+        ReflectionTestUtils.setField(service, "schemaArchiveService", schemaArchiveService);
+        ReflectionTestUtils.setField(service, "ghostOldTableCleanupService", ghostOldTableCleanupService);
         ReflectionTestUtils.setField(service, "patrolExecutor", syncExecutor);
     }
 
@@ -469,6 +478,19 @@ public class SchemaPatrolServiceImplTest {
         verify(itemMapper, never()).batchInsert(anyList());
     }
 
+    @Test
+    public void diff_ghostOldTablesAreIgnored() throws Exception {
+        DmDbPairDO pair = buildPair();
+        mockTableLists(List.of("orders", "_orders_20260101000000_del"), List.of("orders"));
+
+        service.patrolPair(pair, RUN_ID, "MANUAL");
+
+        // The _del table is not an ONLY_PRE drift item, and a manual run never drops it.
+        verify(itemMapper, never()).batchInsert(anyList());
+        verify(ghostOldTableCleanupService, never()).cleanupExpired(anyLong(), anyLong(), anyString(),
+            any(), anyString(), anyList(), any());
+    }
+
     // ==================== Group 3: Throttle ====================
 
     @Test
@@ -558,6 +580,41 @@ public class SchemaPatrolServiceImplTest {
         verify(runMapper).updateStatus(eq(RUN_ID), eq("PARTIAL"), eq(1), eq(0), errCap.capture());
         assertTrue(errCap.getValue().contains("patrol failed"));
         assertTrue(errCap.getValue().contains("fail"));
+    }
+
+    @Test
+    public void executeRun_handsProdStructuresToArchive() {
+        DmDbPairDO pair = buildPair();
+        mockTableLists(List.of("pre_only", "common_tbl"), List.of("prod_only", "common_tbl"));
+        mockProdLiveTable("prod_only", buildTable("prod_only"));
+        mockPreLiveTable("common_tbl", buildTable("common_tbl"));
+        mockProdLiveTable("common_tbl", buildTable("common_tbl"));
+
+        service.executeRun(RUN_ID, List.of(pair));
+
+        ArgumentCaptor<SchemaArchiveBatch> captor = ArgumentCaptor.forClass(SchemaArchiveBatch.class);
+        verify(schemaArchiveService).archivePatrolRun(captor.capture());
+        SchemaArchiveBatch batch = captor.getValue();
+        assertEquals(RUN_ID, batch.getPatrolRunId());
+        assertEquals("DONE", batch.getPatrolStatus());
+        assertEquals(1, batch.getPairs().size());
+        // PRE-only tables have no production structure to archive.
+        assertEquals(2, batch.getPairs().get(0).getTables().size());
+        assertEquals("prod_only", batch.getPairs().get(0).getTables().get(0).getTableName());
+        assertNotNull(batch.getPairs().get(0).getTables().get(0).getTable());
+        assertEquals("common_tbl", batch.getPairs().get(0).getTables().get(1).getTableName());
+    }
+
+    @Test
+    public void executeRun_archiveFailureDoesNotFailTheRun() {
+        DmDbPairDO pair = buildPair();
+        mockTableLists(List.of("prod_only"), List.of("prod_only"));
+        mockProdLiveTable("prod_only", buildTable("prod_only"));
+        doThrow(new RuntimeException("archive down")).when(schemaArchiveService).archivePatrolRun(any());
+
+        service.executeRun(RUN_ID, List.of(pair));
+
+        verify(runMapper).updateStatus(eq(RUN_ID), eq("DONE"), eq(1), anyInt(), isNull());
     }
 
     @Test

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -44,6 +44,7 @@ import com.clougence.clouddm.console.web.model.lo.UpdateUserRoleLO;
 import com.clougence.clouddm.console.web.model.vo.ListUserVO;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
 import com.clougence.clouddm.console.web.util.AuditSanitizeUtils;
+import com.clougence.clouddm.console.web.util.RdpWebUtils;
 import com.clougence.clouddm.console.web.util.Sm2Utils;
 import com.clougence.clouddm.platform.dal.access.AuthDal;
 import com.clougence.clouddm.platform.dal.model.ResourceType;
@@ -59,7 +60,6 @@ import com.clougence.rdp.service.model.ValidateResultMO;
 import com.clougence.utils.StringUtils;
 
 import jakarta.annotation.Resource;
-import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -240,16 +240,7 @@ public class RdpUserManagerController {
             .getSubAccountUid(), lo, SecurityLevel.HIGH, AuditType.UPDATE_SUB_ACCOUNT_ROLE, ResourceType.ACCOUNT);
 
         if (StringUtils.equals(uid, fo.getSubAccountUid())) {
-            Cookie cookie = new Cookie(JwtService.jwtTokenName, StringUtils.EMPTY);
-            cookie.setHttpOnly(true);
-            cookie.setMaxAge(0);
-            cookie.setPath("/");
-
-            if (StringUtils.isNotBlank(consoleConfig.getLoginCookieDomain())) {
-                cookie.setDomain(consoleConfig.getLoginCookieDomain());
-            }
-
-            response.addCookie(cookie);
+            RdpWebUtils.clearCookie(response, JwtService.jwtTokenName);
             return ResWebDataUtils.buildError(DmErrorCode.COMM_RELOAD_ACTION.code(), DmI18nUtils.getMessage(I18nRdpMsgKeys.USER_NEED_RELOGIN.name()));
         }
 

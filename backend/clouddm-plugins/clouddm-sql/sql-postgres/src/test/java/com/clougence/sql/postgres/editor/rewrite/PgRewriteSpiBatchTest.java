@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -129,6 +129,17 @@ public class PgRewriteSpiBatchTest {
         DmlBatchShapeMO mo = spi.analyzeDmlForBatch("q1", "UPDATE other.t SET a = 1 WHERE b = 2", ctx("public"));
         assertFalse(mo.isSupported());
         assertEquals(DmlBatchShapeMO.REJECT_SCHEMA_MISMATCH, mo.getRejectCode());
+        // the reject still carries the parsed identity (diagnosis, never routed)
+        assertEquals(SplitQueryType.UPDATE, mo.getStatementType());
+        assertEquals("other", mo.getSchemaName());
+        assertEquals("t", mo.getTableName());
+        assertTrue(mo.isHasWhere());
+
+        DmlBatchShapeMO delete = spi.analyzeDmlForBatch("q1", "DELETE FROM other.t WHERE b = 2", ctx("public"));
+        assertEquals(DmlBatchShapeMO.REJECT_SCHEMA_MISMATCH, delete.getRejectCode());
+        assertEquals(SplitQueryType.DELETE, delete.getStatementType());
+        assertEquals("t", delete.getTableName());
+        assertTrue(delete.isHasWhere());
     }
 
     @Test

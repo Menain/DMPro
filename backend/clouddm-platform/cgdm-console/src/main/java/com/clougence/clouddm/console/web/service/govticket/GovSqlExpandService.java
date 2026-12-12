@@ -1,6 +1,8 @@
 package com.clougence.clouddm.console.web.service.govticket;
 
 import java.util.Collections;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.springframework.stereotype.Service;
 
@@ -29,6 +31,14 @@ public class GovSqlExpandService {
     @Resource private DbPairDal pairs;
     @Resource private DmDsConfigService configService;
 
+    // Capability memo (dialect plugins that do not implement session expansion — PG, Oracle, ...).
+    // Those dialects still legitimately contain '@' outside literals (PG's @>, @@, @? operators),
+    // so they reach expandGroup; without this memo every such call paid the ds-config +
+    // parser-parameter resolution only to be told "unsupported". Supports-expansion is a plugin
+    // fact (changes with a plugin upgrade/restart), hence a generous TTL.
+    private static final long               EXPANSION_SUPPORT_TTL_MS = 10 * 60_000L;
+    private final Map<Long, ExpansionSupport> expansionSupportCache  = new ConcurrentHashMap<>();
+
     /** Target datasource of a pair for the given ticket type, or null when the pair is unusable. */
     public Long targetDsId(String ticketType, Long pairId) {
         DmDbPairDO pair = pairId == null ? null : pairs.pairMapper().selectById(pairId);
@@ -47,21 +57,93 @@ public class GovSqlExpandService {
         return "PROD_DML".equals(ticketType) ? pair.getProdDbName() : pair.getPreDbName();
     }
 
+    /**
+     * Cheap lexical gate in front of {@link #expandGroup}: true only when the SQL text carries an
+     * {@code @} OUTSIDE string literals and comments. A plain {@code indexOf('@')} also matches
+     * addresses inside data-fix INSERT literals ({@code 'a@b.com'}), which made every such
+     * precheck pay a full expansion walk (and, before the parser-parameter cache, a remote
+     * session) for nothing. Inside literals/comments an {@code @} cannot be a session variable,
+     * so ignoring them keeps the guard semantics unchanged.
+     */
+    public static boolean mayCarrySessionVariable(String sql) {
+        if (sql == null || sql.indexOf('@') < 0) {
+            return false;
+        }
+        int i = 0;
+        int n = sql.length();
+        while (i < n) {
+            char c = sql.charAt(i);
+            if (c == '\'' || c == '"' || c == '`') {
+                i = skipQuoted(sql, i, c);
+            } else if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-'
+                && (i + 2 >= n || Character.isWhitespace(sql.charAt(i + 2)))) {
+                // MySQL only treats "--" as a comment when followed by whitespace/EOL; keeping the
+                // stricter rule avoids swallowing a real "@x" after an expression like 1--2.
+                int end = sql.indexOf('\n', i + 2);
+                i = end < 0 ? n : end + 1;
+            } else if (c == '#') {
+                int end = sql.indexOf('\n', i + 1);
+                i = end < 0 ? n : end + 1;
+            } else if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {
+                int end = sql.indexOf("*/", i + 2);
+                i = end < 0 ? n : end + 2;
+            } else if (c == '@') {
+                return true;
+            } else {
+                i++;
+            }
+        }
+        return false;
+    }
+
+    /** Index just past the quoted run that starts at {@code open} (doubled quotes and backslashes escape). */
+    private static int skipQuoted(String sql, int open, char quote) {
+        int i = open + 1;
+        int n = sql.length();
+        while (i < n) {
+            char c = sql.charAt(i);
+            if (c == '\\' && quote != '`') {
+                i += 2; // backslash escape is not interpreted inside backtick identifiers
+                continue;
+            }
+            if (c == quote) {
+                if (i + 1 < n && sql.charAt(i + 1) == quote) {
+                    i += 2; // doubled quote
+                    continue;
+                }
+                return i + 1;
+            }
+            i++;
+        }
+        return n;
+    }
+
     public GovTicketV2PrepareSqlVO.GroupResult expandGroup(String ticketType, Long pairId, String sql) {
         GovTicketV2PrepareSqlVO.GroupResult result = new GovTicketV2PrepareSqlVO.GroupResult();
         result.setPairId(pairId);
         result.setExpandedSql(sql);
-        if (sql == null || sql.indexOf('@') < 0) {
+        if (!mayCarrySessionVariable(sql)) {
             return result;
         }
         Long dsId = targetDsId(ticketType, pairId);
         if (dsId == null) {
             return result;
         }
+        long now = System.currentTimeMillis();
+        ExpansionSupport cachedSupport = expansionSupportCache.get(dsId);
+        if (cachedSupport != null && now - cachedSupport.atMillis < EXPANSION_SUPPORT_TTL_MS
+            && !cachedSupport.supported) {
+            return result; // dialect without session expansion — nothing to resolve
+        }
         DataSourceConfig config = configService.fetchDsConfigFromExists(dsId);
         SplitAnalysisSpi spi = configService.fetchSqlEngineSpi(config)
             .splitAnalysisSpi(configService.fetchSqlParserParameters(config, Collections.emptyMap()));
-        if (!spi.supportsSessionExpansion()) {
+        boolean supported = spi.supportsSessionExpansion();
+        if (expansionSupportCache.size() > 1024) {
+            expansionSupportCache.entrySet().removeIf(e -> now - e.getValue().atMillis >= EXPANSION_SUPPORT_TTL_MS);
+        }
+        expansionSupportCache.put(dsId, new ExpansionSupport(supported, now));
+        if (!supported) {
             return result;
         }
         SqlSessionExpansion expansion;
@@ -89,5 +171,8 @@ public class GovSqlExpandService {
             result.getDeclarations().add(out);
         }
         return result;
+    }
+
+    private record ExpansionSupport(boolean supported, long atMillis) {
     }
 }

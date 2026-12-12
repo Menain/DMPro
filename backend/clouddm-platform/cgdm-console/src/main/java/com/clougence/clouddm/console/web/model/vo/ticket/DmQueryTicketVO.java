@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -62,5 +62,8 @@ public class DmQueryTicketVO {
     private Boolean                     rowsEstimated;
     private String                      ticketMessage;
     private boolean                     autoExec;
+    // True when an administrator force-skipped a failing precheck (ticketInfo.precheckForced);
+    // null on normally submitted tickets.
+    private Boolean                     precheckForced;
     private List<TicketRuleCheckResult> checkedList;
 }

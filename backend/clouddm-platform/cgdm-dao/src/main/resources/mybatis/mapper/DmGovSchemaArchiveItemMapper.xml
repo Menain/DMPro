@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.clougence.clouddm.platform.dal.mapper.govarchive.DmGovSchemaArchiveItemMapper">
+
+    <resultMap id="dmGovSchemaArchiveItemDO" type="com.clougence.clouddm.platform.dal.model.govarchive.DmGovSchemaArchiveItemDO">
+        <result column="id" property="id"/>
+        <result column="gmt_create" property="gmtCreate"/>
+        <result column="archive_run_id" property="archiveRunId"/>
+        <result column="snapshot_date" property="snapshotDate"/>
+        <result column="pair_id" property="pairId"/>
+        <result column="prod_ds_id" property="prodDsId"/>
+        <result column="prod_db_name" property="prodDbName"/>
+        <result column="table_name" property="tableName"/>
+        <result column="capture_status" property="captureStatus"/>
+        <result column="capture_error" property="captureError"/>
+        <result column="structure_json" property="structureJson"/>
+        <result column="ddl_sql" property="ddlSql"/>
+        <result column="fingerprint" property="fingerprint"/>
+    </resultMap>
+
+    <sql id="dmGovSchemaArchiveItem">
+        id,
+        gmt_create,
+        archive_run_id,
+        snapshot_date,
+        pair_id,
+        prod_ds_id,
+        prod_db_name,
+        table_name,
+        capture_status,
+        capture_error,
+        structure_json,
+        ddl_sql,
+        fingerprint
+    </sql>
+
+    <insert id="batchInsert">
+        INSERT INTO dm_gov_schema_archive_item
+            (archive_run_id, snapshot_date, pair_id, prod_ds_id, prod_db_name, table_name,
+             capture_status, capture_error, structure_json, ddl_sql, fingerprint)
+        VALUES
+        <foreach collection="rows" item="row" separator=",">
+            (#{row.archiveRunId}, #{row.snapshotDate}, #{row.pairId}, #{row.prodDsId}, #{row.prodDbName}, #{row.tableName},
+             #{row.captureStatus}, #{row.captureError}, #{row.structureJson}, #{row.ddlSql}, #{row.fingerprint})
+        </foreach>
+    </insert>
+
+    <!-- Summary columns only: a page of tables must not ship megabytes of structure JSON. -->
+    <select id="queryByRunIdPage" resultMap="dmGovSchemaArchiveItemDO">
+        SELECT
+            id,
+            gmt_create,
+            archive_run_id,
+            snapshot_date,
+            pair_id,
+            prod_ds_id,
+            prod_db_name,
+            table_name,
+            capture_status,
+            capture_error,
+            fingerprint
+        FROM
+            dm_gov_schema_archive_item
+        WHERE
+            archive_run_id = #{archiveRunId}
+            <if test="pairId != null">
+                AND pair_id = #{pairId}
+            </if>
+        ORDER BY
+            pair_id, table_name, id
+        LIMIT #{pageSize} OFFSET #{offset}
+    </select>
+
+    <select id="countByRunId" resultType="long">
+        SELECT
+            COUNT(1)
+        FROM
+            dm_gov_schema_archive_item
+        WHERE
+            archive_run_id = #{archiveRunId}
+            <if test="pairId != null">
+                AND pair_id = #{pairId}
+            </if>
+    </select>
+
+    <select id="queryPairsByRunId" resultMap="dmGovSchemaArchiveItemDO">
+        SELECT DISTINCT
+            pair_id,
+            prod_db_name
+        FROM
+            dm_gov_schema_archive_item
+        WHERE
+            archive_run_id = #{archiveRunId}
+        ORDER BY
+            pair_id
+    </select>
+
+    <select id="queryDetailById" resultMap="dmGovSchemaArchiveItemDO">
+        SELECT
+            <include refid="dmGovSchemaArchiveItem"/>
+        FROM
+            dm_gov_schema_archive_item
+        WHERE
+            id = #{id}
+    </select>
+
+</mapper>

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -88,6 +88,13 @@ public class MyLineageAnalysisSpi implements LineageAnalysisSpi {
     }
 
     private List<SourceName> resolveColumns(LineageContext context, Map<UmiTypes, Object> defaultLevels, LineageTableName tableName) {
+        // DUAL is MySQL's virtual single-row table: it has no metadata entry, and the lineage
+        // resolver only needs its (empty) column set. Asking the metadata service for it would
+        // abort the whole statement with a misleading "table DUAL doesn't exist" before the SQL
+        // ever reaches the database.
+        if (tableName.catalog() == null && tableName.schema() == null && "DUAL".equalsIgnoreCase(tableName.table())) {
+            return List.of();
+        }
         Map<UmiTypes, Object> levels = new HashMap<>(defaultLevels);
         if (tableName.catalog() != null) {
             levels.put(UmiTypes.Catalog, tableName.catalog());

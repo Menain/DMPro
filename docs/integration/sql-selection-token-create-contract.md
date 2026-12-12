@@ -12,7 +12,7 @@
 
 ```json
 {
-  "selectionToken": "<工单汇总链接中的43位token>",
+  "selectionToken": "<工单汇总链接中的16位token>",
   "externalFlowId": "<钉钉流程实例ID>",
   "dingtalkUserId": "<钉钉申请人userid>",
   "executionMode": "PER_TICKET_CONFIRM",
@@ -23,7 +23,7 @@
 
 | 字段 | 必填 | 含义 |
 |---|---|---|
-| selectionToken | 是 | `/ledger/preview` 所生成工单汇总链接的 token，43 位 Base64URL 字符。只传 token，不传完整 URL |
+| selectionToken | 是 | `/ledger/preview` 所生成工单汇总链接的 token，16 位字母数字。只传 token，不传完整 URL；旧 43 位 Base64URL token 已下线，不再接受 |
 | externalFlowId | 是 | 钉钉流程实例 ID，1–256 字符，首尾空白忽略，不接受空值或字面量 null。同租户内作为持久化创建幂等键 |
 | dingtalkUserId | 否 | 钉钉流程申请人的 userid。若能在当前租户映射到启用的 DBMS 账号，则发布单创建人为该账号；未传、映射不到或账号无平台账号时回退为 AK 对应的 `opsUser`，以保证建单成功 |
 | executionMode | 是 | `AUTO`：全自动依次执行完毕；`PER_TICKET_CONFIRM`：每工单执行前均需确认。必须从实际表单读取，不因缺字段默认 AUTO |
@@ -46,7 +46,8 @@
     "releaseId": 500,
     "releaseNo": "REL-20261113-0001",
     "ticketId": 300,
-    "sourceTicketIds": [12, 51]
+    "sourceTicketIds": [12, 51],
+    "releaseLink": "https://<public-host>/public/release/<token>.html"
   }
 }
 ```
@@ -56,6 +57,7 @@
 - `ticketId`：**发布单的审批工单 ID**，用于既有 `tickets/approve/reject/cancel/execute` 命令，不能用来源 ID 替代。
 - `sourceTicketIds`：从 token 保存集合解析并固化的来源工单 ID 列表，以 ID 升序返回；**数组位置不表示执行顺序**。执行仍遵循发布单的创建时间排序及 executionMode 规则。
 - `releaseNo`：发布单编号，可用于卡片、日志展示。
+- `releaseLink`：本发布单的公网只读快照链接，可直接回填到已有钉钉流程；未配置公网地址或创建回执早于本次升级时为 `null`。
 
 参数、冲突、资格等错误沿用项目业务错误信封（`code != "1"`，`msg` 给出原因），不返回伪成功或部分工单。HTTP 200 本身不能作为建单成功判据。请求认证及参数绑定错误仍沿用既有 HTTP 状态规则。
 
@@ -65,15 +67,15 @@
 2. 幂等键为调用方租户 + externalFlowId；token 不作为全局唯一建单约束。相同流程重复请求，包括响应丢失或重启后的重试，返回原 releaseId、ticketId、releaseNo、sourceTicketIds，不再次建单。
 3. 同键请求的 selectionToken、executionMode、dingtalkUserId、creatorAccount、title、changeDesc 必须一致（文本字段首尾空白忽略，空/缺省等价）。账号映射结果不作为幂等参数，因此映射配置变化不会破坏已成功请求的重放。不一致返回冲突；不使用重试请求修改已有发布单。
 4. **先查已成功结果，再检查 token 有效期和来源占用。** 因此同流程的成功重试不受预览 token 后来过期、被清理或来源已合并影响。首次建单仍要求 token 在 3 天有效期内，且工单尚可合并。未成功建单的过期 token 必须重新选择，不得自动创建。
-5. 同一预览 token 可以被另一个 externalFlowId 提交；服务端仍重新校验来源资格和占用。工单已经转入发布单后会从变更台账移除，后续建单会被来源占用/资格校验拒绝；原流程的回执仍按 externalFlowId 幂等返回。
+5. 未绑定的同一 token 可以被另一个 externalFlowId 提交；服务端仍重新校验来源资格和占用。首次成功建单后 token 已绑定该发布单，其他流程再提交会被拒绝（与来源占用/资格校验无关）。工单已经转入发布单后会从变更台账移除；原流程的回执仍按 externalFlowId 幂等返回。
 6. 创建回执单独持久化于 `dm_release_selection_create`，不随预览表的过期清理而删除。只保存 token 的 SHA-256，不保存原始 token。全局预览集合复用规则保持不变，写入仍要求调用方账号能访问该租户下的工单。
-7. 预览 token 绑定的是来源集合及本次创建结果，SQL 在**首次创建发布单时**冻结。原汇总链接继续展示所选工单当前内容，不自动变成发布单详情页，其原有 3 天有效期不延长。它与原 `/releases/create` 使用的 16 位 `publicLinkToken` 是两个独立概念，不能互传。本接口不生成或重新绑定发布单公开链接。
+7. 这个 16 位 token 同时是选单页和发布单页的链接：建单前展示选中的工单 SQL，建单成功后同一 URL 变为该发布单的只读页；SQL 在**首次创建发布单时**冻结，3 天有效期从选单生成时计算、绑定不延长。因此本接口不生成第二个 token，返回的 `releaseLink` 与传入的 `selectionToken` 指向同一个 URL。
 8. 建单只进入既有待审批状态，不自动批准、确认或执行；后续仍由 autoOps 按审批进度调用对应命令。
 
 ## autoOps 接入步骤
 
 1. 仅钉钉手动来源进入新接口；OpenCDM 主动发起且已有发布单/桥接映射的流程沿用原链路。
-2. 从 `https://<host>/#/public/tickets?token=...` 读取 token：参数位于 fragment 的查询串，不能只读取 URL.RawQuery。不要访问表单给出的任意主机，只向固定配置的 OpenCDM API 地址请求。
+2. 从 `https://<host>/public/release/<16位token>.html` 读取 token：取路径最后一段并去掉 `.html`，不读取查询串或 fragment。不要访问表单给出主机以外的地址，只向固定配置的 OpenCDM API 地址请求。
 3. 先按钉钉实例 ID 持久化建单意图和完整请求，调用新接口；网络超时/服务错误可用同一实例 ID 和原参数重试。业务资格错误或冲突停止自动重试，转人工处理；数据库死锁等事务回滚错误可按原请求有限重试。
 4. 成功后保存 releaseId、ticketId、releaseNo、sourceTicketIds，建立本地桥接关系；版本发布审批同步既有 SqlReleaseId/SqlApprovalId/SqlReleaseNo。
 5. “工单列表”仍可保存标题用于展示，不能作为建单参数。执行方式从实际控件映射；字面量 null 的桥接请求 ID 归一为空，不当作 OpenCDM 主动来源标记。

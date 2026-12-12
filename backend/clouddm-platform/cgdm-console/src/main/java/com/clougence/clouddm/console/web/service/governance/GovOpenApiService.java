@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,6 +17,7 @@ package com.clougence.clouddm.console.web.service.governance;
 
 import java.util.List;
 
+import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseCancelFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseDetailFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseReturnFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeTicketCommandFO;
@@ -136,6 +137,24 @@ public interface GovOpenApiService {
     OpenDbChangeReleaseCreateVO createRelease(String puid, String uid, DbChangeReleaseCreateFO fo);
 
     /**
+     * Command: user-facing release create — merge multiple executed tickets into a production
+     * release AND start its approval flow. Unlike {@link #createRelease}, the DingTalk bridge
+     * outbound hook is NOT suppressed: for an External-channel environment the release's
+     * approval ticket enters the outbound flow (applicant DingTalk identity and changeDesc are
+     * required), matching the console 转发布单 entry. The FO's {@code skipOutbound} flag is
+     * ignored on this entry.
+     */
+    OpenDbChangeReleaseCreateVO createReleaseWithApproval(String puid, String uid, DbChangeReleaseCreateFO fo);
+
+    /**
+     * Command: user-facing release cancellation — cancels a release approval that DBMS itself
+     * started (create-with-approval) and best-effort revokes the DingTalk flow. Permission:
+     * release creator, primary account, or maintainer. The inbound {@code /tickets/cancel}
+     * command keeps its echo-isolation semantics and must not be used for this path.
+     */
+    void cancelReleaseWithApproval(String puid, String uid, DbChangeReleaseCancelFO fo);
+
+    /**
      * Command: proxy release resubmit — resubmit a RETURNED release with a final ticket list.
      * Skips the creator/primary/maintainer permission check (AK/SK is the credential).
      * release.creatorUid unchanged; RELEASE_RESUBMITTED event operator = service account uid.
@@ -163,6 +182,14 @@ public interface GovOpenApiService {
      * ticketType / promoted filters.
      */
     List<OpenDbChangeLedgerTicketVO> ledgerListOpen(String puid, String uid, DbChangeLedgerListFO fo);
+
+    /**
+     * Command: correct project ownership on the openapi path. Reuses the console ledger
+     * correction rules (ledger-eligible status, not merged, owner or administrator) and
+     * writes the same {@code dm_gov_ownership_audit} row.
+     */
+    void correctOwnership(String puid, String uid, boolean administrator,
+                          com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO fo);
 
     com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeLedgerOptionsVO ledgerOptionsOpen(
         String puid, String uid, DbChangeLedgerListFO fo);

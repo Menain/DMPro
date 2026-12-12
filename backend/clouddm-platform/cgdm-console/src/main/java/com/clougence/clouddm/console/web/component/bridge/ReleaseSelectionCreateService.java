@@ -28,13 +28,15 @@ public class ReleaseSelectionCreateService {
     @Resource private TicketSelectionPublicLinkService ticketSelectionPublicLinkService;
     @Resource private GovOpenApiService govOpenApiService;
     @Resource private DmReleaseSelectionCreateMapper receiptMapper;
+    @Resource private ReleasePublicLinkService releasePublicLinkService;
 
     @Transactional(rollbackFor = Throwable.class)
     public OpenDbChangeReleaseCreateByTokenVO create(String puid, String uid, DbChangeReleaseCreateByTokenFO fo) {
         if (StringUtils.isBlank(puid) || StringUtils.isBlank(uid)) {
             throw new ErrorMessageException("Authenticated service account is required");
         }
-        if (fo == null || fo.getSelectionToken() == null || !fo.getSelectionToken().matches("[A-Za-z0-9_-]{43}")
+        if (fo == null || fo.getSelectionToken() == null
+                || !fo.getSelectionToken().matches("[A-Za-z0-9]{16}")
                 || StringUtils.isBlank(fo.getExternalFlowId()) || fo.getExternalFlowId().length() > 256
                 || "null".equalsIgnoreCase(fo.getExternalFlowId().trim()) || fo.getExecutionMode() == null) {
             throw new ErrorMessageException("selectionToken, externalFlowId and executionMode are required and must be valid");
@@ -85,6 +87,9 @@ public class ReleaseSelectionCreateService {
         create.setChangeDesc(StringUtils.trimToEmpty(fo.getChangeDesc()));
         create.setExecutionMode(fo.getExecutionMode());
         create.setSkipOutbound(true);
+        // The selection token is the same link the approver already opened: bind it to this
+        // release instead of allocating a second token.
+        create.setPublicLinkToken(fo.getSelectionToken());
         var result = govOpenApiService.createRelease(puid, uid, create);
         if (result == null || result.getReleaseId() == null || result.getTicketId() == null) {
             throw new IllegalStateException("Release creation did not return its release and approval IDs");
@@ -100,8 +105,17 @@ public class ReleaseSelectionCreateService {
     }
 
     private OpenDbChangeReleaseCreateByTokenVO response(String result, DmReleaseSelectionCreateDO receipt) {
+        String releaseLink = null;
+        if (receipt.getReleaseId() != null) {
+            try {
+                releaseLink = releasePublicLinkService.ensureLink(receipt.getReleaseId());
+            } catch (Exception e) {
+                log.warn("[ReleaseSelection] ensure public link failed for release {}", receipt.getReleaseId(), e);
+            }
+        }
         return new OpenDbChangeReleaseCreateByTokenVO(result, receipt.getReleaseId(), receipt.getReleaseNo(),
-            receipt.getApprovalId(), List.copyOf(Arrays.asList(JsonUtils.toObj(receipt.getSourceTicketIdsJson(), Long[].class))));
+            receipt.getApprovalId(), List.copyOf(Arrays.asList(JsonUtils.toObj(receipt.getSourceTicketIdsJson(), Long[].class))),
+            releaseLink);
     }
 
     private String hash(String value) {

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +29,7 @@ import org.junit.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.clougence.adapter.mysql.MyUmiAttributeNames;
+import com.clougence.clouddm.base.metadata.ds.DataSourceType;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.component.governance.PrecheckConclusion;
@@ -243,6 +244,19 @@ public class ReleaseSchemaDiffServiceImplTest {
         PrecheckConclusion c = service.diff(buildStmt());
         assertTrue(c.isUnverifiable());
         assertTrue(c.getSkipReason().contains("datasource not found"));
+    }
+
+    @Test
+    public void diff_postgresWithoutSchema_unverifiable() {
+        DmDsDO pg = mock(DmDsDO.class);
+        when(pg.getId()).thenReturn(PROD_DS_ID);
+        when(pg.getDsEnvId()).thenReturn(DS_ENV_ID);
+        when(pg.getDataSourceType()).thenReturn(DataSourceType.PostgreSQL);
+        when(dsMapper.queryDsIdentityById(PROD_DS_ID)).thenReturn(pg);
+
+        PrecheckConclusion c = service.diff(buildStmt());
+        assertTrue(c.isUnverifiable());
+        assertTrue(c.getSkipReason().contains("schema is not configured"));
     }
 
     @Test

@@ -90,4 +90,15 @@
             id = #{id}
     </update>
 
+    <!-- segmented-group failure: latch the unit model so the detail API exposes the revision
+         boundary seeded from the segment runtime (execution still uses the segment chain). -->
+    <update id="updateExecutionModelVersion">
+        UPDATE
+            dm_ticket_db_stmt
+        SET
+            execution_model_version = #{version}
+        WHERE
+            id = #{id}
+    </update>
+
 </mapper>

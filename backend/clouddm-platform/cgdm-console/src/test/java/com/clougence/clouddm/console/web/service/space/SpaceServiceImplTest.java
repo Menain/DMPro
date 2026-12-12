@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -46,11 +46,13 @@ import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.api.sidecar.session.execute.ResultList;
 import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
 import com.clougence.clouddm.base.metadata.ds.DataSourceType;
+import com.clougence.clouddm.console.web.component.auth.DiagnosticDsAccessService;
 import com.clougence.clouddm.console.web.component.auth.DmAuthServiceForBiz;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.component.execute.QueryService;
 import com.clougence.clouddm.console.web.component.opsdiag.OpsDiagnosticExecutor;
+import com.clougence.clouddm.console.web.service.dbpair.DbPairService;
 import com.clougence.clouddm.console.web.service.security.AuditService;
 import com.clougence.clouddm.console.web.model.fo.space.SpaceDatabasesFO;
 import com.clougence.clouddm.console.web.model.fo.space.SpaceTablesFO;
@@ -184,7 +186,12 @@ public class SpaceServiceImplTest {
         ReflectionTestUtils.setField(service, "diagnosticExecutor", diagnosticExecutor);
         DmAuthServiceForBiz authServiceForBiz = mock(DmAuthServiceForBiz.class);
         when(authServiceForBiz.checkResPathChildrenWithoutError(any(), any(), anyLong(), any(), any(), any())).thenReturn(true);
-        ReflectionTestUtils.setField(service, "dmAuthServiceForBiz", authServiceForBiz);
+        DbPairService dbPairService = mock(DbPairService.class);
+        when(dbPairService.preDsIdsPairedToProd(anyLong())).thenReturn(Collections.emptyList());
+        DiagnosticDsAccessService diagnosticDsAccess = new DiagnosticDsAccessService();
+        ReflectionTestUtils.setField(diagnosticDsAccess, "dmAuthServiceForBiz", authServiceForBiz);
+        ReflectionTestUtils.setField(diagnosticDsAccess, "dbPairService", dbPairService);
+        ReflectionTestUtils.setField(service, "diagnosticDsAccess", diagnosticDsAccess);
 
         // default fixtures: owned MySQL datasource + its config, everything healthy and empty
         when(dsMapper.listByOwnerAndIds(eq(PUID), any())).thenReturn(List.of(ds(DataSourceType.MySQL, LifeCycleState.CREATED)));

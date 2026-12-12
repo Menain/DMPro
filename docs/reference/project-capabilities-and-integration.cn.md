@@ -11,6 +11,7 @@
 | CI/CD 入站 | `/cicd/webhook/*` | 流程和 Webhook 配置；SCM 事件或主动触发 |
 | Provider 回调 | `/callback/*` | SSO、外部事件和登出回调，依具体 Provider 协议 |
 | Web 控制台内部 API | `/api/entry/*` | 登录会话/JWT 及逐接口权限；供页面和管理操作使用 |
+| Skill 分发 | `/api/skill/*` | 内网公开（无 JWT / AK-SK）；dbms-ai-sql 版本清单、zip 包与单文件下载；优先读取运行目录旁的 `skills/dbms-ai-sql/`（或 `-Dclouddm.skill.dir`），文件变更后无需重启即生效 |
 
 外部应用优先采用 Open API。控制台路由虽可见，但不能视为公开稳定契约。后端为 Java/Spring 多模块工程，`backend/clouddm-platform/` 提供平台能力，`backend/clouddm-boot/` 提供启动与初始化，`backend/clouddm-plugins/` 提供数据源与 Provider 插件，`frontend/` 为 Vue 3 控制台。Alone 与 Console + Sidecar 是两种部署形态；安装/初始化路径只在对应模式下有意义。项目概览见 [README](../README.cn.md)。
 
@@ -22,21 +23,21 @@
 | 数据源与环境 | `/datasource`、`/dsenv`、`/envparam`、`/browse`；连接、环境、配置、元数据浏览 | 10 个数据源 Open API。插件包括 MySQL、PostgreSQL、Oracle、SQL Server、Redis、MongoDB 等；方言能力不保证完全相同 |
 | 查询与对象管理 | `/query`、`/editor`、`/browse`；编辑器、查询/计划、会话、结果处理、对象属性与编辑 | 对外只有同步查询 Open API；交互式查询另涉及内部 API 和 WebSocket |
 | 权限与安全 | `/auth`、`/security`、`/audit`；资源与功能授权、数据范围/规则、SQL 和操作审计 | AK 调用仍受账号、租户、资源权限及接口校验约束 |
-| 审批与治理 | `/approval`、`/dbChangeV2`、`/govrelease`、`/govledger`、`/dbPair`、`/govPatrol`、`/ghost`、`/dmlBatch`；工单、PRE_DDL、PROD_DML、发布单、库映射、台账、预检、Ghost 与分批 DML | 15 个治理 Open API；状态与审批轮次规则见 [编排指南](../governance/openapi-orchestration.md)。不能据此推断发布侧 DML_BATCH 执行器已开放 |
+| 审批与治理 | `/approval`、`/dbChangeV2`、`/govrelease`、`/govledger`、`/dbPair`、`/govPatrol`、`/ghost`、`/dmlBatch`；工单、PRE_DDL、PROD_DML、发布单、库映射、台账、预检、Ghost 与分批 DML | 15 个治理 Open API；状态与审批轮次规则见 [编排指南](../governance/openapi-orchestration.md)。不能据此推断发布侧 DML_BATCH 执行器已开放。预检对「本工单新建且库内不存在」的表跳过其后续 DML 的 EXPLAIN 校验；预检失败时管理员可 `adminRetrySubmission` 重试或在填写原因后 `forceSkipPrecheck` 强制进入审批（仅首次 SUBMIT）；预检排队/执行中可 `abortPrecheck` 强制停止（仅逻辑终止任务，不打断已发出的远端 EXPLAIN） |
 | CI/CD 与外部平台 | `/cicd`、`/devops`；变更流程、SCM/IM 配置、Webhook | Git Push、Webhook、HTTP 触发依具体流程配置 |
-| 运维 | `/cluster`、`/worker`、`/asynctask`、`/session`、`/slowSql`、`/lockAnalysis`、`/space` | 控制台/运维能力，初始化和测试辅助路径不属于一般业务对接 |
+| 运维 | `/cluster`、`/worker`、`/asynctask`、`/session`、`/slowSql`、`/lockAnalysis`、`/space`、`/opsDefaults` | 控制台/运维能力，初始化和测试辅助路径不属于一般业务对接；`/opsDefaults` 为四个只读诊断页面的进入默认项（管理员配置、全账号生效） |
 
 数据源插件见 `backend/clouddm-plugins/clouddm-ds/`。模块存在不意味着每种数据源都具备相同的 DDL、对象编辑、审核或执行计划能力。认证 Provider 与 SCM/IM 适配也应分别核对插件和实际配置。
 
 ## 3. Open API 认证和响应
 
-Base URL 为 `https://<部署主机>/api/open`；当前 26 个路由均为 POST。通常发送 JSON；`/datasource/updateaccountandpassword` 使用 multipart。每次请求携带六个公共参数：`AccessKeyId`、`Signature`、`SignatureMethod`、`SignatureNonce`、`Timestamp`、`BodyDigest`。全部置于 query 或全部置于 header；服务端先读 query，任一项为空时整体转读 header。`Timestamp` 为 epoch 毫秒，允许偏差 ±5 分钟。`BodyDigest` 为最终发送请求体原始字节的 SHA-256 小写十六进制值。
+Base URL 为 `https://<部署主机>/api/open`；当前共 43 个路径 / 44 个路由（`ledger/list` 支持 GET/POST），其余均为 POST。通常发送 JSON；`/datasource/updateaccountandpassword` 使用 multipart。每次请求携带六个公共参数：`AccessKeyId`、`Signature`、`SignatureMethod`、`SignatureNonce`、`Timestamp`、`BodyDigest`。全部置于 query 或全部置于 header；服务端先读 query，任一项为空时整体转读 header。`Timestamp` 为 epoch 毫秒，允许偏差 ±5 分钟。`BodyDigest` 为最终发送请求体原始字节的 SHA-256 小写十六进制值。
 
 **鉴权边界：**JWT 拦截器虽先于 AK/SK 拦截器执行，但 `JwtManager.ignoreVerify` 仅将 `/api/entry` 等路径纳入 JWT 校验，`/api/open` 和 `/api/mcp` 会跳过 JWT，再由各自的 AK/SK 拦截器校验。因此代码允许仅凭有效 AK/SK 调用开放接口；仍需按目标环境联调验证权限、配置和业务状态。
 
 签名输入是除 `Signature` 外的七项：五项线上参数（`AccessKeyId`、`SignatureMethod`、`SignatureNonce`、`Timestamp`、`BodyDigest`），加上服务端从真实请求推导的 `HttpMethod` 与 `Path`（客户端按实际发出的方法与路径参与签名，二者不随请求发送）。按 key 字典序，对 key/value 逐项 percent encode，以 `&` 连接，再对整个字符串 percent encode，最后用 SK 做 HMAC-SHA1 并 Base64；`SignatureNonce` 在 ±5 分钟窗口内重复按重放拒绝。以 [签名源码](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/component/openapi/OpenApiSigner.java)和[认证拦截器](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/component/openapi/OpenApiSessionManager.java)为准；[开放 API 参考](openapi-reference.cn.md)有 Java/Python 客户端示例。
 
-签名层缺公共参数返回 HTTP 499，账号不存在或不可用为 498，签名/时间戳/摘要无效为 497，响应体为 `{}`。通过认证后，业务结果使用 `ResWebData` 或 `ResApiData` 信封；应检查 `code`（`"1"` 成功、`"0"` 失败）、`msg`、`data`，部分信封还含 `requestId`。HTTP 成功不等于业务成功。请求/响应字段以各控制器方法关联的 FO/VO 为准。[开放 API 详细参考](openapi-reference.cn.md)覆盖当前 26 条路由；治理编排的时序与边界另见[编排指南](../governance/openapi-orchestration.md)。
+签名层缺公共参数返回 HTTP 499，账号不存在或不可用为 498，签名/时间戳/摘要无效为 497，响应体为 `{}`。通过认证后，业务结果使用 `ResWebData` 或 `ResApiData` 信封；应检查 `code`（`"1"` 成功、`"0"` 失败）、`msg`、`data`，部分信封还含 `requestId`。HTTP 成功不等于业务成功。请求/响应字段以各控制器方法关联的 FO/VO 为准。[开放 API 详细参考](openapi-reference.cn.md)覆盖当前 43 个路径 / 44 条路由；治理编排的时序与边界另见[编排指南](../governance/openapi-orchestration.md)。
 
 ### 3.1 Open API 端点清单
 
@@ -54,7 +55,7 @@ Base URL 为 `https://<部署主机>/api/open`；当前 26 个路由均为 POST�
 | `/datasource/updateaccountandpassword` | 更新连接凭据，multipart | DataSourceApi |
 | `/datasource/querydsconfig` | 查询扩展配置 | DataSourceApi |
 | `/datasource/upsertdsconfig` | 写入扩展配置 | DataSourceApi |
-| `/query/syncQuery` | 同步查询/查询计划；代码等待上限 54 秒 | QueryApi |
+| `/query/syncQuery` | 同步查询/查询计划；单条语句 30 秒 Statement timeout，HTTP 等待上限 54 秒 | QueryApi |
 | `/dbchange/tickets` | 工单列表 | DbChangeOpenApi |
 | `/dbchange/tickets/statements` | 工单语句组 | DbChangeOpenApi |
 | `/dbchange/tickets/detail` | 工单详情 | DbChangeOpenApi |
@@ -68,7 +69,9 @@ Base URL 为 `https://<部署主机>/api/open`；当前 26 个路由均为 POST�
 | `/dbchange/tickets/retryChecks` | 重试失败的后台检查 | DbChangeOpenApi |
 | `/dbchange/releases/detail` | 发布单详情 | DbChangeOpenApi |
 | `/dbchange/releases/return` | 退回发布单 | DbChangeOpenApi |
-| `/dbchange/releases/create` | 从合格台账建发布单 | DbChangeOpenApi |
+| `/dbchange/releases/create` | 从合格台账建发布单（桥接场景，不发起钉钉流程） | DbChangeOpenApi |
+| `/dbchange/releases/create-with-approval` | 建发布单并创建审批流程（用户/skill 场景） | DbChangeOpenApi |
+| `/dbchange/releases/cancel-with-approval` | 撤销发布单并撤销钉钉审批流程（创建人/主账号/维护者） | DbChangeOpenApi |
 | `/dbchange/releases/resubmit` | 发布单重提 | DbChangeOpenApi |
 | `/dbchange/ledger/list` | 台账过滤与分页列表 | DbChangeOpenApi |
 
@@ -93,6 +96,7 @@ POST /api/open/dbchange/releases/detail 返回的 ProdReleaseDetailVO.executeSta
 | `/api/open/datasource/updatedatasourcedesc` | `ApiUpdateDsDescFO` | `ResApiData<?>` |
 | `/api/open/datasource/upsertdsconfig` | `ApiUpsertDsKvConfigFO` | `ResApiData<?>` |
 | `/api/open/dbchange/ledger/list` | `DbChangeLedgerListFO` | `ResWebData<List<OpenDbChangeLedgerTicketVO>>` |
+| `/api/open/dbchange/releases/cancel-with-approval` | `DbChangeReleaseCancelFO` | `ResWebData<?>` |
 | `/api/open/dbchange/releases/create` | `DbChangeReleaseCreateFO` | `ResWebData<OpenDbChangeReleaseCreateVO>` |
 | `/api/open/dbchange/releases/detail` | `DbChangeReleaseDetailFO` | `ResWebData<ProdReleaseDetailVO>` |
 | `/api/open/dbchange/releases/resubmit` | `DbChangeReleaseResubmitFO` | `ResWebData<?>` |
@@ -111,7 +115,7 @@ POST /api/open/dbchange/releases/detail 返回的 ProdReleaseDetailVO.executeSta
 
 ## 4. MCP、Webhook、回调与 WebSocket
 
-MCP 路由 `/api/mcp/clouddm` 在控制器中声明 GET/POST，但方法使用 JSON `McpRequest` 请求体，对接宜采用 POST。支持 `initialize`、`ping`、`tools/list`、`tools/call`。工具在启动时从 `McpApiProvider` 的 `McpTool` 方法扫描，调用时转发到 Open API。MCP 入站签名与 Open API 对齐：线上携带 `AccessKeyId`、`SignatureMethod`、`SignatureNonce`、`Timestamp`、`BodyDigest` 与 `Signature`，待签集合另含服务端从真实请求推导的 `HttpMethod`/`Path`；时间戳限 ±5 分钟，nonce 窗口内重复按重放拒绝，请求体摘要绑定实际发送字节。内部转发会另按 Open API 规则签名。MCP 受租户 `dmEnableMCP` 开关约束，部分数据源浏览 Open API 也受该开关约束。参见 [MCP 控制器](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/clouddm/console/web/controller/openapi/McpToolsController.java)和[拦截器](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/clouddm/console/web/global/mcp/McpSessionManager.java)。
+MCP 路由 `/api/mcp/clouddm` 在控制器中声明 GET/POST，但方法使用 JSON `McpRequest` 请求体，对接宜采用 POST。支持 `initialize`、`ping`、`tools/list`、`tools/call`。工具在启动时从 `McpApiProvider` 的 `McpTool` 方法扫描，调用时转发到 Open API。MCP 入站签名与 Open API 对齐：线上携带 `AccessKeyId`、`SignatureMethod`、`SignatureNonce`、`Timestamp`、`BodyDigest` 与 `Signature`，待签集合另含服务端从真实请求推导的 `HttpMethod`/`Path`；时间戳限 ±5 分钟，nonce 窗口内重复按重放拒绝，请求体摘要绑定实际发送字节。内部转发会另按 Open API 规则签名。MCP 受租户 `dmEnableMCP` 开关约束。**当前版本 MCP 通道已临时全局关闭**：`clouddm.mcp.enabled` 默认 `false`，`/api/mcp/clouddm` 的所有方法返回 `AI_MCP_DISABLE_ERROR`；该开关不影响 `/api/open/*` 的任何接口，数据源浏览类 Open API 只按调用者数据源权限过滤。参见 [MCP 控制器](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/clouddm/console/web/controller/openapi/McpToolsController.java)和[拦截器](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/clouddm/console/web/global/mcp/McpSessionManager.java)。
 
 `POST /cicd/webhook/event` 和 `GET /cicd/webhook/trigger` 属于 CI/CD 入站，应先配置流程、仓库与触发方式；协议以 [Webhook 控制器](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/clouddm/console/web/controller/cicd/DmChangeFlowWebhookController.java)为准。`/callback/auth`、`/callback/event`、`/callback/logout` 均声明 GET/POST，服务于 Provider 认证、事件和登出。钉钉审批还涉及本项目向桥接服务的出站调用，详见[钉钉对接说明](../governance/openapi-dingtalk.md)和[编排指南出站章节](../governance/openapi-orchestration.md)。
 
@@ -298,6 +302,9 @@ MCP 路由 `/api/mcp/clouddm` 在控制器中声明 GET/POST，但方法使用 J
 | POST | /api/entry/dbChangeV2/groupList | [GovTicketV2Controller](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/controller/GovTicketV2Controller.java:142) |
 | POST | /api/entry/dbChangeV2/resubmit | [GovTicketV2Controller](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/controller/GovTicketV2Controller.java:160) |
 | POST | /api/entry/dbChangeV2/retryGroup | [GovTicketV2Controller](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/controller/GovTicketV2Controller.java:129) |
+| POST | /api/entry/dbChangeV2/adminRetrySubmission | [GovTicketV2Controller](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/controller/GovTicketV2Controller.java:162) |
+| POST | /api/entry/dbChangeV2/forceSkipPrecheck | [GovTicketV2Controller](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/controller/GovTicketV2Controller.java:169) |
+| POST | /api/entry/dbChangeV2/abortPrecheck | [GovTicketV2Controller](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/controller/GovTicketV2Controller.java:177) |
 | POST | /api/entry/dbChangeV2/returnTicket | [GovTicketV2Controller](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/controller/GovTicketV2Controller.java:151) |
 | POST | /api/entry/dbChangeV2/submit | [GovTicketV2Controller](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/controller/GovTicketV2Controller.java:100) |
 | POST | /api/entry/dbPair/create | [DbPairController](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/controller/DbPairController.java:77) |
@@ -397,6 +404,8 @@ MCP 路由 `/api/mcp/clouddm` 在控制器中声明 GET/POST，但方法使用 J
 | POST | /api/entry/mfa/ctrl_initMfaSetting | [DmUserMfaController](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/clouddm/console/web/controller/security/DmUserMfaController.java:46) |
 | POST | /api/entry/mfa/initMfaSetting | [DmUserMfaController](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/clouddm/console/web/controller/security/DmUserMfaController.java:52) |
 | POST | /api/entry/mfa/resetMfaSetting | [DmUserMfaController](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/clouddm/console/web/controller/security/DmUserMfaController.java:67) |
+| POST | /api/entry/opsDefaults/get | [OpsDefaultsController](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/clouddm/console/web/controller/ops/OpsDefaultsController.java:40) |
+| POST | /api/entry/opsDefaults/save | [OpsDefaultsController](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/clouddm/console/web/controller/ops/OpsDefaultsController.java:46) |
 | POST | /api/entry/permGroup/create | [PermissionGroupController](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/controller/PermissionGroupController.java:76) |
 | POST | /api/entry/permGroup/delete | [PermissionGroupController](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/controller/PermissionGroupController.java:98) |
 | POST | /api/entry/permGroup/deptDictList | [PermissionGroupController](../../backend/clouddm-platform/cgdm-console/src/main/java/com/clougence/rdp/controller/PermissionGroupController.java:190) |

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -121,14 +121,17 @@ public class DingTalkMsgSendSpi implements MsgSendSpi {
         OapiRobotSendRequest.Text test = new OapiRobotSendRequest.Text();
         test.setContent(body);
 
-        //Define @ Object
-        //OapiRobotSendRequest.At at = new OapiRobotSendRequest.At();
-        //at.setAtUserIds(Arrays.asList(USER_ID));
+        // @ mentions: the caller supplies DingTalk user ids (MsgContent.atTarget); other providers
+        // ignore the field. Group robots resolve atUserIds inside the conversation.
+        if (message.getAtTarget() != null && !message.getAtTarget().isEmpty()) {
+            OapiRobotSendRequest.At at = new OapiRobotSendRequest.At();
+            at.setAtUserIds(message.getAtTarget());
+            req.setAt(at);
+        }
 
         //Set Message Type
         req.setMsgtype("text");
         req.setText(test);
-        //req.setAt(at);
         return req;
     }
 }

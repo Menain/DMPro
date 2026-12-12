@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -44,6 +44,8 @@ public class PostgreAttributeNames extends RdbAttributeNames {
     // column
     public static final UmiAttributeNames DATA_TYPE                     = check(new PostgreAttributeNames("dt"));
     public static final UmiAttributeNames COLUMN_TYPE                   = check(new PostgreAttributeNames("ct"));
+    /** format_type(atttypid, atttypmod) — includes length/precision modifiers and array element type. */
+    public static final UmiAttributeNames FULL_COLUMN_TYPE              = check(new PostgreAttributeNames("fct"));
     public static final UmiAttributeNames NUMERIC_PRECISION_RADIX       = check(new PostgreAttributeNames("npr"));
     public static final UmiAttributeNames TYPE_OID                      = check(new PostgreAttributeNames("to"));
     public static final UmiAttributeNames ELEMENT_TYPE                  = check(new PostgreAttributeNames("et"));
@@ -87,6 +89,8 @@ public class PostgreAttributeNames extends RdbAttributeNames {
     public static final UmiAttributeNames INDEX_WITH_FASTUPDATE         = check(new PostgreAttributeNames("iwfa"));
     public static final UmiAttributeNames INDEX_TABLESPACE              = check(new PostgreAttributeNames("it"));
     public static final UmiAttributeNames INDEX_WHERE                   = check(new PostgreAttributeNames("iw"));
+    /** JSON map column -> "true" marking INCLUDE (non-key) index columns; PostgreSQL 11+. */
+    public static final UmiAttributeNames INDEX_INCLUDE                 = check(new PostgreAttributeNames("inc"));
 
     //trigger
     public static final UmiAttributeNames TRIGGER_CONSTRAINT            = check(new PostgreAttributeNames("trict"));

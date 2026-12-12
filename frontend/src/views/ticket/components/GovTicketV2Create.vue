@@ -6,6 +6,7 @@ import { nanoid } from 'nanoid';
 import { mapState } from 'vuex';
 import { segmentRangeI18n } from '@/const/ghost';
 import { segmentTypeBadgeI18n } from '@/const/dmlBatch';
+import { SQL_EDITOR_TYPOGRAPHY } from '@/components/editor/sqlEditorTypography';
 import { GOV_TICKET_PREFILL_KEY as PREFILL_KEY, GOV_TICKET_PREFILL_TTL_MS as PREFILL_TTL_MS } from '@/views/ticket/constant';
 
 export default {
@@ -50,6 +51,18 @@ export default {
   },
   computed: {
     ...mapState(['dmGlobalSetting']),
+    // The failed statement is SQL, so it follows the shared editor typography (no editor instance
+    // for a ≤500-char preview).
+    failSqlStyle() {
+      const { fontFamily, fontSize, fontWeight, lineHeight, letterSpacing } = SQL_EDITOR_TYPOGRAPHY;
+      return {
+        fontFamily,
+        fontSize: `${fontSize}px`,
+        fontWeight,
+        lineHeight: `${lineHeight}px`,
+        letterSpacing: `${letterSpacing}px`
+      };
+    },
     side() {
       return this.ticketType === 'PRE_DDL' ? 'PRE' : 'PROD';
     },
@@ -378,6 +391,39 @@ export default {
       }
       return this.checkResult.groups.find((g) => g.pairId === pairId) || null;
     },
+    // DML depending on a table/column this ticket introduces (created table, added column) skips
+    // the EXPLAIN validation; say so next to the PASS tag instead of letting the submitter believe
+    // every statement was validated.
+    skippedPrecheckText(group) {
+      if (!group || !Array.isArray(group.precheckSkippedStatements) || !group.precheckSkippedStatements.length) {
+        return '';
+      }
+      return this.$t('gov-v2-precheck-skipped-object', [group.precheckSkippedStatements.join(', ')]);
+    },
+    // Statements beyond the precheck estimation caps were not analyzed or EXPLAINed at all —
+    // surfaced separately from the new-object dependency skip so the submitter knows the check
+    // was intentionally bounded, not that those statements passed.
+    deferredPrecheckText(group) {
+      if (!group || !Array.isArray(group.precheckDeferredStatements) || !group.precheckDeferredStatements.length) {
+        return '';
+      }
+      return this.$t('gov-v2-precheck-deferred', [group.precheckDeferredStatements.join(', ')]);
+    },
+    // The FAIL's offending statement (GroupResult.failStmtIndex/failStmtSql): say which statement
+    // to fix, not only why, and mark the same row in the statement list below.
+    failStmtLabel(group) {
+      if (!group || group.failStmtIndex == null) {
+        return '';
+      }
+      return this.$t('gov-v2-precheck-fail-stmt', [group.failStmtIndex]);
+    },
+    isFailStatement(group, stmt) {
+      return Boolean(group && group.failStmtIndex != null && group.failStmtIndex === stmt.index + 1);
+    },
+    // 语句列表用 1-based 序号展示（stmt.index 是 0-based），与后端 failStmtIndex 同一口径
+    stmtPositionLabel(stmt) {
+      return `#${stmt.index + 1}`;
+    },
     // B6 M4: the mixed-group segment PLAN (check VO GroupResult.segments, 1-based exec_order
     // bounds) — shows the submitter how the group will be split and serially executed (the M1
     // multi-statement intercept is gone since M2; the plan display is its successor)
@@ -570,12 +616,22 @@ export default {
             <template v-if="checkGroupForPair(pair.id).checkStatus === 'PASS'">
               <Tag color="success">{{ $t('gov-v2-check-pass') }}</Tag>
               <span class="check-change-type">{{ checkGroupForPair(pair.id).changeType }}</span>
+              <span v-if="skippedPrecheckText(checkGroupForPair(pair.id))" class="check-skipped-note">
+                {{ skippedPrecheckText(checkGroupForPair(pair.id)) }}
+              </span>
+              <span v-if="deferredPrecheckText(checkGroupForPair(pair.id))" class="check-skipped-note">
+                {{ deferredPrecheckText(checkGroupForPair(pair.id)) }}
+              </span>
             </template>
             <template v-else>
               <Tag color="error">{{ $t('gov-v2-check-fail') }}</Tag>
               <span v-if="checkGroupForPair(pair.id).errorMessage" class="check-error-msg">
                 {{ checkGroupForPair(pair.id).errorMessage }}
               </span>
+              <div v-if="checkGroupForPair(pair.id).failStmtSql" class="check-error-stmt">
+                <span class="check-error-stmt__label">{{ failStmtLabel(checkGroupForPair(pair.id)) }}</span>
+                <pre class="check-error-stmt__sql" :style="failSqlStyle">{{ checkGroupForPair(pair.id).failStmtSql }}</pre>
+              </div>
             </template>
             <!-- B7 N3 (裁决 #5/#16, design §8.1): the no-key large-DML rejection renders the
                    structured payload (failCode=DML_NO_KEY + dmlNoKeyReject) — 表/行数/阈值/键详情/
@@ -607,7 +663,12 @@ export default {
               <div class="check-dml-reject__guidance">{{ $t('fen-pi-ju-jue-zhi-dao') }}</div>
             </div>
             <div v-if="checkGroupForPair(pair.id).statements?.length" class="check-statements">
-              <div v-for="stmt in checkGroupForPair(pair.id).statements" :key="stmt.index" class="check-stmt-row">
+              <div
+                v-for="stmt in checkGroupForPair(pair.id).statements"
+                :key="stmt.index"
+                :class="['check-stmt-row', { 'is-fail': isFailStatement(checkGroupForPair(pair.id), stmt) }]"
+              >
+                <span class="check-stmt-index">{{ stmtPositionLabel(stmt) }}</span>
                 <Tag size="small">{{ stmt.type }}</Tag>
                 <span class="check-stmt-sql">{{ stmt.sql }}</span>
               </div>
@@ -882,6 +943,36 @@ export default {
           margin-left: 8px;
         }
 
+        .check-error-stmt {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          margin-top: 8px;
+
+          &__label {
+            font-size: 13px;
+            font-weight: 500;
+            color: #ed4014;
+          }
+
+          &__sql {
+            margin: 0;
+            padding: 8px 12px;
+            color: #333840;
+            background: #f8fafc;
+            border-radius: 6px;
+            white-space: pre-wrap;
+            word-break: break-all;
+          }
+        }
+
+        .check-skipped-note {
+          display: block;
+          margin-top: 4px;
+          font-size: 12px;
+          color: #8c8c8c;
+        }
+
         .check-statements {
           display: flex;
           flex-direction: column;
@@ -891,7 +982,20 @@ export default {
             display: flex;
             align-items: center;
             gap: 8px;
+            padding: 2px 8px 2px 4px;
             font-size: 12px;
+            border-left: 2px solid transparent;
+
+            &.is-fail {
+              border-left-color: #ed4014;
+              background: #fff7f5;
+            }
+
+            .check-stmt-index {
+              min-width: 24px;
+              color: #8c8c8c;
+              text-align: right;
+            }
 
             .check-stmt-sql {
               color: #41454d;

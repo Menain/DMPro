@@ -86,10 +86,13 @@
           {{ $t('gov-release-dml-batch-replay-hint') }}
         </Alert>
 
-        <section v-if="canReturnRelease || canManageReturnedRelease" class="page-section">
+        <section v-if="canReturnRelease || canCancelRelease || canManageReturnedRelease" class="page-section">
           <div class="gov-release-actions">
             <Button v-if="canReturnRelease" type="primary" ghost :disabled="releaseWithdrawn" :loading="returningRelease" @click="openReturnModal">
               {{ $t('gov-release-return-button') }}
+            </Button>
+            <Button v-if="canCancelRelease" type="error" ghost :disabled="releaseWithdrawn" :loading="cancellingRelease" @click="openCancelModal">
+              {{ $t('gov-release-cancel-button') }}
             </Button>
             <template v-if="detail.status === 'RETURNED'">
               <Button type="primary" ghost :disabled="releaseWithdrawn" :loading="resubmitting" @click="openResubmitModal">
@@ -479,6 +482,24 @@
       </template>
     </CCModal>
 
+    <CCModal v-model="showCancelModal" :title="$t('gov-release-cancel-button')" :footer-hide="true">
+      <Alert type="warning" show-icon>{{ $t('gov-release-cancel-hint') }}</Alert>
+      <label for="release-cancel-reason">{{ $t('gov-release-cancel-reason-label') }}</label>
+      <Input
+        id="release-cancel-reason"
+        v-model="cancelReason"
+        type="textarea"
+        :rows="4"
+        :maxlength="500"
+        show-word-limit
+        :placeholder="$t('gov-release-cancel-reason-placeholder')"
+      />
+      <template #footer>
+        <Button :disabled="cancellingRelease" @click="showCancelModal = false">{{ $t('qu-xiao') }}</Button>
+        <Button type="error" :disabled="releaseWithdrawn" :loading="cancellingRelease" @click="handleCancelSubmit">{{ $t('que-ren') }}</Button>
+      </template>
+    </CCModal>
+
     <CCModal v-model="showResubmitModal" :title="$t('gov-release-resubmit-button')" :footer-hide="true" width="680">
       <div class="gov-resubmit-form">
         <div class="gov-resubmit-form__title-row">
@@ -614,6 +635,20 @@ const ADMIN_REPAIRABLE_STATUSES = ['APPROVED', 'EXECUTING', 'PAUSING', 'PAUSED',
 // 发布单内可修改/删除的单位结果；UNKNOWN 须在执行停稳后由申请人核实数据库再处理
 const REVISABLE_UNIT_STATUSES = ['FAILED', 'ROLLED_BACK', 'USER_ROLLED_BACK', 'UNKNOWN'];
 
+// 自动刷新分档：执行中 10s；审批/等人操作 30s；终态与整单退回（等人重新提交）停止。
+const RELEASE_ACTIVE_REFRESH_MS = 10000;
+const RELEASE_SLOW_REFRESH_MS = 30000;
+const RELEASE_ACTIVE_STATUSES = new Set(['EXECUTING', 'PAUSING']);
+const RELEASE_STOP_REFRESH_STATUSES = new Set(['DONE', 'REJECTED', 'CANCELLED', 'RETURNED']);
+// 超长 SQL 才启用轮询裁剪 + 前端合并，普通单据保持原来的全量轮询路径。
+const SLIM_POLL_SQL_THRESHOLD = 64 * 1024;
+
+function releaseRefreshDelay(status) {
+  if (RELEASE_STOP_REFRESH_STATUSES.has(status)) return null;
+  if (RELEASE_ACTIVE_STATUSES.has(status)) return RELEASE_ACTIVE_REFRESH_MS;
+  return RELEASE_SLOW_REFRESH_MS;
+}
+
 export default {
   name: 'DbChangeReleaseDetail',
   components: { ReadOnlyEditor, DingBridgeOutboundPanel, SqlExecutionUnits, TicketProgress },
@@ -636,7 +671,13 @@ export default {
       returningRelease: false,
       showReturnModal: false,
       returnReason: '',
+      cancellingRelease: false,
+      showCancelModal: false,
+      cancelReason: '',
       collapsedGroups: {},
+      // 超长 SQL 单据才启用轮询裁剪 + 合并；普通单据保持全量轮询
+      slimPolling: false,
+      loadingStmtUnits: false,
       showReturnStmtModal: false,
       returnStmtReason: '',
       returnStmtId: null,
@@ -798,6 +839,12 @@ export default {
       // Mirrors /govrelease/return: only the primary account or a maintainer may withdraw a release.
       return this.isPrimaryOrMaintainer && ['APPROVING', 'APPROVED'].includes(this.detail?.status);
     },
+    // Mirrors the cancel guard: creator / primary / maintainer, before execution starts.
+    canCancelRelease() {
+      if (!['APPROVING', 'APPROVED'].includes(this.detail?.status)) return false;
+      if (this.releaseWithdrawn) return false;
+      return this.detail?.creatorUid === this.userInfo?.uid || this.isPrimaryOrMaintainer;
+    },
     canManageReturnedRelease() {
       if (!this.detail || this.detail.status !== 'RETURNED') return false;
       if (this.isPrimaryOrMaintainer) return true;
@@ -861,12 +908,14 @@ export default {
   },
   mounted() {
     this.releaseId = this.$route.params.releaseId;
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     if (this.releaseId) {
       this.loadDetail();
     }
   },
   beforeUnmount() {
     this.detailUnmounted = true;
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     clearTimeout(this.refreshTimer);
   },
   methods: {
@@ -885,28 +934,126 @@ export default {
     // keepContent=true 用于右下角手动刷新：仅按钮转圈，页面内容不切换为整页 Spin
     async loadDetail(automatic = false, keepContent = false) {
       if (this.detailRequestRunning) return;
+      if (automatic && document.hidden) {
+        this.scheduleAutoRefresh();
+        return;
+      }
       this.detailRequestRunning = true;
       clearTimeout(this.refreshTimer);
       this.loading = !automatic && !keepContent;
+      const slimPoll = automatic && this.slimPolling;
       try {
         const res = await this.$services.govReleaseDetail({
-          data: { releaseId: Number(this.releaseId) },
+          data: {
+            releaseId: Number(this.releaseId),
+            includeSql: !slimPoll,
+            // 首屏/手动刷新不算预览（页面渲染后按语句懒加载）；普通单据的轮询保持原有预览行为
+            includePreview: automatic && !this.slimPolling
+          },
           modal: !automatic
         });
         if (res.success && !this.detailUnmounted) {
-          this.detail = res.data;
+          if (slimPoll) {
+            this.detail = this.mergeReleaseDetail(this.detail, res.data);
+          } else {
+            this.detail = res.data;
+          }
+          if (!automatic) {
+            this.slimPolling = this.detailSqlChars(this.detail) >= SLIM_POLL_SQL_THRESHOLD;
+            // 不阻塞详情请求生命周期：预览解析在页面渲染后异步补齐
+            this.loadStmtUnits();
+          }
           await this.loadApprovalOutbound();
-          this.loadOverrides();
-          this.loadRouteOverrides();
+          if (!automatic) {
+            this.loadOverrides();
+            this.loadRouteOverrides();
+          }
         }
       } finally {
         this.loading = false;
         this.detailRequestRunning = false;
-        if (!this.detailUnmounted && !['DONE', 'REJECTED', 'CANCELLED'].includes(this.detail?.status)) {
-          this.refreshTimer = setTimeout(() => {
-            this.loadDetail(true).catch(() => {});
-          }, 5000);
+        this.scheduleAutoRefresh();
+      }
+    },
+    scheduleAutoRefresh() {
+      if (this.refreshTimer) {
+        clearTimeout(this.refreshTimer);
+        this.refreshTimer = null;
+      }
+      if (this.detailUnmounted || document.hidden) return;
+      const delay = releaseRefreshDelay(this.detail?.status);
+      if (delay == null) return;
+      this.refreshTimer = setTimeout(() => {
+        this.loadDetail(true).catch(() => {});
+      }, delay);
+    },
+    handleVisibilityChange() {
+      if (document.hidden || this.detailUnmounted || this.detailRequestRunning) return;
+      if (releaseRefreshDelay(this.detail?.status) == null) return;
+      this.loadDetail(true).catch(() => {});
+    },
+    detailSqlChars(detail) {
+      let total = 0;
+      (detail?.stmtGroups || []).forEach((group) => {
+        (group.stmts || []).forEach((stmt) => {
+          total += stmt.sqlContent ? stmt.sqlContent.length : 0;
+        });
+      });
+      return total;
+    },
+    // 轮询裁剪响应只覆盖状态/进度，SQL 与懒加载的预览保留本地已有值
+    mergeReleaseDetail(current, incoming) {
+      if (!current || !incoming) return incoming || current;
+      const previous = new Map();
+      (current.stmtGroups || []).forEach((group) => {
+        (group.stmts || []).forEach((stmt) => previous.set(stmt.id, stmt));
+      });
+      (incoming.stmtGroups || []).forEach((group) => {
+        (group.stmts || []).forEach((stmt) => {
+          const old = previous.get(stmt.id);
+          if (!old) return;
+          if (stmt.sqlContent == null) stmt.sqlContent = old.sqlContent;
+          if (!stmt.execution) {
+            stmt.execution = old.execution;
+            return;
+          }
+          if (old.execution) {
+            ['fullSql', 'lockedSql', 'editableSql'].forEach((key) => {
+              if (stmt.execution[key] == null) stmt.execution[key] = old.execution[key];
+            });
+          }
+        });
+      });
+      return incoming;
+    },
+    // 首屏不解析预览；渲染后逐条懒加载（服务端有缓存），避免超长 SQL 阻塞首屏
+    async loadStmtUnits() {
+      if (this.loadingStmtUnits) return;
+      this.loadingStmtUnits = true;
+      const targets = [];
+      (this.detail?.stmtGroups || []).forEach((group) => {
+        (group.stmts || []).forEach((stmt) => {
+          if (!stmt.execution) targets.push(stmt);
+        });
+      });
+      try {
+        for (const stmt of targets) {
+          if (this.detailUnmounted) return;
+          try {
+            const res = await this.$services.govReleaseStmtUnits({
+              data: { releaseId: Number(this.releaseId), stmtId: stmt.id },
+              modal: false
+            });
+            if (res.success && res.data && !this.detailUnmounted) {
+              stmt.execution = res.data;
+            }
+          } catch {
+            // 预览是可选信息，失败时保持 SQL 文本视图
+            continue;
+          }
         }
+      } finally {
+        this.loadingStmtUnits = false;
       }
     },
     // ADR-011 门禁 Override 记录——静默加载:无标签/请求失败均置空列表,不影响详情主体呈现
@@ -1400,6 +1547,30 @@ export default {
         }
       } finally {
         this.returningRelease = false;
+      }
+    },
+    openCancelModal() {
+      if (this.releaseWithdrawn || !this.canCancelRelease) return;
+      this.cancelReason = '';
+      this.showCancelModal = true;
+    },
+    async handleCancelSubmit() {
+      if (this.releaseWithdrawn || this.cancellingRelease || !this.canCancelRelease) return;
+      this.cancellingRelease = true;
+      try {
+        const res = await this.$services.govReleaseCancel({
+          data: { releaseId: Number(this.releaseId), reason: this.cancelReason.trim() || undefined }
+        });
+        if (res.success) {
+          this.$Message.success(this.$t('gov-release-cancel-success'));
+          this.showCancelModal = false;
+          this.cancelReason = '';
+          await this.loadDetail();
+        } else {
+          this.$Message.error(formatError(res.msg));
+        }
+      } finally {
+        this.cancellingRelease = false;
       }
     },
     async openResubmitModal() {

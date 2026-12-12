@@ -1,81 +1,9 @@
 import PublicReleaseDetail from '../../src/views/dbChange/publicReleaseDetail.vue';
-import PublicTicketSelection from '../../src/views/dbChange/publicTicketSelection.vue';
 import ReleaseList from '../../src/views/dbChange/release.vue';
 import zh from '../../src/locales/zh.json';
 import en from '../../src/locales/en.json';
 
 jest.mock('@/components/function/SqlExecutionUnits.vue', () => ({}));
-
-describe('Anonymous selected ticket preview', () => {
-  const token = 'a'.repeat(43);
-  let previousFetch;
-  beforeEach(() => {
-    previousFetch = global.fetch;
-  });
-  afterEach(() => {
-    global.fetch = previousFetch;
-  });
-  const vm = (value = token) => ({ ...PublicTicketSelection.data(), $route: { query: { token: value } } });
-
-  it('requests only the token without credentials and renders the selected collection', async () => {
-    const detail = {
-      riskLevel: '高',
-      tickets: [
-        { ticketId: '51', groups: [] },
-        { ticketId: '12', groups: [] }
-      ]
-    };
-    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, data: detail }) });
-    const page = vm();
-    await PublicTicketSelection.methods.load.call(page);
-    expect(global.fetch).toHaveBeenCalledWith(
-      '/api/entry/public/tickets/detail?token=' + token,
-      expect.objectContaining({ credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' })
-    );
-    expect(page.detail).toEqual(detail);
-    expect(page.loading).toBe(false);
-  });
-
-  it('rejects missing tokens locally and expired tokens from the server', async () => {
-    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ success: false }) });
-    const missing = vm('');
-    await PublicTicketSelection.methods.load.call(missing);
-    expect(global.fetch).not.toHaveBeenCalled();
-    expect(missing.error).toBe(true);
-    const expired = vm();
-    await PublicTicketSelection.methods.load.call(expired);
-    expect(expired.error).toBe(true);
-    expect(expired.detail).toBeNull();
-  });
-
-  it('can recover from a network failure and ignores a stale response after changing token', async () => {
-    global.fetch = jest
-      .fn()
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: { tickets: [] } }) });
-    const page = vm();
-    await PublicTicketSelection.methods.load.call(page);
-    expect(page.requestFailed).toBe(true);
-    await PublicTicketSelection.methods.load.call(page);
-    expect(page.requestFailed).toBe(false);
-    let resolveFirst;
-    global.fetch = jest
-      .fn()
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveFirst = resolve;
-          })
-      )
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: { tickets: [{ ticketId: '12' }] } }) });
-    const oldLoad = PublicTicketSelection.methods.load.call(page);
-    page.$route.query.token = 'b'.repeat(43);
-    await PublicTicketSelection.methods.load.call(page);
-    resolveFirst({ ok: true, json: async () => ({ success: true, data: { tickets: [{ ticketId: '51' }] } }) });
-    await oldLoad;
-    expect(page.detail.tickets[0].ticketId).toBe('12');
-  });
-});
 
 describe('Anonymous public release token URLs', () => {
   const token = 'aB1234567890cDef';

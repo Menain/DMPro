@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -168,6 +168,11 @@ public class ReleaseUnitRouteService {
         if (!ghostAutoRouteEnabled()) {
             return Decision.DIRECT;
         }
+        // gh-ost is a MySQL tool: probing a PostgreSQL-family datasource would either fail
+        // or (worse) route an ALTER to an executor that cannot run it.
+        if (!SchemaDialectSupport.isMysqlFamily(ds.getDataSourceType())) {
+            return Decision.DIRECT;
+        }
         String table;
         try {
             table = GhostAlterStmtChecker.check(sql, stmt.getProdDbName()).getTableName();
@@ -206,7 +211,10 @@ public class ReleaseUnitRouteService {
         }
         RewriteContext ctx = new RewriteContext();
         ctx.setParameters(parameters);
-        ctx.setSchemaName(stmt.getProdDbName());
+        // MySQL: schema == the release db. PG: the release db is the Catalog and the statement's
+        // [schema.] prefix is a SCHEMA — the stmt row's prodSchemaName owns it (PG default when
+        // unset). Feeding prodDbName rejected every qualified PG statement (SCHEMA_MISMATCH).
+        ctx.setSchemaName(dmlBatchService.shapeSchema(ds, stmt.getProdDbName(), stmt.getProdSchemaName()));
         DmlBatchShapeMO shape = rewriteSpi.analyzeDmlForBatch("release-unit", sql, ctx);
         if (shape == null || !shape.isSupported()) {
             return Decision.DIRECT;

@@ -1,6 +1,11 @@
-<svg viewBox="0 0 2400 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-  <text x="1182" y="762" text-anchor="middle"
-        font-family="Arial, Helvetica, 'Helvetica Neue', sans-serif"
-        font-size="700" font-weight="bold" letter-spacing="36"
-        fill="#E60012">DBMS</text>
+<svg viewBox="0 0 800 240" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <rect x="32" y="32" width="176" height="176" rx="44" fill="#3ecf8e"/>
+  <g fill="none" stroke="#171717" stroke-width="12" stroke-linecap="round">
+    <ellipse cx="120" cy="84" rx="44" ry="16"/>
+    <path d="M76 84v74c0 9 19.7 16 44 16s44-7 44-16V84"/>
+    <path d="M76 121c0 9 19.7 16 44 16s44-7 44-16"/>
+  </g>
+  <text x="256" y="179" fill="#171717" textLength="500" lengthAdjust="spacing"
+        font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif"
+        font-size="170" font-weight="600" letter-spacing="-2">DBMS</text>
 </svg>

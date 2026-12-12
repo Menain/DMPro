@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -223,7 +223,11 @@ public class DmDsUtils {
         queryList.forEach(query -> {
             query.setDsId(dsCache.getDsNumId());
             ResultLimit limit = fetchResultLimit(configMap, query.getRequester());
-            query.getResultConf().setQueryTimeoutSec(limit.getQueryTimeoutSec());
+            // an explicit caller-side value (>0, e.g. the POC release DDL) wins; otherwise the
+            // requester profile (console 30s / task 300s) applies
+            if (query.getResultConf().getQueryTimeoutSec() <= 0) {
+                query.getResultConf().setQueryTimeoutSec(limit.getQueryTimeoutSec());
+            }
             query.getResultConf().setFetchRecordCountLimit(limit.getFetchRecordCountLimit());
             query.getResultConf().setFetchResultSetBytesLimit(limit.getFetchResultSetBytesLimit());
             query.getResultConf().setFetchColumnBytesLimit(limit.getFetchColumnBytesLimit());

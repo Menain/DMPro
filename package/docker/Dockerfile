@@ -13,7 +13,13 @@
 #   docker build -f package/docker/Dockerfile --target runtime-console -t cgdm-console:dev .
 #   docker build -f package/docker/Dockerfile --target runtime-sidecar -t cgdm-sidecar:dev .
 #
-# 三个 runtime 阶段共用同一个 builder 阶段，一次构建只编译一遍。
+# 只出单机版时加 --build-arg PKG_TARGETS=alone，只打 cgdm-alone.tar.gz，
+# 跳过 console/sidecar 的出包（构建时间显著缩短）：
+#   docker build -f package/docker/Dockerfile --target runtime-alone \
+#       --build-arg PKG_TARGETS=alone -t cgdm-alone:dev .
+#
+# 三个 runtime 阶段共用同一个 builder 阶段，一次构建只编译一遍；PKG_TARGETS
+# 默认 all，只有显式传入时才收窄出包范围。
 #
 # 所有下载源默认走腾讯云内网镜像，由 MIRROR_HOST 统一控制：
 #   apt（ubuntu / ubuntu-ports）   https://$MIRROR_HOST/ubuntu(-ports)
@@ -43,6 +49,9 @@ ARG MIRROR_HOST
 ARG NODE_VERSION=22.22.1
 # gradle.properties 默认 -Xmx8192m；构建机内存不足时用 --build-arg 下调
 ARG GRADLE_JVMARGS=-Xmx8192m
+# 出包目标：all（默认）| alone | console | sidecar，也可用逗号列表。
+# 单服务构建时收窄范围可跳过其他服务的出包与运行镜像专用模块的编译。
+ARG PKG_TARGETS=all
 
 # apt 源换成腾讯云镜像。基础镜像是 deb822 格式的 /etc/apt/sources.list.d/ubuntu.sources，
 # 里面同时有 archive.ubuntu.com 与 security.ubuntu.com 两个域名，arm64 则是 ports.ubuntu.com。
@@ -122,18 +131,32 @@ RUN --mount=type=cache,target=/root/.gradle,sharing=locked \
     --mount=type=cache,target=/src/package/pkg/builtin-drivers/.cache,sharing=locked \
     set -eux; \
     cd /src; \
+    case "${PKG_TARGETS}" in \
+        all) services="alone console sidecar" ;; \
+        *)   services="$(echo "${PKG_TARGETS}" | tr ',' ' ')" ;; \
+    esac; \
+    tasks=""; \
+    for svc in $services; do \
+        if [ "$svc" = "builtin-drivers" ]; then continue; fi; \
+        tasks="$tasks :pkg-${svc}:tgz"; \
+    done; \
+    if [ -z "$tasks" ]; then echo "PKG_TARGETS=${PKG_TARGETS} selects no tgz target" >&2; exit 1; fi; \
     ./backend/gradlew -p /src/backend \
         --init-script /src/package/docker/gradle/tencent-mirrors.gradle \
         -Dcgdm.mirrorHost="${MIRROR_HOST}" \
         -Dorg.gradle.jvmargs="${GRADLE_JVMARGS}" \
-        -Ptarget=all -Pprofile=output -PbuildFrontend=true \
-        buildx local installDist tgz \
+        -Ptarget="${PKG_TARGETS}" -Pprofile=output -PbuildFrontend=true \
+        $tasks \
         -x test --rerun-tasks --parallel --max-workers=8
 
-# 出包结果校验：三个 tgz 任缺其一说明构建没跑完，让镜像构建在这一步失败，
-# 而不是把残缺产物带到运行阶段。
+# 出包结果校验：所选服务的 tgz 缺失即让镜像构建失败，而不是把残缺产物带到运行阶段。
 RUN set -eux; \
-    for svc in alone console sidecar; do \
+    case "${PKG_TARGETS}" in \
+        all) services="alone console sidecar" ;; \
+        *)   services="$(echo "${PKG_TARGETS}" | tr ',' ' ')" ;; \
+    esac; \
+    for svc in $services; do \
+        if [ "$svc" = "builtin-drivers" ]; then continue; fi; \
         test -f "/src/package/pkg/${svc}/build/dist/cgdm-${svc}.tar.gz"; \
     done; \
     ls -lh /src/package/pkg/*/build/dist/cgdm-*.tar.gz

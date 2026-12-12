@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -49,6 +49,7 @@ import com.clougence.clouddm.console.web.global.jwtsession.JwtService;
 import com.clougence.clouddm.console.web.global.jwtsession.RequestAuth;
 import com.clougence.clouddm.console.web.model.fo.*;
 import com.clougence.clouddm.console.web.model.fo.user.CheckSubAccountFO;
+import com.clougence.clouddm.console.web.model.fo.user.ResetSubAccountAkSkFO;
 import com.clougence.clouddm.console.web.model.fo.user.ResetSubAccountPwdFO;
 import com.clougence.clouddm.console.web.model.vo.LoginUserVO;
 import com.clougence.clouddm.console.web.model.vo.PwdPolicyVO;
@@ -58,6 +59,7 @@ import com.clougence.clouddm.console.web.service.auth.RdpRoleService;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
 import com.clougence.clouddm.console.web.service.login.LoginMFAService;
 import com.clougence.clouddm.console.web.util.RdpConvertUtils;
+import com.clougence.clouddm.console.web.util.RdpWebUtils;
 import com.clougence.clouddm.console.web.util.Sm2Utils;
 import com.clougence.clouddm.platform.dal.access.AuthDal;
 import com.clougence.clouddm.platform.dal.access.SystemDal;
@@ -441,16 +443,7 @@ public class RdpUserController {
     }
 
     protected void logout(HttpServletResponse response) {
-        Cookie cookie = new Cookie(jwtTokenName, StringUtils.EMPTY);
-        cookie.setHttpOnly(true);
-        cookie.setMaxAge(0);
-        cookie.setPath("/");
-
-        if (StringUtils.isNotBlank(consoleConfig.getLoginCookieDomain())) {
-            cookie.setDomain(consoleConfig.getLoginCookieDomain());
-        }
-
-        response.addCookie(cookie);
+        RdpWebUtils.clearCookie(response, jwtTokenName);
     }
 
     @RequestAuth(strategy = Ignore)
@@ -532,6 +525,23 @@ public class RdpUserController {
                 .getRemoteAddr(), uid, fo, SecurityLevel.HIGH, AuditType.RESET_ACCOUNT_AK_SK, ResourceType.ACCOUNT);
 
             logout(response);
+        }
+
+        return resWebData;
+    }
+
+    @RequestAuth(level = HIGH, value = RDP_USER_MANAGE)
+    @RequestMapping(value = "/resetSubAccountAkSk", method = RequestMethod.POST)
+    public ResWebData<?> resetSubAccountAkSk(@RequestBody @Valid ResetSubAccountAkSkFO fo, HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+
+        this.rdpAuthService.checkOperateOtherUserAuth(uid, fo.getSubAccountUid());
+        ResWebData<String> resWebData = this.rdpUserService.resetSubAccountAkSk(fo.getSubAccountUid());
+
+        if (resWebData.isSuccess()) {
+            this.rdpOpAuditService.logAndAddOperationAudit(puid, uid, request.getRequestURI(), request.getRemoteAddr(),
+                fo.getSubAccountUid(), "", SecurityLevel.HIGH, AuditType.RESET_ACCOUNT_AK_SK, ResourceType.ACCOUNT);
         }
 
         return resWebData;

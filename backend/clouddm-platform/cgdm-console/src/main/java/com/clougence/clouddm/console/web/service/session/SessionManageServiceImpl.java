@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -30,7 +30,7 @@ import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.api.sidecar.session.execute.ResultList;
 import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
 import com.clougence.clouddm.base.metadata.ds.DataSourceType;
-import com.clougence.clouddm.console.web.component.auth.DmAuthServiceForBiz;
+import com.clougence.clouddm.console.web.component.auth.DiagnosticDsAccessService;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
 import com.clougence.clouddm.console.web.component.opsdiag.DiagOpts;
 import com.clougence.clouddm.console.web.component.opsdiag.DiagResultUtils;
@@ -47,11 +47,9 @@ import com.clougence.clouddm.console.web.model.vo.session.DbSessionVO;
 import com.clougence.clouddm.console.web.model.vo.session.SessionInstanceVO;
 import com.clougence.clouddm.console.web.model.vo.session.SessionKillAuditObj;
 import com.clougence.clouddm.console.web.model.vo.session.SessionProtectedReason;
-import com.clougence.clouddm.console.web.util.RdpAuthUtils;
 import com.clougence.clouddm.platform.dal.access.DataSourceDal;
 import com.clougence.clouddm.platform.dal.model.LifeCycleState;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
-import com.clougence.clouddm.sdk.security.auth.AuthKind;
 import com.clougence.clouddm.sdk.security.auth.def.SecDataAuthLabel;
 import com.clougence.utils.StringUtils;
 
@@ -142,20 +140,15 @@ public class SessionManageServiceImpl implements SessionManageService {
     @Resource
     private OpsDiagnosticExecutor    diagnosticExecutor;
     @Resource
-    private DmAuthServiceForBiz      dmAuthServiceForBiz;
+    private DiagnosticDsAccessService diagnosticDsAccess;
 
     /**
      * 会话诊断包含其他用户的连接与 SQL 文本，只有拥有该数据源查询权限（或全局权限/主账号）的
-     * 账号才可见；无权限的数据源在实例列表中直接过滤，直接查询则拒绝。
+     * 账号才可见；生产数据源不直接授权，可按库映射的预发侧权限可达。无权限的数据源在实例列表
+     * 中直接过滤，直接查询则拒绝。
      */
     private boolean canViewSessions(String puid, String uid, long dsId) {
-        try {
-            return dmAuthServiceForBiz.checkResPathChildrenWithoutError(puid, uid, dsId, AuthKind.DataSource, RdpAuthUtils.genEmptyResPath(),
-                SecDataAuthLabel.DM_DAUTH_QUERY);
-        } catch (Exception e) {
-            log.warn("session view authorization check failed, uid={}, dsId={}", uid, dsId, e);
-            return false;
-        }
+        return diagnosticDsAccess.canView(puid, uid, dsId);
     }
 
     // ==================================================================================

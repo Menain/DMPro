@@ -215,7 +215,8 @@ tail -f cgdm/alone/logs/console.log
 
 > 上面的变量只在**首次生成配置**时写入 properties。配置文件已存在时想让开关或域名立即生效，改用 Spring 宽松绑定形式，
 > 它由 JVM 直接读取、优先级高于配置文件，**不用删卷、不用重建镜像**，重启容器即可：
-> `CLOUDDM_REPORT_ENABLED`、`CLOUDDM_UPGRADE_ENABLED`、`CLOUDDM_REPORT_SERVER`、`CLOUDDM_UPGRADE_SERVER`。
+> `CLOUDDM_REPORT_ENABLED`、`CLOUDDM_UPGRADE_ENABLED`、`CLOUDDM_REPORT_SERVER`、`CLOUDDM_UPGRADE_SERVER`，
+> 以及对外地址 `CLOUGENCE_RDP_DEPLOY_CONTEXT_PATH`（如 `https://dbms.redbearai-inc.com/`，版本检查与安装上报地址会随它推导）。
 
 #### 5.2.2 其余配置一律走 UI
 
@@ -281,21 +282,30 @@ cd /home/myan/open-cdm   # 构建上下文必须是仓库根目录
 # 构建机不在 VPC 内时改成 mirrors.cloud.tencent.com。
 MIRROR=mirrors.tencentyun.com
 
+# 只做单机版时加 PKG_TARGETS=alone：只打 cgdm-alone.tar.gz，
+# 跳过 console/sidecar 的出包与运行镜像专用模块的编译（构建时间明显缩短）。
 docker build -f package/docker/Dockerfile --target runtime-alone \
+  --build-arg PKG_TARGETS=alone \
   --build-arg MIRROR_HOST=$MIRROR -t cgdm-alone:4.2.2 .
 
 docker build -f package/docker/Dockerfile --target runtime-console \
+  --build-arg PKG_TARGETS=console \
   --build-arg MIRROR_HOST=$MIRROR -t cgdm-console:4.2.2 .
 
 docker build -f package/docker/Dockerfile --target runtime-sidecar \
+  --build-arg PKG_TARGETS=sidecar \
   --build-arg MIRROR_HOST=$MIRROR -t cgdm-sidecar:4.2.2 .
 ```
+
+`PKG_TARGETS` 默认 `all`（一次出三个包）；单个服务构建时收窄范围即可，Gradle 只会 include 对应的 `pkg-*` 项目
+（`alone` / `console` / `sidecar` 都会自动带上 `pkg-builtin-drivers`），console/sidecar 的 boot 模块不再参与编译。
+`alone` 仍需要前端 `npmBuild` 与全部 `ds-*` / `plus-*` / `inner-*` 插件 fat jar，这两部分无法按服务裁剪。
 
 四个阶段：
 
 | 阶段 | 作用 | 内容 |
 |---|---|---|
-| `builder` | 容器内出包 | JDK 17 + Node 22，执行与 `package.sh --build` 完全相同的 Gradle 命令，产出三个 `cgdm-*.tar.gz` |
+| `builder` | 容器内出包 | JDK 17 + Node 22，执行与 `package.sh --build` 相同的 Gradle 命令；`PKG_TARGETS` 控制产出哪些 `cgdm-*.tar.gz`（默认三个） |
 | `runtime-alone` | 单机版运行 | JRE 17 + 内置 MySQL 客户端/服务端 + 安装包目录 |
 | `runtime-console` | 集群控制台 | JRE 17 + 安装包目录 |
 | `runtime-sidecar` | 集群执行节点 | JRE 17 + 安装包目录 |
@@ -308,14 +318,19 @@ docker buildx bake -f package/docker/docker-bake.hcl
 
 # 外部构建机（不在腾讯云 VPC 内）：
 docker buildx bake -f package/docker/docker-bake.hcl --set '*.args.MIRROR_HOST=mirrors.cloud.tencent.com'
+
+# 只出单机版且只打 alone 包：
+docker buildx bake -f package/docker/docker-bake.hcl alone \
+  --set 'alone.args.PKG_TARGETS=alone'
 ```
 
 关键实现点：
 
 1. **构建上下文是仓库根目录**，不是 `package/docker/`。`.dockerignore` 已把 `.git`（135MB）、
    `frontend/node_modules`（1.4GB）挡在上下文外。
-2. **构建命令与 `package.sh` 完全一致**：`-Ptarget=all -Pprofile=output -PbuildFrontend=true`，
-   其中 `-Pprofile` 非空是 `tgz` 任务的生效条件，`-PbuildFrontend` 触发前端 `npm run build:release`。
+2. **构建命令与 `package.sh` 一致**：`-Pprofile=output` 非空是 `tgz` 任务的生效条件，`-PbuildFrontend` 触发前端
+   `npm run build:release`。`-Ptarget` 默认 `all`；传入单个服务（`alone` / `console` / `sidecar`）时只 include 对应
+   `pkg-*` 项目，并把 Gradle 任务收窄为 `:pkg-<svc>:tgz`，跳过其他服务的出包。
 3. **基础镜像只有 JRE 版本**。仓库里 `eclipse-temurin:17-jdk-noble` 并未同步，构建阶段在 `17-jre-noble`
    上 `apt install openjdk-17-jdk-headless`，并软链成 `/opt/jdk17` 供 `JAVA_HOME` 使用（避免写死
    `java-17-openjdk-amd64` 这种带架构的路径）。若内网推了 JDK 镜像，用
@@ -330,7 +345,7 @@ docker buildx bake -f package/docker/docker-bake.hcl --set '*.args.MIRROR_HOST=m
    `generateBuiltinDrivers` 的 `doFirst` 会 `delete outputDir` 后重建，而挂载点本身删不掉
    （`rm -rf` 报 `Device or resource busy`），挂在父目录上才能正常删除重建。bundle 的实际位置由
    `CG_BUILTIN_DRIVERS_BUNDLE_DIR` 指向 `.cache/bundle`，这个环境变量是 `build.gradle` 原本就支持的。
-5. **产物完整性校验**：builder 阶段结束前检查三个 `cgdm-*.tar.gz` 都存在，缺一个就让构建失败，
+5. **产物完整性校验**：builder 阶段结束前检查所选服务的 `cgdm-*.tar.gz` 都存在（默认三个），缺一个就让构建失败，
    而不是把残缺产物带进运行阶段。
 6. 构建期内存：`gradle.properties` 默认 `-Xmx8192m`。构建机内存不足时加
    `--build-arg GRADLE_JVMARGS=-Xmx4096m`，同时建议 `--parallel --max-workers` 下调。
@@ -501,9 +516,10 @@ docker volume ls | grep cgdm_alone
 
 - 元数据库可达时返回 `200`，正文 `ok`。
 - 元数据库不可达时返回 `503`，正文 `database unavailable`；原因只写日志，不对外暴露连接串或账号。
-- 系统处于初始化 / 升级模式时该路径**返回 `404`**：升级向导跑在 `InitApplication` 里，它只扫描
-  `com.clougence.clouddm.init.*`，不含 `DmHomeController`；兜底过滤器 `InitOpenApiUnavailableFilter`
-  也只拦截 `/api/open` 与 `/api/entry`。此时服务本身是正常的，只是在等人工操作，**不能判为故障**。
+- 系统处于初始化 / 升级模式时该路径**返回 `404`**：升级向导跑在 `InitApplication` 里，不含
+  `DmHomeController`；请求落到静态资源处理器后由 `GlobalExceptionHandler` 统一按 `404` 返回，
+  仅记 `DEBUG` 日志、不写 `ERROR` 堆栈也不上报 Sentry，避免探针刷屏。此时服务本身是正常的，
+  只是在等人工操作，**不能判为故障**。
 - 示例 compose 与 k8s 清单已内置对应该接口的探针。
 
 #### 5.2.8 容器健康检查与自动重启
@@ -621,6 +637,7 @@ Console 侧要同步改 `clouddm.rsocket.dns` 为 Sidecar 可达的地址；多 
 | `spring.datasource.username` | 空 | `cdmuser` |
 | `spring.datasource.password` | 空 | 强口令 |
 | `console.config.cross.origins` | `*` | 改为实际访问域名，或直接用同源部署并留空；Docker 方式对应 `CONSOLE_CROSS_ORIGINS` |
+| `clougence.rdp.deploy.context-path` | `https://dbms.redbearai-inc.com/` | 对外访问地址（含协议、末尾 `/`）。审批通知、公开链接等由它拼接，**域名或端口变化时必须同步** |
 
 **建议调整：**
 
@@ -634,8 +651,12 @@ Console 侧要同步改 `clouddm.rsocket.dns` 为 Sidecar 可达的地址；多 
 | `dm.sidecar.sqlAudit.enable` | `true` | 需要 SQL 审计留痕就保持 `true` |
 | `editor.query.test` | `false` | 保持 `false`，避免编辑器内直连测试 |
 
-**外联相关：** `clouddm.upgrade.server` 与 `clouddm.report.server` 默认已改为内网域名 `sql.redbearai-inc.com`，
-分别用于版本检查与安装上报，两个开关默认 `true`。
+| `clouddm.release.public.snapshot-dir` | `data/public-release` | 公网只读快照的落盘目录（相对应用工作目录）。nginx 静态站点需指向该目录；Docker 方式已挂载 `./data/public-release`，见 §7.5 |
+
+**外联相关：** 对外地址只需配置一处 `clougence.rdp.deploy.context-path`（见上表），Docker 部署也可以不改文件，
+直接用环境变量 `CLOUGENCE_RDP_DEPLOY_CONTEXT_PATH` 注入（启动时生效、优先级更高）。`clouddm.upgrade.server`
+（版本检查）与 `clouddm.report.server`（安装上报）未显式配置时自动取该地址的主机部分，无需重复填写；
+如需指向独立的更新服务，再单独设置这两个键覆盖。两个开关默认 `true`。
 
 - **安装上报**：`clouddm.report.enabled=false` 关闭。启动日志只有一行 `Skip installation report`，不再发起外联。
 - **版本检查**：`clouddm.upgrade.enabled=false` 关闭。关闭后不再请求版本列表和更新说明，也不会有升级提示。
@@ -690,12 +711,120 @@ server {
 }
 ```
 
+**代理上游地址**：上面的 `proxy_pass` 建议指向宿主机发布端口（如 `http://127.0.0.1:8222`），不要写死容器 IP。
+
+> **登录 / 注销路径不能只交给 SPA。** 除 `/api/` 外，`/login`、`/logout`、`/callback/` 必须转发到后端。
+> 如果根路径写成 `try_files $uri $uri/ /index.html`，访问 `/logout` 会返回前端页面而不是后端 302：
+> 浏览器只重新加载了 SPA，JWT Cookie 没被清除，页面上看就是「点了注销又回到系统里」。
+> 排查方式：浏览器 Network 中 `/logout` 的响应应为 302（Location 指向 IdP 或 `/#/login`），
+> `console.log` 中也应出现 `path=/logout` 的请求日志；两者都没有说明请求被静态站吞掉了。
+>
+> ```nginx
+> location = /logout { proxy_pass http://127.0.0.1:8222; proxy_set_header Host $host; }
+> location ^~ /callback/ { proxy_pass http://127.0.0.1:8222; proxy_set_header Host $host; }
+> ```
+>
+> 平台自身退出后固定回到 `#/login`（统一认证直跳页）。`#/login` 按 OIDC 可用性自动跳转 IdP，
+> OIDC 不可用时显示错误态和「使用账号密码登录」回退链接。`#/dologin`（登录方式选择页）不作为
+> 对外入口，只由登录页回退链接进入。
+> OIDC 的 SSO 会话在 IdP 侧：若 IdP 的 `end_session_endpoint` 未生效，`#/login` 自动跳转时仍可能
+> 免密进入，这是 SSO 的预期行为，不属于平台注销失败。
+>
+> **注销后仍处于登录态（2026-12-05 修复）**：除上面的代理问题外，还有一个 Cookie 作用域问题。
+> 登录时 `dm_jwt_token` 写入 `Domain=<部署域名>`（取 `clougence.rdp.deploy.context-path`）；
+> 旧版本每个已登录请求的刷新逻辑会把同一个 token 再写一次为 host-only cookie（不带 Domain）。
+> 按 RFC 6265bis，host-only 与带 Domain 的同名 cookie 是两条独立记录，注销只删掉带 Domain 的那条，
+> host-only 副本继续有效，因此 `/logout` 已返回 302、`queryLoginUser` 仍返回 200 和用户信息。
+>
+> 现象确认：DevTools → Application → Cookies 中出现两条同名 `dm_jwt_token`（一条带 Domain、一条不带）。
+> 修复后刷新与注销使用与登录一致的 Domain/Path，注销时同时清理两种作用域；升级后用户再点一次注销即可清除历史遗留的 host-only 副本。
+容器 `--force-recreate` 后 IP 会变，nginx 启动时缓存的旧 IP 会表现为访问返回 **502 Bad Gateway**
+（`upstream_response_time` 接近 0、上游地址是已释放的容器 IP）。若必须直连容器 IP，需在 compose 里固定
+`ipv4_address`，或每次重建后 reload nginx。更稳的做法是把端口只发布到回环：`ports: ["127.0.0.1:8222:8222"]`。
+
+> 已有部署注意：Docker 镜像只在**首次启动**生成 `conf/alone.properties`，已持久化的 conf 不会随升级覆盖。
+> 修改域名后要同步改现有 conf 里的 `clougence.rdp.deploy.context-path`、`clouddm.upgrade.server`、
+> `clouddm.report.server`，否则外部链接仍指向旧域名。
+
 ### 7.4 应用内系统偏好（登录后在 UI 里设，存在 `dm_sys_conf`）
 
 | 偏好 | 作用 | 上线建议 |
 |---|---|---|
 | `hideStandardTicketEntry` | 隐藏旧版普通工单入口，只保留治理 v2 提单 | 治理全量铺开后打开；灰度期保持关闭 |
 | 审批引擎 | 内置审批 / 外部（钉钉等） | 按 §8 集成文档配置 |
+
+### 7.5 公网只读快照部署
+
+生产发布单只读页与钉钉选单预览页都是**纯静态 HTML**：平台在创建、绑定、审批流转、执行状态变化等关键节点渲染整页写入磁盘，公网站点只做文件读取，不转发任何后端接口。这样公网侧即使被绕过 nginx 规则，也拿不到 `/api/` 入口和数据库直连能力。
+
+**生成与目录**
+
+- 唯一的 16 位 token 页面：`<快照根目录>/public/release/<token>.html`，URL 为 `https://<公网域名>/public/release/<token>.html`。选中工单后先渲染选单页，建单后同一文件变为发布单页。
+- 旧 43 位选单页 `/public/tickets/<token>.html` 已下线：平台启动时清理该目录，升级迁移同时删除 `dm_ticket_selection_link` 表。nginx 不要再保留 `/public/tickets/` 规则。
+- 快照根目录由 `clouddm.release.public.snapshot-dir` 控制，默认 `data/public-release`（相对应用工作目录，即安装包的 `app.home`）。目录必须对运行平台的用户可写。
+- 页面自包含（内联 CSS，无 JS、无外链、无字体/CDN），所有动态值经模板转义；SELECT 结果的列/行数据不写入页面。
+- 发布单每次成功状态变更后都会重写页面；平台启动约 30 秒后还会重刷一次当前所有未过期的发布单页面，部署/重启后无需等待下一次状态变更。
+- 写文件采用临时文件 + 原子 rename，读取方不会看到半截页面。渲染在业务事务提交后异步执行，失败只记日志，不影响建单/审批。
+
+**Docker 方式**：`package/docker/docker-alone.yml` 与 `docker-cluster.yml` 已把宿主机 `./data/public-release` 挂到容器内对应目录，nginx 直接读宿主机这个目录即可。Compose 中 `./` 相对于 compose 文件所在目录；请让 nginx 与 compose 使用同一份 `data/public-release`，不要各挂各的卷。
+
+**nginx（公网 server，只读静态）**
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name <公网域名>;
+
+    # 只暴露快照根目录，且不列出目录、不跟随符号链接。
+    root /srv/cgdm/data/public-release;
+    autoindex off;
+
+    # 只有 16 位 token 一个页面规则。
+    # 含 {n} 量词的正则必须加引号，否则 nginx 会把 { 当作配置块起始。
+    location ~ "^/public/release/[A-Za-z0-9]{16}[.]html$" {
+        try_files $uri =404;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; img-src data:" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        # 关键节点会重写同一文件，不要让浏览器/钉钉内置浏览器长期缓存旧状态。
+        add_header Cache-Control "no-store" always;
+    }
+
+    # 其余一律 404：这个 server 不提供 SPA、不提供 /api/、不做 proxy_pass。
+    location / { return 404; }
+}
+```
+
+要点：
+
+- **不要**在这个 server 里保留控制台的 `location /api/`、`location /` 前端静态资源或 `proxy_pass`。公网站点的唯一职责是发 `.html` 文件。
+- 快照目录只给平台写、nginx 读，不要开放 PUT/上传；nginx 进程用只读挂载即可。
+- 不要把 OIDC 回调、登录页放到这个公网域名下；它们仍走内网/办公网的平台域名。
+- 老版本 `https://<域名>/#/public/release?token=...` 依赖后端匿名接口，已废弃。升级后请把所有对外链接替换为 `/public/release/<token>.html`；确认不再使用后，公网侧不要保留 `/api/entry/public/` 的代理规则。
+
+**失效与清理**
+
+- 发布单 token 绑定后 3 天过期；选单预览链接同样 3 天。平台每 5 分钟删除过期 token 记录及其 HTML 文件，请勿手工延长文件寿命；过期到文件被删之间最多少量分钟仍可访问，需要立即失效请手动删文件。
+- 发布单在有效期内可被“作废重签/重新绑定”等业务分支复用同一 token；页面内容以最近一次关键节点渲染为准，浏览器端拿到的旧副本不代表最新状态。
+- 需要立刻撤下某条链接时，删除对应 `<token>.html` 并清理数据库 token 行；仅删文件会在下一次关键节点重写时恢复。
+
+**上线校验**
+
+```bash
+# 1) 平台侧已生成文件（容器内路径按部署方式调整）
+ls -l /srv/cgdm/data/public-release/public/release/*.html | tail
+
+# 2) 公网只读站返回 200 且是 HTML，不经过后端
+curl -sSI "https://<公网域名>/public/release/<token>.html" | head
+
+# 3) 公网站点不应存在任何 API
+curl -s -o /dev/null -w '%{http_code}\n' "https://<公网域名>/api/entry/public/release/detail"
+
+# 4) 目录遍历与错误 token 必须 404
+curl -s -o /dev/null -w '%{http_code}\n' "https://<公网域名>/public/release/"
+curl -s -o /dev/null -w '%{http_code}\n' "https://<公网域名>/public/release/not-a-token.html"
+```
 
 ---
 
@@ -754,7 +883,6 @@ DELETE FROM dm_auth_approval;
 DELETE FROM dm_ticket_db_stmt;
 DELETE FROM dm_ticket_stmt_revision;
 DELETE FROM dm_ticket_stmt_schema;
-DELETE FROM dm_ticket_selection_link;
 DELETE FROM dm_ticket_details_inst;
 
 -- ③ 生产发布单

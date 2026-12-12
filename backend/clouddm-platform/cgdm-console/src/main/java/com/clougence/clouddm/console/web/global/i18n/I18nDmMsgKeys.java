@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -26,6 +26,10 @@ public enum I18nDmMsgKeys {
     USER_SQL_EXECUTION_QUEUE_CAPACITY_INVALID,
     SQL_EXECUTION_DATASOURCE_UNAVAILABLE,
     GOV_SUBMISSION_ACCEPTED,
+    /** 管理员强制跳过预检后的工单状态文本 */
+    GOV_SUBMISSION_FORCED,
+    /** 管理员终止在途预检后的工单状态文本 */
+    GOV_SUBMISSION_ABORTED,
     GOV_SUBMISSION_CHECK_FAILED,
     GOV_SUBMISSION_PROCESS_FAILED,
     OWNERSHIP_NOT_FOUND,
@@ -317,6 +321,7 @@ public enum I18nDmMsgKeys {
     CONSOLE_QUERY_NOT_SUPPORT_SPECIAL_FIELD_NOT_ALIAS,
     CONSOLE_QUERY_FORBID_SELECT_COLUMN_SAME_NAME,
     CONSOLE_QUERY_NOT_SUPPORT_EXPLAIN_SQL,
+    CONSOLE_QUERY_EXPLAIN_REQUIRES_PLAN,
     CONSOLE_QUERY_PLAN_TITLE,
     CONSOLE_QUERY_EXPORT_MODE_UNSUPPORT_ERROR,
     CONSOLE_QUERY_EXPORT_DOWNLOAD_FILE_NOT_EXIST_ERROR,
@@ -494,6 +499,7 @@ public enum I18nDmMsgKeys {
     GOV_TICKET_V2_VIA_RELEASE_PRE_DDL_INVALID,
     GOV_TICKET_V2_DIRECT_REQUIRES_EXTERNAL,
     GOV_TICKET_V2_DIRECT_BRIDGE_UNAVAILABLE,
+    GOV_TICKET_V2_PROD_DML_REQUIRES_PRE_SIDE,
 
     // -- for Production Release (P3)
     GOV_RELEASE_NO_TICKETS,
@@ -555,6 +561,8 @@ public enum I18nDmMsgKeys {
     GOV_RELEASE_DING_IDENTITY_REQUIRED,
     GOV_RELEASE_CHANGE_DESC_REQUIRED,
     GOV_RELEASE_CANCEL_INVALID_STATUS,
+    GOV_RELEASE_CANCEL_FORBIDDEN,
+    GOV_RELEASE_CANCEL_NOT_ALLOWED,
 
     // -- for Slow SQL
     SLOW_SQL_CLOUD_NOT_CONFIGURED,
@@ -693,6 +701,12 @@ public enum I18nDmMsgKeys {
     DML_BATCH_TASK_DOCK_OP_FORBIDDEN,
     /** retryGroup resolution 守卫:UNRESOLVED 段缺 dmlBatchResolution → 拒绝(镜像 B6 RETRY_UNSUPPORTED 收窄) */
     GOV_TICKET_V2_DML_BATCH_RESOLUTION_REQUIRED,
+    /** 预检:数据库 EXPLAIN 明确拒绝该语句(列/表不存在、语法错误),语句本身不可执行({0}=语句序号,{1}=数据库错误) */
+    GOV_TICKET_V2_STATEMENT_NOT_EXECUTABLE,
+    /** 强制跳过预检:该组预检失败且 SQL 结构不可判定(split/类型分类未完成),无法强制提交({0}=数据库) */
+    GOV_TICKET_V2_FORCE_PRECHECK_UNSUPPORTED,
+    /** 重提:分批段已提交过数据,整条修订会重复执行已提交行({0}=已提交批次) */
+    GOV_TICKET_V2_DML_BATCH_REVISION_UNSAFE,
     /** 主从延迟不可见(探测失败/权限缺失)→ 限流退化固定间隔(design §6.3,never-throw 降级) */
     DML_BATCH_LAG_UNKNOWN,
 
@@ -776,10 +790,26 @@ public enum I18nDmMsgKeys {
     GOV_EXECUTION_PLAN_INVALID,
     GOV_STMT_TYPE_UNSUPPORTED,
     GOV_EXECUTION_STATE_INVALID,
+    /** 执行失败修订缺少 replacementUnits:必须显式提交按行编辑的完整执行单位 */
+    GOV_REVISION_UNITS_REQUIRED,
     GOV_EXECUTION_PLUGIN_UPGRADE_REQUIRED,
     GOV_SESSION_EXPANSION_INVALID,
     GOV_SQL_SPLIT_FAILED,
     GOV_SESSION_EXPANSION_RESIDUAL,
     GOV_DS_DELETE_HAS_ACTIVE_TICKETS,
     GOV_USER_DELETE_HAS_ACTIVE_TICKETS,
+
+    // -- POC env sync alerts (project-group release failure / patrol unexplained drift) --
+    /** 告警文案:POC 发布单执行未完成标题,{0}=项目组,{1}=发布单号 */
+    ALERT_PUSH_POC_RELEASE_TITLE,
+    /** 告警文案:失败原因行 */
+    ALERT_PUSH_POC_RELEASE_DETAIL,
+    /** 告警文案:人工处理引导(重试/标记已存在/忽略) */
+    ALERT_PUSH_POC_RELEASE_ACTION,
+    /** 告警文案:巡检发现未解释差异标题,{0}=差异项数 */
+    ALERT_PUSH_POC_PATROL_TITLE,
+    /** 告警文案:巡检编号行 */
+    ALERT_PUSH_POC_PATROL_DETAIL,
+    /** 告警文案:巡检处理引导 */
+    ALERT_PUSH_POC_PATROL_ACTION,
 }

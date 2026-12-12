@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -240,7 +240,9 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
                     addBlock(vo, I18nDmMsgKeys.GHOST_TABLE_NOT_FOUND, dbName + "." + tableName);
                     return null;
                 }
-                vo.setTable(mapTableStat(statRows.get(0), tableName));
+                GhostTableStatVO stat = mapTableStat(statRows.get(0), tableName);
+                mergeInnodbStat(innodbStatRow(session, escapedDb, escapedTable), stat);
+                vo.setTable(stat);
 
                 List<Map<String, String>> uniqueKeyRows = executeStatement(session, uniqueKeySql(escapedDb, escapedTable));
                 if (uniqueKeyRows.isEmpty()) {
@@ -312,6 +314,7 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
                 }
                 probe.setTableFound(true);
                 GhostTableStatVO stat = mapTableStat(statRows.get(0), tableName);
+                mergeInnodbStat(innodbStatRow(session, escapedDb, escapedTable), stat);
                 probe.setTableRows(stat.getTableRows());
                 probe.setTotalBytes(stat.getTotalBytes());
 
@@ -1531,6 +1534,64 @@ public class GhostServiceImpl implements GhostService, GhostMethod {
                 + "index_length AS index_bytes " //
                 + "FROM information_schema.tables " //
                 + "WHERE table_type = 'BASE TABLE' AND table_schema = " + escapedDb + " AND table_name = " + escapedTable;
+    }
+
+    /**
+     * Persistent InnoDB statistics of one table (best-effort supplementary signal, see
+     * {@link #innodbStatRow}). Page counts are converted with the default 16KiB page size — a
+     * coarse but threshold-caliber (default 1GiB) estimate; non-default page sizes only scale it.
+     */
+    static String innodbStatSql(String escapedDb, String escapedTable) {
+        return "SELECT CAST(COALESCE(SUM(n_rows), 0) AS SIGNED) AS row_estimate, " //
+                + "CAST(COALESCE(SUM(clustered_index_size), 0) * 16384 AS SIGNED) AS data_bytes, " //
+                + "CAST(COALESCE(SUM(sum_of_other_index_sizes), 0) * 16384 AS SIGNED) AS index_bytes " //
+                + "FROM mysql.innodb_table_stats " //
+                + "WHERE database_name = " + escapedDb + " AND table_name = " + escapedTable;
+    }
+
+    /**
+     * MySQL 8 serves information_schema.TABLES from a statistics cache
+     * (information_schema_stats_expiry, one day by default) and InnoDB's sampled estimate can lag
+     * further on small tables — a 3,503-row table reporting TABLE_ROWS=3 never crosses the gh-ost
+     * row threshold. The persistent statistics table bypasses that cache and stays in the same
+     * unit as the I_S estimate, so it completes an under-reported reading (max of both). The probe
+     * is best-effort: a privilege or version failure keeps the I_S values and never blocks routing.
+     */
+    private static Map<String, String> innodbStatRow(DiagSession session, String escapedDb, String escapedTable) {
+        try {
+            List<Map<String, String>> rows = executeStatement(session, innodbStatSql(escapedDb, escapedTable));
+            return rows.isEmpty() ? null : rows.get(0);
+        } catch (RuntimeException e) {
+            log.debug("[Ghost] mysql.innodb_table_stats unavailable, keeping information_schema estimate", e);
+            return null;
+        }
+    }
+
+    /** keep the larger of the I_S reading and the persistent-statistics reading (null = unknown). */
+    private static void mergeInnodbStat(Map<String, String> innodb, GhostTableStatVO stat) {
+        if (innodb == null) {
+            return;
+        }
+        stat.setTableRows(maxLong(stat.getTableRows(), parseLong(innodb.get("row_estimate"))));
+        Long dataLength = maxLong(stat.getDataLength(), parseLong(innodb.get("data_bytes")));
+        Long indexLength = maxLong(stat.getIndexLength(), parseLong(innodb.get("index_bytes")));
+        stat.setDataLength(dataLength);
+        stat.setIndexLength(indexLength);
+        if (dataLength != null && indexLength != null) {
+            long total = dataLength + indexLength;
+            stat.setTotalBytes(total);
+            stat.setEstimatedDiskBytes(total * 2);
+        }
+    }
+
+    private static Long maxLong(Long left, Long right) {
+        if (left == null) {
+            return right;
+        }
+        if (right == null) {
+            return left;
+        }
+        return Math.max(left, right);
     }
 
     /** the caller guarantees the OLD_TABLE_NAME_PATTERN shape; doubling stays as defense in depth. */

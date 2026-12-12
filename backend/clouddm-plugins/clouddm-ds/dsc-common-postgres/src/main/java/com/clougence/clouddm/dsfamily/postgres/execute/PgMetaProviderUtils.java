@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -175,23 +175,11 @@ public class PgMetaProviderUtils {
         uk.setName(consName);
         uk.setComment(rs.getString("description"));
         //Prefix length and columnName
-        //error: if column rename  SUBSTRING("columnName" FROM 1 FOR 30)
+        // pg_get_indexdef already returns the display expression for expression columns
+        // (e.g. "lower"(name)); keep it verbatim so fingerprint and alignment DDL can
+        // reproduce it instead of silently degrading it to a plain column.
         HashMap<String, String> subPartMap = new HashMap<>();
-        if (columnName.contains("SUBSTRING")) {
-            String substring = columnName.substring(10);
-            String[] splitStr = substring.split(" ");
-            columnName = splitStr[0].replace("\"", "");
-            String subPart = null;
-            for (int i = 1; i < splitStr.length; i++) {
-                if (splitStr[i].equals("FOR") && i + 1 < splitStr.length) {
-                    subPart = splitStr[i + 1].replace(")", "");
-                    break;
-                }
-            }
-            subPartMap.put(columnName, subPart);
-        } else {
-            subPartMap.put(columnName, null);
-        }
+        subPartMap.put(columnName, null);
         uk.addColumn(columnName);
         String newSubPartJson = JsonUtils.toJson(subPartMap);
 
@@ -245,6 +233,11 @@ public class PgMetaProviderUtils {
         attCollationMap.put(columnName, attCollation);
         String newAttCollationJSON = JsonUtils.toJson(attCollationMap);
 
+        //include columns (PostgreSQL 11+: non-key columns carried by the index)
+        HashMap<String, String> includeMap = new HashMap<>();
+        includeMap.put(columnName, rs.getBoolean("is_include") ? "true" : "false");
+        String newIncludeJson = JsonUtils.toJson(includeMap);
+
         if (tabConstraint.containsKey(consName)) {
             RdbUniqueKey oldUk = (RdbUniqueKey) tabConstraint.get(consName);
             if (oldUk.getAttributes().containsKey(INDEX_PREFIX_LENGTH.getCodeKey())) {
@@ -253,6 +246,13 @@ public class PgMetaProviderUtils {
                 uk.setAttribute(INDEX_PREFIX_LENGTH, resultJson);
             } else {
                 uk.setAttribute(INDEX_PREFIX_LENGTH, newSubPartJson);
+            }
+
+            if (oldUk.getAttributes().containsKey(INDEX_INCLUDE.getCodeKey())) {
+                String oldIncludeJson = oldUk.getAttribute(INDEX_INCLUDE);
+                uk.setAttribute(INDEX_INCLUDE, mergeJsonMap(oldIncludeJson, newIncludeJson));
+            } else {
+                uk.setAttribute(INDEX_INCLUDE, newIncludeJson);
             }
 
             //if (oldUk.getAttributes().containsKey(INDEX_SORT_ORDER.getCodeKey())) {
@@ -293,10 +293,12 @@ public class PgMetaProviderUtils {
             uk.setAttribute(INDEX_NULLS_SORT, newNullsFirstJson);
             uk.setAttribute(INDEX_OPERATOR_TYPE, newOpcNameJson);
             uk.setAttribute(INDEX_SORT_RULES, newSortRulesJson);
+            uk.setAttribute(INDEX_INCLUDE, newIncludeJson);
         }
 
         uk.setAttribute(INDEX_TYPE, rs.getString("am_name"));
         uk.setAttribute(INDEX_WAY, "Unique");
+        uk.setAttribute(INDEX_WHERE, rs.getString("predicate"));
         if (rs.getBoolean("DEFERRABLE")) {
             uk.setAttribute(INDEX_CONSTRAINT_DELAY, "DEFERRABLE");
             uk.setAttribute(INDEX_CONSTRAINT_INITIAL, rs.getString("initially"));
@@ -321,7 +323,7 @@ public class PgMetaProviderUtils {
         pk.setAttribute(INDEX_TYPE, rs.getString("am_name"));
         if (rs.getBoolean("deferrable")) {
             pk.setAttribute(PK_CONSTRAINT_DELAY, "DEFERRABLE");
-            //pk.setAttribute(PK_CONSTRAINT_INITIAL, rs.getString("initially"));
+            pk.setAttribute(PK_CONSTRAINT_INITIAL, rs.getString("initially"));
         } else {
             pk.setAttribute(PK_CONSTRAINT_DELAY, "NOT DEFERRABLE");
         }
@@ -352,6 +354,14 @@ public class PgMetaProviderUtils {
                 // } else {
                 //     indexMap.get(indexName).setAttribute(INDEX_SORT_RULES, index.getAttribute(INDEX_SORT_RULES));
                 // }
+
+                if (indexAtrMap.containsKey(INDEX_INCLUDE.getCodeKey())) {
+                    String oldJsonMap = indexAtrMap.get(INDEX_INCLUDE.getCodeKey());
+                    String newJsonMap = index.getAttribute(INDEX_INCLUDE);
+                    indexMap.get(indexName).setAttribute(INDEX_INCLUDE, mergeJsonMap(oldJsonMap, newJsonMap));
+                } else {
+                    indexMap.get(indexName).setAttribute(INDEX_INCLUDE, index.getAttribute(INDEX_INCLUDE));
+                }
 
                 if (indexAtrMap.containsKey(INDEX_OPERATOR_TYPE.getCodeKey())) {
                     String oldJsonMap = indexAtrMap.get(INDEX_OPERATOR_TYPE.getCodeKey());
@@ -562,6 +572,7 @@ public class PgMetaProviderUtils {
 
             tab.setAttribute(INHERITED_FROM, rs.getString("parent_table"));
             tab.setAttribute(TABLE_TYPE, rs.getString("relpersistence"));
+            tab.setAttribute(PARTITION_TYPE, String.valueOf(rs.getBoolean("relispartition")));
             String createOptions = rs.getString("reloptions");
             tab.setAttribute(TABLESPACE, rs.getString("spcname"));
             if (StringUtils.isNotBlank(createOptions)) {
@@ -612,6 +623,7 @@ public class PgMetaProviderUtils {
                 }
                 //attribute
                 column.setAttribute(COLUMN_TYPE, rs.getString("type_name"));
+                column.setAttribute(FULL_COLUMN_TYPE, rs.getString("full_type_name"));
                 JDBCType jdbcType = columnTypeMappingToJdbcType(column.getSqlType(), rs);
                 column.setAttribute(JDBC_TYPE, jdbcType.getName());
                 column.setAttribute(CHARACTERS_MAX_LENGTH, rs.getString("character_maximum_length"));
@@ -678,25 +690,19 @@ public class PgMetaProviderUtils {
 
             //column attribute
             String columnName = rs.getString("column_name");
+            // pg_get_indexdef returns the display expression for expression columns
+            // (e.g. "lower"(name)); keep it verbatim — the fingerprint and the alignment
+            // builder quote only plain identifiers and emit expressions as-is.
             HashMap<String, String> subPartMap = new HashMap<>();
-            if (columnName.contains("SUBSTRING")) {
-                String substring = columnName.substring(10);
-                String[] splitStr = substring.split(" ");
-                columnName = splitStr[0].replace("\"", "");;
-                String subPart = null;
-                for (int i = 1; i < splitStr.length; i++) {
-                    if (splitStr[i].equals("FOR") && i + 1 < splitStr.length) {
-                        subPart = splitStr[i + 1].replace(")", "");
-                        break;
-                    }
-                }
-                subPartMap.put(columnName, subPart);
-            } else {
-                subPartMap.put(columnName, null);
-            }
+            subPartMap.put(columnName, null);
             idx.addColumn(columnName);
             String newSubPartJson = JsonUtils.toJson(subPartMap);
             idx.setAttribute(INDEX_PREFIX_LENGTH, newSubPartJson);
+
+            //include columns (PostgreSQL 11+: non-key columns carried by the index)
+            HashMap<String, String> includeMap = new HashMap<>();
+            includeMap.put(columnName, rs.getBoolean("is_include") ? "true" : "false");
+            idx.setAttribute(INDEX_INCLUDE, JsonUtils.toJson(includeMap));
 
             //order
             HashMap<String, String> orderMap = new HashMap<>();
@@ -752,8 +758,8 @@ public class PgMetaProviderUtils {
             //tablespace
             // idx.setAttribute(INDEX_TABLESPACE, rs.getString("tablespace"));
 
-            //where predicate
-            // idx.setAttribute(INDEX_WHERE, rs.getString("predicate"));
+            //where predicate (partial index)
+            idx.setAttribute(INDEX_WHERE, rs.getString("predicate"));
 
             indexList.add(idx);
         }

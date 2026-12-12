@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -120,6 +120,11 @@ public class LoginServiceImpl implements LoginService {
             checkAccountStatus(user);
         } catch (ErrorMessageException e) {
             return loginFailedNotLimit(user, e);
+        }
+
+        if (user.getBindType() == AccountBindType.OIDC) {
+            return loginFailedNotLimit(user,
+                new ErrorMessageException(DmI18nUtils.getMessage(I18nRdpMsgKeys.LOGIN_FAIL_OIDC_PASSWORD_DISABLED.name())));
         }
 
         try {
@@ -368,7 +373,9 @@ public class LoginServiceImpl implements LoginService {
             }
         }
 
-        if (user.isUseMfa() && !config.isMfaLoginDisabled()) {
+        // OIDC accounts authenticate and complete MFA at the IdP; platform-local MFA never applies.
+        boolean localMfaApplies = user.getBindType() != AccountBindType.OIDC;
+        if (localMfaApplies && user.isUseMfa() && !config.isMfaLoginDisabled()) {
             if (this.loginMFAService.isInvalidMFA(user.getUid())) {
                 re.setMfaInvalid(true);
                 re.setToken(this.jwtService.genJwtToken(user, loginType));

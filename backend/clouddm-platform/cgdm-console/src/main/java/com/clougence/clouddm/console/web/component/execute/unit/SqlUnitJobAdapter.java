@@ -10,6 +10,7 @@ import com.clougence.clouddm.api.sidecar.autoexec.*;
 import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
 import com.clougence.clouddm.console.web.component.analysis.*;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
+import com.clougence.clouddm.console.web.component.governance.GovSqlHashUtils;
 import com.clougence.clouddm.console.web.global.i18n.*;
 import com.clougence.clouddm.console.web.util.DmDsUtils;
 import com.clougence.clouddm.platform.dal.access.*;
@@ -41,6 +42,7 @@ public class SqlUnitJobAdapter {
     @Resource private ExecutionDal executionDal;
     @Resource private TicketDbStmtDal ticketDal;
     @Resource private ProdReleaseDal releaseDal;
+    @Resource private SqlUnitPreviewCache previewCache;
     @Resource private com.clougence.clouddm.console.web.service.security.AuditService auditService;
 
     public SqlExecutionUnitPlan parse(long dsId, String sql) {
@@ -89,7 +91,12 @@ public class SqlUnitJobAdapter {
 
     public boolean supports(long dsId) {
         var identity = dsDal.dsMapper().queryDsIdentityById(dsId);
-        if (identity == null || identity.getDataSourceType() != com.clougence.clouddm.base.metadata.ds.DataSourceType.MySQL) return false;
+        if (identity == null) return false;
+        // Dialects only enter the unit chain after their own planner exists; MySQL keeps its
+        // original path, PostgreSQL opts in with PgExecutionUnitPlanner, others stay legacy.
+        var type = identity.getDataSourceType();
+        if (type != com.clougence.clouddm.base.metadata.ds.DataSourceType.MySQL
+            && type != com.clougence.clouddm.base.metadata.ds.DataSourceType.PostgreSQL) return false;
         DataSourceConfig config = configService.fetchDsConfigFromExists(dsId);
         if (!configService.fetchSqlEngineSpi(config).splitAnalysisSpi(
             configService.fetchSqlParserParameters(config, Collections.emptyMap())).supportsExecutionUnits()) {
@@ -139,9 +146,33 @@ public class SqlUnitJobAdapter {
         return isUnitRelease(stmt) && releaseDal.segmentMapper().queryByReleaseStmtId(stmt.getId()).isEmpty();
     }
 
-    /** Pending units shown before the statement's first dispatch creates the durable plan. */
+    /**
+     * Pending units shown before the statement's first dispatch creates the durable plan. The
+     * preview is a pure function of (data source, SQL) but parsing a long SQL is expensive and the
+     * release-detail page polls, so results are kept in a small process-local LRU (see
+     * {@link SqlUnitPreviewCache}). Cached view instances are read-only by construction.
+     */
     public SqlExecutionViewVO previewRelease(DmProdReleaseStmtDO stmt) {
-        return stateService.preview("PROD", stmt.getSqlContent(), parse(stmt.getProdDsId(), stmt.getSqlContent()));
+        String sql = stmt.getSqlContent();
+        String hash = StringUtils.isNotBlank(stmt.getHash()) ? stmt.getHash() : GovSqlHashUtils.hash(sql);
+        String key = stmt.getProdDsId() + ":" + hash;
+        long now = System.currentTimeMillis();
+        SqlExecutionViewVO cached = previewCache.get(key, now);
+        int sqlChars = sql == null ? 0 : sql.length();
+        if (cached != null) {
+            log.info("[SqlUnitPreview] hit dsId={}, hash={}, len={}", stmt.getProdDsId(), shortHash(hash), sqlChars);
+            return cached;
+        }
+        long start = System.currentTimeMillis();
+        SqlExecutionViewVO view = stateService.preview("PROD", sql, parse(stmt.getProdDsId(), sql));
+        long cost = System.currentTimeMillis() - start;
+        previewCache.put(key, view, sqlChars, now);
+        log.info("[SqlUnitPreview] miss dsId={}, hash={}, len={}, cost={}ms", stmt.getProdDsId(), shortHash(hash), sqlChars, cost);
+        return view;
+    }
+
+    private static String shortHash(String hash) {
+        return hash == null ? null : hash.substring(0, Math.min(12, hash.length()));
     }
 
     public void bindRelease(DmExecAutoJobDO job, DmProdReleaseStmtDO stmt, String uid) {

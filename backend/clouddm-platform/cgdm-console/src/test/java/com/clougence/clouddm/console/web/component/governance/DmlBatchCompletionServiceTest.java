@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -32,6 +32,7 @@ import static org.mockito.Mockito.when;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -41,12 +42,15 @@ import org.mockito.Mockito;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.clougence.clouddm.console.web.component.approval.ApprovalStateService;
+import com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService;
+import com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter;
 import com.clougence.clouddm.platform.dal.access.ApprovalDal;
 import com.clougence.clouddm.platform.dal.access.TicketDbStmtDal;
 import com.clougence.clouddm.platform.dal.mapper.approval.DmApprovalMapper;
 import com.clougence.clouddm.platform.dal.mapper.govticket.DmTicketDbStmtMapper;
 import com.clougence.clouddm.platform.dal.model.approval.ApprovalStatus;
 import com.clougence.clouddm.platform.dal.model.approval.DmApprovalDO;
+import com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO;
 import com.clougence.clouddm.platform.dal.model.govticket.DmTicketDbStmtDO;
 
 /**
@@ -68,6 +72,8 @@ public class DmlBatchCompletionServiceTest {
     private DmTicketDbStmtMapper      stmtMapper;
     private ApprovalStateService      approvalStateService;
     private TicketSegmentService      ticketSegmentService;
+    private SqlExecutionStateService  sqlExecutionStates;
+    private SqlUnitJobAdapter         sqlUnitJobAdapter;
 
     private static final long   TICKET_ID = 900L;
     private static final long   GROUP_ID  = 100L;
@@ -90,11 +96,15 @@ public class DmlBatchCompletionServiceTest {
         when(ticketDbStmtDal.stmtMapper()).thenReturn(stmtMapper);
         approvalStateService = mock(ApprovalStateService.class);
         ticketSegmentService = mock(TicketSegmentService.class);
+        sqlExecutionStates = mock(SqlExecutionStateService.class);
+        sqlUnitJobAdapter = mock(SqlUnitJobAdapter.class);
 
         ReflectionTestUtils.setField(service, "approvalDal", approvalDal);
         ReflectionTestUtils.setField(service, "ticketDbStmtDal", ticketDbStmtDal);
         ReflectionTestUtils.setField(service, "approvalStateService", approvalStateService);
         ReflectionTestUtils.setField(service, "ticketSegmentService", ticketSegmentService);
+        ReflectionTestUtils.setField(service, "sqlExecutionStates", sqlExecutionStates);
+        ReflectionTestUtils.setField(service, "sqlUnitJobAdapter", sqlUnitJobAdapter);
 
         ticket = new DmApprovalDO();
         ticket.setId(TICKET_ID);
@@ -268,5 +278,38 @@ public class DmlBatchCompletionServiceTest {
         service.onBatchTerminal(TICKET_ID, GROUP_ID, 1, TASK_ID, false, "aborted", summary());
 
         verify(stmtMapper).updateExecStatus(GROUP_ID, "FAILED", "aborted");
+    }
+
+    // ==================== failure revision boundary (seed) ====================
+
+    @Test
+    public void onBatchTerminal_partialBatchFailure_stillSeedsBoundaryForVisibility() {
+        // batchesDone > 0 must NOT hide the boundary: the execution view carries
+        // batchesDone/revision/resumeFromUnitId, and the revision gate refuses with its typed error
+        group.setExecSegments("[{\"segIdx\":1,\"type\":\"AUTOEXEC\",\"status\":\"SUCCESS\",\"stmtRange\":[1,1]},"
+            + "{\"segIdx\":2,\"type\":\"DML_BATCH\",\"status\":\"FAILED\",\"stmtIndex\":2,"
+            + "\"summary\":{\"batchesDone\":1}}]");
+        DmSqlExecutionPlanDO plan = new DmSqlExecutionPlanDO();
+        plan.setId(77L);
+        when(sqlUnitJobAdapter.initialize(group, "SYSTEM")).thenReturn(plan);
+
+        service.onBatchTerminal(TICKET_ID, GROUP_ID, 2, TASK_ID, false, "分批执行失败", summary());
+
+        verify(sqlExecutionStates).seedSegmentedBatchFailure(77L, Set.of(1), 2, "分批执行失败");
+        verify(stmtMapper).updateExecutionModelVersion(GROUP_ID, 2);
+    }
+
+    @Test
+    public void onBatchTerminal_unresolvedIntent_stillSeedsBoundaryForVisibility() {
+        group.setExecSegments("[{\"segIdx\":1,\"type\":\"DML_BATCH\",\"status\":\"FAILED\",\"stmtIndex\":1,"
+            + "\"summary\":{\"batchesDone\":3,\"unresolvedIntent\":true}}]");
+        DmSqlExecutionPlanDO plan = new DmSqlExecutionPlanDO();
+        plan.setId(78L);
+        when(sqlUnitJobAdapter.initialize(group, "SYSTEM")).thenReturn(plan);
+
+        service.onBatchTerminal(TICKET_ID, GROUP_ID, 1, TASK_ID, false, "结果未知", summary());
+
+        verify(sqlExecutionStates).seedSegmentedBatchFailure(78L, Set.of(), 1, "结果未知");
+        verify(stmtMapper).updateExecutionModelVersion(GROUP_ID, 2);
     }
 }

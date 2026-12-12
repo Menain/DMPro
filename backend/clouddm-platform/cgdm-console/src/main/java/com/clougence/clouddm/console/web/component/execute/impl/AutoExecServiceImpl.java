@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -110,7 +110,6 @@ public class AutoExecServiceImpl implements AutoExecService {
     private static final int           AUTO_EXEC_TASK_INSERT_BATCH_SIZE = 100;
     private static final long          AUTO_EXEC_TASK_INSERT_MAX_BYTES  = 4L * 1024 * 1024;
     private static final String        TICKET_TYPE_PROD_DML = "PROD_DML";
-    private static final String        APPROVAL_MODE_VIA_RELEASE = "VIA_RELEASE";
     private static final String        SYSTEM_OPERATOR = "SYSTEM";
     private static final int           TASK_FETCH_BATCH_SIZE            = 100;
     @Resource
@@ -159,6 +158,10 @@ public class AutoExecServiceImpl implements AutoExecService {
     private com.clougence.clouddm.console.web.component.governance.ReleaseSegmentService releaseSegmentService;
     @Resource
     private com.clougence.clouddm.console.web.component.governance.ReleaseUnitRouteService releaseUnitRouteService;
+    // POC env sync capture hook. The service never throws and is null-guarded for unit tests
+    // that instantiate this class without Spring injection.
+    @Resource
+    private com.clougence.clouddm.console.web.component.pocsync.PocReleaseCaptureService pocReleaseCaptureService;
     @Resource
     private com.clougence.clouddm.console.web.service.governance.GovExecutionGuardService govExecutionGuardService;
     @Resource
@@ -382,11 +385,13 @@ public class AutoExecServiceImpl implements AutoExecService {
         }
 
         if (Integer.valueOf(2).equals(group.getExecutionModelVersion())) {
-            if (StringUtils.isNotBlank(group.getExecSegments())) {
-                throw new IllegalStateException("Execution units cannot bypass routed segments.");
+            // A segmented group latched into the unit model (its DML_BATCH failure seeded a
+            // revision boundary) still executes through the segment chain: the AUTOEXEC segment
+            // job is built from the resumed statement range below, never bound to the unit plan.
+            if (StringUtils.isBlank(group.getExecSegments())) {
+                this.sqlUnitJobAdapter.bindGroup(job, group, uid);
+                return;
             }
-            this.sqlUnitJobAdapter.bindGroup(job, group, uid);
-            return;
         }
 
         // Split SQL and create tasks
@@ -904,6 +909,12 @@ public class AutoExecServiceImpl implements AutoExecService {
     public void advanceReleaseChainUnderLock(com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO release,
                                              com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO stmt,
                                              boolean stmtSuccess, String uid) {
+        // POC env sync: append the successful production statement to the tenant's open weekly
+        // POC ticket. Side-effect only — the capture service swallows every exception, so the
+        // production release chain is never affected.
+        if (stmtSuccess && this.pocReleaseCaptureService != null) {
+            this.pocReleaseCaptureService.captureQuietly(release, stmt);
+        }
         // Chained execution: on success, start the next PENDING stmt for the same DB
         if (stmtSuccess && "EXECUTING".equals(release.getStatus())) {
             DmProdReleaseStmtDO next = this.prodReleaseDal.stmtMapper().nextPendingStmt(
@@ -1105,9 +1116,10 @@ public class AutoExecServiceImpl implements AutoExecService {
                 com.clougence.clouddm.platform.dal.model.dbchange.GovEventType.RELEASE_DONE,
                 "EXECUTING", "DONE", null, null);
 
-            // VIA_RELEASE source ticket writeback (design §6 Q4): all release stmts succeeded →
-            // write back VIA_RELEASE PROD_DML source tickets from WAIT_RELEASE to FINISHED.
-            // PRE_DDL source tickets are zero-touched (they were already FINISHED before merge).
+            // PROD_DML source ticket writeback (design §6 Q4): all release stmts succeeded →
+            // write back PROD_DML source tickets from WAIT_RELEASE to FINISHED. This covers both
+            // approval modes — DIRECT (auto-created single-ticket release) and VIA_RELEASE
+            // (ledger merge). PRE_DDL source tickets are zero-touched (already FINISHED before merge).
             writeBackViaReleaseSourceTickets(release);
         } else {
             this.releaseStateMachine.transit(release.getId(),
@@ -1131,9 +1143,9 @@ public class AutoExecServiceImpl implements AutoExecService {
     }
 
     /**
-     * Write back VIA_RELEASE PROD_DML source tickets from WAIT_RELEASE to FINISHED after a
-     * release completes successfully (design §6 Q4). Idempotent: only tickets currently in
-     * WAIT_RELEASE are touched; PRE_DDL source tickets (already FINISHED) are skipped.
+     * Write back PROD_DML source tickets (DIRECT and VIA_RELEASE) from WAIT_RELEASE to FINISHED
+     * after a release completes successfully (design §6 Q4). Idempotent: only tickets currently
+     * in WAIT_RELEASE are touched; PRE_DDL source tickets (already FINISHED) are skipped.
      */
     private void writeBackViaReleaseSourceTickets(com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseDO release) {
         List<com.clougence.clouddm.platform.dal.model.prodrelease.DmProdReleaseStmtDO> stmts
@@ -1155,8 +1167,10 @@ public class AutoExecServiceImpl implements AutoExecService {
             if (sourceTicket.getTicketStatus() != ApprovalStatus.WAIT_RELEASE) continue;
             ApprovalMO mo = JsonUtils.toObj(sourceTicket.getTicketInfo(), ApprovalMO.class);
             if (mo == null) continue;
-            if (!TICKET_TYPE_PROD_DML.equals(mo.getTicketType())
-                || !APPROVAL_MODE_VIA_RELEASE.equals(mo.getApprovalMode())) continue;
+            // Both PROD_DML routes execute through a release: DIRECT auto-creates one for the single
+            // ticket, VIA_RELEASE is merged by the release orchestrator. Either way, a completed
+            // release finishes its source ticket; the approval mode must not gate this writeback.
+            if (!TICKET_TYPE_PROD_DML.equals(mo.getTicketType())) continue;
 
             this.approvalStateService.updateApprovalStatus(tid, ApprovalStatus.FINISHED,
                 "Completed via release " + release.getReleaseNo());

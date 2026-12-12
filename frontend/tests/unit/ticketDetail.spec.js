@@ -311,6 +311,45 @@ describe('Ticket detail refresh and failure actions', () => {
     expect(vm.$services.dbChangeV2Resubmit).not.toHaveBeenCalled();
   });
 
+  it('seeds resubmit units from the execution plan when a legacy revision has acceptedSql but no acceptedUnits', async () => {
+    const vm = context();
+    vm.initialExecutionDraftRows = TicketDetail.methods.initialExecutionDraftRows.bind(vm);
+    vm.ticketDetail = { ticketStatus: 'REVISION', ownerUid: 'applicant' };
+    vm.ticketId = 100;
+    const group = {
+      groupId: 10,
+      executionModelVersion: 2,
+      execStatus: 'FAILED',
+      canVerifyExecution: true,
+      acceptedSql: 'UPDATE b SET n=2;',
+      execution: {
+        revision: 2,
+        resumeFromUnitId: 'b',
+        activeAttemptId: null,
+        units: [
+          { editable: false, unit: { unitId: 'a', statements: [{ sql: 'UPDATE a SET n=1;' }] } },
+          { editable: true, unit: { unitId: 'b', statements: [{ sql: 'UPDATE b SET n=2;' }] } }
+        ]
+      }
+    };
+    expect(vm.initialExecutionDraftRows(group)).toEqual([{ key: 'b', unitId: 'b', sql: 'UPDATE b SET n=2;' }]);
+    vm.v2GroupList = [group];
+    vm.v2ResubmitUnitsMap[10] = vm.initialExecutionDraftRows(group);
+    vm.v2ResubmitSqlMap[10] = 'UPDATE b SET n=2;';
+    vm.v2ResubmitExecutionMap[10] = { expectedRevision: 2, resumeFromUnitId: 'b' };
+    vm.v2ResubmitGroupId = 10;
+    vm.v2ResubmitReason = '';
+    vm.$services.dbChangeV2Resubmit = jest.fn().mockResolvedValue({ success: true });
+    vm.getTicketDetail = jest.fn();
+    vm.loadV2GroupList = jest.fn();
+    await vm.handleResubmitSubmit();
+    expect(vm.$services.dbChangeV2Resubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ groups: [expect.objectContaining({ replacementUnits: ['UPDATE b SET n=2;'] })] })
+      })
+    );
+  });
+
   it('preserves loaded release summary on a failed refresh', async () => {
     const vm = context();
     vm.ticketDetail = { releaseId: 1 };
@@ -580,6 +619,40 @@ describe('Ticket detail refresh and failure actions', () => {
 
     vm.v2GroupList[1].execution.activeAttemptId = 'retained-claim';
     expect(vm.canReviseExecutionGroup(vm.v2GroupList[1])).toBe(false);
+  });
+
+  it('does not show the unit-plan fallback for a segmented (ghost) group', () => {
+    const vm = context();
+    vm.ticketId = 101;
+    vm.ticketDetail = { ticketType: 'PRE_DDL', ticketStatus: 'FINISHED', ownerUid: 'applicant', dataSourceType: 'MySQL' };
+    // segments deliberately skip execution-model-2: the plan/runtime segment list is the surface
+    vm.v2GroupList = [
+      {
+        groupId: 9,
+        execStatus: 'SUCCESS',
+        executionModelVersion: null,
+        sqlContent: 'ALTER TABLE t ADD COLUMN c INT;',
+        precheckResult: JSON.stringify({ segments: [{ segIdx: 1, type: 'GHOST', stmtIndex: 1, table: 't' }] })
+      }
+    ];
+    for (const [name, getter] of Object.entries(TicketDetail.computed)) {
+      if (['userInfo', 'myAuth', 'dmGlobalSetting', 'ticketProgressSteps'].includes(name)) continue;
+      Object.defineProperty(vm, name, { configurable: true, get: () => getter.call(vm) });
+    }
+    vm.dmGlobalSetting = {};
+    const renderWarning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const tree = TicketDetail.render.call(vm, vm, [], {}, {}, vm, vm);
+    renderWarning.mockRestore();
+    const nodes = [];
+    const visit = (node) => {
+      if (!node || typeof node !== 'object') return;
+      nodes.push(node);
+      if (Array.isArray(node.children)) node.children.forEach(visit);
+    };
+    visit(tree);
+    expect(nodes.some((node) => node.children === 'sqlExecution.legacyExecutionUnavailable')).toBe(false);
+    expect(nodes.some((node) => node.children === 'sqlExecution.executionUnavailable')).toBe(false);
+    expect(nodes.filter((node) => JSON.stringify(node.props?.class || '').includes('gov-v2-group-row__unavailable'))).toHaveLength(0);
   });
   it('submits one failed database without erasing another database revision draft', async () => {
     const vm = context();
@@ -914,12 +987,18 @@ describe('Release progress and source navigation', () => {
     vm.loadApprovalOutbound = jest.fn();
     vm.loadOverrides = jest.fn();
     vm.loadRouteOverrides = jest.fn();
+    vm.loadStmtUnits = jest.fn();
+    vm.detailSqlChars = jest.fn().mockReturnValue(0);
     vm.loadDetail = ReleaseDetail.methods.loadDetail.bind(vm);
+    vm.scheduleAutoRefresh = ReleaseDetail.methods.scheduleAutoRefresh.bind(vm);
     await vm.loadDetail();
     expect(jest.getTimerCount()).toBe(1);
     vm.$services.govReleaseDetail.mockResolvedValue({ success: true, data: { status: 'DONE' } });
     await vm.loadDetail(true);
-    expect(vm.$services.govReleaseDetail).toHaveBeenLastCalledWith({ data: { releaseId: 42 }, modal: false });
+    expect(vm.$services.govReleaseDetail).toHaveBeenLastCalledWith({
+      data: { releaseId: 42, includeSql: true, includePreview: true },
+      modal: false
+    });
     expect(vm.detail.status).toBe('DONE');
     expect(jest.getTimerCount()).toBe(0);
     vm.detail.status = 'PARTIAL_FAILED';

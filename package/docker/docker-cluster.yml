@@ -32,6 +32,8 @@ services:
       - cgdm_console_conf:/root/cgdm/console/conf
       - cgdm_console_logs:/root/cgdm/console/logs
       - cgdm_console_data:/root/cgdm/console/data
+      # Anonymous read-only snapshots served by the public static host (nginx).
+      - ./data/public-release:/root/cgdm/console/data/public-release
     environment:
       APP_WEB_PORT: 8222
       APP_WEB_JWT: "ljgefdgjosdighjeroigh"

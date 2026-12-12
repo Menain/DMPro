@@ -149,4 +149,22 @@
             active_attempt_id IS NULL
     </update>
 
+    <!-- segmented-group failure seed: no unit attempt is ever bound to this plan (the segment
+         chain executes it), so the CAS guards on the revision and the empty attempt only. -->
+    <update id="seedState">
+        UPDATE
+            dm_sql_execution_plan
+        SET
+            state_json = #{stateJson},
+            status     = #{status}
+        WHERE
+            id = #{id}
+        AND
+            revision = #{revision}
+        AND
+            active_attempt_id IS NULL
+        AND
+            status IN ('PENDING', 'FAILED', 'SUCCESS')
+    </update>
+
 </mapper>

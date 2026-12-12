@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.clougence.clouddm.platform.dal.mapper.pocsync.DmPocSyncSourceMapper">
+
+    <resultMap id="pocSyncSourceStmtDO" type="com.clougence.clouddm.platform.dal.model.pocsync.PocSyncSourceStmtDO">
+        <result column="release_id" property="releaseId"/>
+        <result column="release_stmt_id" property="releaseStmtId"/>
+        <result column="source_ticket_id" property="sourceTicketId"/>
+        <result column="seq" property="seq"/>
+        <result column="sql_content" property="sqlContent"/>
+        <result column="hash" property="sqlHash"/>
+        <result column="ticket_info" property="ticketInfo"/>
+    </resultMap>
+
+    <select id="queryDdlSources" resultMap="pocSyncSourceStmtDO">
+        SELECT
+            s.release_id        AS release_id,
+            s.id                AS release_stmt_id,
+            s.source_ticket_id  AS source_ticket_id,
+            s.seq               AS seq,
+            s.sql_content       AS sql_content,
+            s.hash              AS hash,
+            a.ticket_info       AS ticket_info
+        FROM dm_prod_release_stmt s
+        INNER JOIN dm_prod_release r ON r.id = s.release_id
+        INNER JOIN dm_approval a     ON a.id = s.source_ticket_id
+        WHERE r.primary_uid = #{primaryUid}
+          AND r.status      = 'DONE'
+          AND s.exec_status = 'SUCCESS'
+          AND s.prod_ds_id  = #{sourceDsId}
+          AND s.prod_db_name = #{sourceDbName}
+          AND s.source_ticket_id IS NOT NULL
+          AND r.id &gt; #{baselineReleaseId}
+        ORDER BY s.release_id ASC, s.seq ASC, s.id ASC
+    </select>
+
+    <select id="queryMaxSourceReleaseId" resultType="java.lang.Long">
+        SELECT MAX(r.id)
+        FROM dm_prod_release_stmt s
+        INNER JOIN dm_prod_release r ON r.id = s.release_id
+        WHERE r.primary_uid = #{primaryUid}
+          AND r.status      = 'DONE'
+          AND s.exec_status = 'SUCCESS'
+          AND s.prod_ds_id  = #{sourceDsId}
+          AND s.prod_db_name = #{sourceDbName}
+          AND s.source_ticket_id IS NOT NULL
+          AND r.id &gt; #{baselineReleaseId}
+    </select>
+
+    <select id="queryMaxReleaseId" resultType="java.lang.Long">
+        SELECT MAX(id) FROM dm_prod_release WHERE primary_uid = #{primaryUid}
+    </select>
+</mapper>

@@ -2,7 +2,6 @@ package com.clougence.clouddm.console.web.controller.slowsql;
 
 import static com.clougence.clouddm.console.web.global.jwtsession.RequestAuth.AuthStrategy.Ignore;
 
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -27,6 +26,7 @@ import com.clougence.clouddm.console.web.model.vo.slowsql.SlowSqlAdviceVO;
 import com.clougence.clouddm.console.web.model.vo.slowsql.SlowSqlInstanceVO;
 import com.clougence.clouddm.console.web.model.vo.slowsql.SlowSqlTopListVO;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
+import com.clougence.clouddm.console.web.service.dbpair.DbPairService;
 import com.clougence.clouddm.console.web.service.slowsql.SlowSqlService;
 import com.clougence.clouddm.sdk.security.auth.AuthKind;
 import com.clougence.clouddm.sdk.security.auth.def.SecDataAuthLabel;
@@ -39,8 +39,10 @@ import lombok.extern.slf4j.Slf4j;
  * Slow SQL query controller backed by Tencent Cloud DBbrain.
  * <p>
  * The slow-log surface is datasource-scoped: every instance and every query is limited to the
- * datasources the caller holds an effective authorization on. Without this the endpoint would
- * expose other users' SQL text (including literal values) to any logged-in account.
+ * datasources the caller holds an effective authorization on. A production datasource grants nobody
+ * direct access by design, so a caller authorized on a pair's PRE datasource may also read that
+ * pair's production side (same reachability rule as the governance OpenAPI). Without this the
+ * endpoint would expose other users' SQL text (including literal values) to any logged-in account.
  */
 @RestController
 @RequestMapping(value = DmControllerUrlPrefix.CONSOLE_PREFIX + "/slowSql")
@@ -51,6 +53,8 @@ public class SlowSqlController {
     private SlowSqlService     slowSqlService;
     @Resource
     private DmResAuthService   dmResAuthService;
+    @Resource
+    private DbPairService      dbPairService;
 
     @RequestMapping(value = "/listInstances", method = RequestMethod.POST)
     @RequestAuth(strategy = Ignore)
@@ -79,7 +83,9 @@ public class SlowSqlController {
     private Set<Long> authedDsIds(HttpServletRequest request) {
         String uid = (String) request.getAttribute(RdpUserService.UID);
         List<Long> dsIds = dmResAuthService.listResByUserContainAnyAuth(uid, AuthKind.DataSource);
-        return dsIds == null ? Collections.emptySet() : new HashSet<>(dsIds);
+        Set<Long> result = dsIds == null ? new HashSet<>() : new HashSet<>(dsIds);
+        result.addAll(dbPairService.prodDsIdsReachableThrough(result));
+        return result;
     }
 
     private void checkDsAccess(Set<Long> authedDsIds, Long dsId) {

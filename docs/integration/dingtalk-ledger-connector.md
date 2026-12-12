@@ -10,9 +10,9 @@ OpenCDM 直接为钉钉连接器提供台账候选项；autoOps 无需转发查�
 - `dingOaLedgerAccessKey`：平台查询服务账号的 AccessKeyId，用于确定身份与租户，不使用该账号的 SecretKey 验证连接器签名。账号或其主账号禁用时拒绝访问。
 - 两项任一为空，HMAC 查询不可用；不依赖出站桥接开关。保存后下一次请求读取配置，无需重启。
 
-本次需要更新前后端并重启，无需更新插件或数据库驱动。工单集合只读链接新增 `dm_ticket_selection_link` 表，由启动升级 `V202611100001__ticket_selection_public_link` 自动创建；连接器配置继续通过现有配置表保存。
+本次需要更新前后端并重启，无需更新插件或数据库驱动。工单集合只读链接统一使用 16 位 token，由启动升级 `V202612050002__release_token_ticket_selection` 增加选单字段，并由 `V202612050003__drop_ticket_selection_link` 删除旧 43 位选单表；连接器配置继续通过现有配置表保存。
 
-公网反向代理精确开放 `/api/open/dbchange/ledger/list`、`/api/open/dbchange/ledger/preview` 和 `/api/entry/public/tickets/detail`。HMAC 不授权 `/releases/create`、approve、confirm、execute 等其他接口。现有发布单只读详情 API 为 `/api/entry/public/release/detail`，继续校验原发布单 token。两种只读页面都需要同时可访问前端入口与静态资源，浏览器不会把 `#` 后面的路由发送给代理。将审批引擎中的公网地址配置为该前端实际使用的 HTTPS 域名。源站内部管理及其他命令接口按原有网络范围访问。
+公网反向代理只需精确开放 `/api/open/dbchange/ledger/list` 与 `/api/open/dbchange/ledger/preview` 两个 HMAC 查询接口，用于钉钉连接器取候选工单和生成选单链接；HMAC 不授权 `/releases/create`、approve、confirm、execute 等其他接口。**公网只读页不再需要任何后端接口**：发布单页与选单预览页都是平台渲染的静态 HTML，由独立的公网静态 server 从快照目录读取，该 server 不配置 `proxy_pass`、不代理 `/api/`、也不托管 SPA。将审批引擎中的公网地址配置为该静态站点的 HTTPS 域名，详情见[内网部署 §7.5](../guides/intranet-deployment.cn.md#75-公网只读快照部署)。源站内部管理及其他命令接口按原有网络范围访问。
 
 ## 签名
 
@@ -98,23 +98,23 @@ Content-Type: application/json
 ```json
 {
   "riskLevel":"高",
-  "ticketLink":"https://<public-host>/#/public/tickets?token=<opaque-token>"
+  "ticketLink":"https://<public-host>/public/release/<16位token>.html"
 }
 ```
 
 - `riskLevel` 取所选工单最高等级，映射为钉钉单选值（模板需使用相同选项）：`LOW→低`、`MEDIUM→中`、`HIGH→高`、`CRITICAL→极高`。沿用发布单聚合规则，历史缺失/无效等级按 LOW；每次调用重新读取风险，复用链接不会缓存旧等级。
 - `ticketLink` 是本次工单集合的一个汇总只读页面，展示所选各工单的标题、类型、项目归属、当前状态、影响等级和数据库组 SQL 内容/执行状态。只读数据不返回连接配置、账号、审批和执行操作入口。通过 token 才可访问，无法由 URL 追加工单 ID 扩展范围。
-- 链接复用键只由排序后的工单 ID 集合计算，不含租户；`[51,12]` 与 `[12,51]` 返回同一有效链接。创建前先检查已存在的有效记录，命中时不新增、不延长有效期。不同集合分别保留链接，不覆盖其他选择。数据库唯一键处理并发请求，重启后仍可复用。
-- 有效期从首次生成起 3 天。过期后再次获取会生成新 token，旧 token 无效，过期记录每日清理。链接有效期内读取的是当前工单内容，不是冻结快照；即使来源随后已合并，原有效链接仍可查看和复用。生产建单仍需重新校验资格并冻结快照。
-- 复用条件不检查租户；调用的认证和工单访问权限仍检查。缺失、跨租户或非治理 SQL 工单整次拒绝，不返回部分结果。首次生成要求所选工单同属一个项目组，且仍是可合并台账候选。
-- 页面请求 `GET /api/entry/public/tickets/detail?token=...`，该只读接口返回标准成功信封，缺失、无效或过期 token 返回业务错误。持有链接即可读取所选 SQL 内容，按审批材料保管，不记录或分享 token 到无关位置。
-- 本接口不会创建发布单、占用台账来源或发起钉钉审批。工单集合预览 token 与下述发布单 `publicLinkToken` 独立，不能拿预览 token 绑定或执行发布单。
+- 链接复用键由租户和排序后的工单 ID 集合共同计算；同一租户内 `[51,12]` 与 `[12,51]` 返回同一有效链接，未绑定、未过期时不新增、不延长有效期。不同集合分别保留链接，不覆盖其他选择。数据库唯一键处理并发请求，重启后仍可复用。
+- 有效期从首次生成起 3 天。过期后再次获取会生成新 token，旧 token 无效，过期记录与对应 HTML 文件每 5 分钟清理一次（过期到删除之间最多少量分钟仍可访问）。链接有效期内读取的是生成时刻的内容，不是实时视图；即使来源随后已合并，原有效链接仍可查看和复用。生产建单仍需重新校验资格并冻结快照。
+- 复用只发生在同一租户内；调用的认证和工单访问权限仍检查。缺失、跨租户或非治理 SQL 工单整次拒绝，不返回部分结果。首次生成要求所选工单同属一个项目组，且仍是可合并台账候选。
+- `ticketLink` 指向平台在生成链接时渲染好的静态 HTML 文件（`public/release/<token>.html`），页面不发起任何后端请求，也不存在公开的 `/api/entry/public/tickets/*` 接口。持有链接即可读取所选 SQL 内容，按审批材料保管，不记录或分享 token 到无关位置。该文件必须由公网静态站点（nginx `location` 指向快照目录，只读、无 `proxy_pass`）提供，详见[内网部署](../guides/intranet-deployment.cn.md#75-公网只读快照部署)。
+- 本接口不会创建发布单、占用台账来源或发起钉钉审批。返回的 16 位 token 就是后续建单使用的同一个 token：`create-by-token` 传它即可，服务端从 token 行解析工单集合并绑定发布单，审批人手里的 URL 不变。
 
 ### 创建生产发布单
 
-**钉钉事件只有工单标题时**：autoOps 改用 `POST /api/open/dbchange/releases/create-by-token`，从上方 ticketLink 提取 selectionToken，传入钉钉实例 externalFlowId、executionMode。返回 creationResult、releaseId、ticketId（发布单审批 ID）、sourceTicketIds（来源 ID 列表）和 releaseNo；同流程相同参数可安全重试，不需要按标题反查或重新绑定预览 token。接口使用 AK/SK，固定跳过出站。详见[完整对接契约](sql-selection-token-create-contract.md)。
+**钉钉事件只有工单标题时**：autoOps 改用 `POST /api/open/dbchange/releases/create-by-token`，从上方 ticketLink 路径最后一段取出 16 位 token，作为 `selectionToken` 传入，同时传钉钉实例 externalFlowId、executionMode。返回 creationResult、releaseId、ticketId（发布单审批 ID）、sourceTicketIds（来源 ID 列表）、releaseNo 和 releaseLink（与传入 token 相同的只读链接）；同流程相同参数可安全重试。接口使用 AK/SK，固定跳过出站。详见[完整对接契约](sql-selection-token-create-contract.md)。
 
-以下原 `/releases/create` 方式用于调用方已经持有来源 ID 数组、且需要自行提供发布单 publicLinkToken 的已有流程。
+以下原 `/releases/create` 方式用于调用方已经持有来源 ID 数组、且需要自行提供发布单 publicLinkToken 的已有流程。桥接/autoOps 继续使用本节两个入口；面向用户或 skill 的“建单并创建钉钉审批流程”使用 `POST /api/open/dbchange/releases/create-with-approval`（见接口参考 §4.12.2），桥接不应调用该入口。对应地，桥接侧的撤销仍走 `tickets/cancel`（外部流程已由桥接撤销，不需要平台再通知钉桥）；`releases/cancel-with-approval`（§4.12.3）只服务于用户/skill 经 `create-with-approval` 建单后的撤销，桥接不应调用。
 
 连接器查询不占用来源、不建单、不绑定 token。“否”时不应调用创建发布单接口。涉及变更时，在流程上下文中保存用户选中的工单 ID 数组（来自 keyList），以及首次生成的 16 位字母数字 token。
 
@@ -138,7 +138,7 @@ POST /api/open/dbchange/releases/create
 
 `publicLinkToken` 可不预注册；若已注册，必须属于同一租户。发布单创建和 token 绑定在同一事务内完成，绑定失败则建单回滚。一个 token 只能指向同一租户的一张发布单，多个来源工单合并后共用该发布单 token。拿到创建响应的 releaseId 与审批 ticketId 后分别按现有接口用途记录，不要把来源工单 ID、发布单 ID、审批工单 ID 混用。
 
-只读链接为 `https://<public-host>/#/public/release?token=<publicLinkToken>`。建单前仅生成/注册 token 不代表已有详情；绑定成功后详情接口才能返回对应发布单。确认/执行仍由既有编排接口和状态规则处理，台账查询的 HMAC 无权建单或执行。
+只读链接为 `https://<public-host>/public/release/<publicLinkToken>.html`，页面本身不调用后端接口。由 `ledger/preview` 生成的 token 在建单前已经渲染选单页，选中工单的审批人可以直接查看 SQL；建单绑定后同一 URL 变为发布单页。发布单每次成功状态变更后都会重写文件（创建/审批中、审批通过/待执行、执行中、暂停、执行完毕/部分失败、拒绝、撤销、退回/重提等），逐条语句进度不会单独触发重写。仅预注册而未渲染的 token 在绑定前没有页面内容。创建响应（`releases/create`、`create-by-token`、`create-with-approval`）都会返回 `releaseLink`，调用方应将其回填到已有的钉钉流程。确认/执行仍由既有编排接口和状态规则处理，台账查询的 HMAC 无权建单或执行。
 
 ## 验证边界
 

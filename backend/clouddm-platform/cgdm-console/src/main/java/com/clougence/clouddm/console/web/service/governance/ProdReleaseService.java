@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -115,6 +115,19 @@ public interface ProdReleaseService {
     ProdReleaseDetailVO getDetail(String puid, long releaseId);
 
     /**
+     * Detail variant for the console page: {@code includeSql=false} omits SQL text from the
+     * response (polling), {@code includePreview=false} skips the execution-unit preview parse
+     * (first paint; the page loads previews lazily via {@link #getStmtUnits}).
+     */
+    ProdReleaseDetailVO getDetail(String puid, long releaseId, boolean includeSql, boolean includePreview);
+
+    /**
+     * Execution-unit view of one release statement: the durable plan when it exists, otherwise a
+     * (cached) preview for unit-managed statements, otherwise null.
+     */
+    com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionViewVO getStmtUnits(String puid, long releaseId, long stmtId);
+
+    /**
      * Return an entire release (APPROVING/APPROVED → RETURNED).
      * Deletes all stmt + schema rows (releases source tickets), cancels the approval
      * flow without triggering the handler dispatch, and records a RELEASE_RETURNED event.
@@ -140,9 +153,23 @@ public interface ProdReleaseService {
     void resubmitReleaseOpenCommand(String puid, String uid, ProdReleaseResubmitFO fo);
 
     /**
-     * Cancel (discard) a RETURNED release (RETURNED → CANCELLED).
-     * Terminal — no approval flow to cancel (already cancelled on return).
-     * Permission: primary account (uid == puid) or maintainer only; applicants use DingTalk.
+     * Console entry for cancelling a release:
+     * <ul>
+     *   <li>RETURNED → CANCELLED (legacy discard, no approval flow left; primary/maintainer only);</li>
+     *   <li>APPROVING / APPROVED and not yet executed → {@link #cancelReleaseWithApproval}
+     *       (creator / primary / maintainer; revokes the DingTalk flow when DBMS started it).</li>
+     * </ul>
+     * Once execution has started the release is no longer cancellable here — the change has
+     * already taken effect on production.
      */
-    void cancelRelease(String puid, String uid, boolean isMaintainer, long releaseId);
+    void cancelRelease(String puid, String uid, boolean isMaintainer, long releaseId, String reason);
+
+    /**
+     * User-facing open-command cancellation for releases whose approval flow was started by DBMS
+     * itself ({@code /releases/create-with-approval}): local termination PLUS a best-effort
+     * DingTalk {@code flows/cancel}. The inbound {@code /tickets/cancel} command is untouched
+     * (echo isolation: the external engine already revoked the flow on its side).
+     * Permission: release creator, primary account, or maintainer.
+     */
+    void cancelReleaseWithApproval(String puid, String uid, long releaseId, String reason);
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,8 +15,10 @@
  */
 package com.clougence.clouddm.console.web.component.governance;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -74,6 +76,14 @@ public class DmlBatchCompletionService {
     @org.springframework.context.annotation.Lazy
     @Resource
     private TicketSegmentService ticketSegmentService;
+    // @Lazy: the unit-model services live under component.execute.unit; the governance component
+    // only reaches them on the DML_BATCH failure trail (never during dispatch). Safe-side proxy.
+    @org.springframework.context.annotation.Lazy
+    @Resource
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService sqlExecutionStates;
+    @org.springframework.context.annotation.Lazy
+    @Resource
+    private com.clougence.clouddm.console.web.component.execute.unit.SqlUnitJobAdapter sqlUnitJobAdapter;
 
     /**
      * DmlBatchAsyncTask terminal hook (success / batch-failure-exhausted / UNRESOLVED window /
@@ -110,6 +120,11 @@ public class DmlBatchCompletionService {
             if (!advanced) {
                 return; // CAS skip: replayed hook / the sweep already judged this segment
             }
+            if (!success) {
+                seedRevisionBoundary(group, detail, summary);
+            } else {
+                settleSeededBoundary(group);
+            }
         } else {
             // carrier anomaly (a DML_BATCH segment cannot exist without a runtime) — defensive
             // direct group write so the ticket still aggregates instead of sticking forever
@@ -135,6 +150,103 @@ public class DmlBatchCompletionService {
             } else {
                 this.approvalStateService.completeExecution(ticket.getBizId());
             }
+        }
+    }
+
+    /**
+     * A DML_BATCH failure must leave a revision boundary behind. Segmented groups normally carry
+     * no execution-unit plan (the segment chain is the executor), so the detail API returned
+     * {@code execution = null} and the return → resubmit chain was unreachable. The seed writes
+     * what the runtime already proves: statements of SUCCESS segments are locked, the failed
+     * batch statement is FAILED, later statements stay PENDING — {@code view} then exposes the
+     * failed unit as {@code resumeFromUnitId}. Execution itself keeps using the segment chain.
+     * <p>
+     * Seeded for EVERY failure shape, including a batch that already committed rows and an
+     * UNKNOWN outcome: whether a revision is safe is a property of those runtime facts, not of
+     * the boundary's existence. The boundary makes {@code batchesDone}/{@code revision}/
+     * {@code resumeFromUnitId} visible so callers can tell "revision refused" apart from
+     * "boundary missing"; the revision itself is rejected with a typed error by the resubmit
+     * admission (synchronous) and the revision engine (async defense).
+     */
+    private void seedRevisionBoundary(DmTicketDbStmtDO group, String detail, Map<String, Object> summary) {
+        if (Integer.valueOf(2).equals(group.getExecutionModelVersion())) {
+            return; // already seeded (a resumed batch failed again) — the first boundary wins
+        }
+        List<TicketSegment> runtime = TicketSegment.parseRuntime(group.getExecSegments());
+        if (runtime == null) {
+            return;
+        }
+        Set<Integer> executed = new HashSet<>();
+        TicketSegment failed = null;
+        for (TicketSegment segment : runtime) {
+            if (segment == null) {
+                continue;
+            }
+            if (TicketSegment.STATUS_SUCCESS.equals(segment.getStatus())) {
+                addStatementOrders(segment, executed);
+            } else if (TicketSegment.STATUS_FAILED.equals(segment.getStatus())
+                && TicketSegment.TYPE_DML_BATCH.equals(segment.getType())) {
+                failed = segment;
+            }
+        }
+        if (failed == null || failed.getStmtIndex() == null) {
+            return;
+        }
+        try {
+            com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO plan
+                = this.sqlUnitJobAdapter.initialize(group, "SYSTEM");
+            this.sqlExecutionStates.seedSegmentedBatchFailure(plan.getId(), executed,
+                failed.getStmtIndex(), detail);
+            this.ticketDbStmtDal.stmtMapper().updateExecutionModelVersion(group.getId(), 2);
+            group.setExecutionModelVersion(2);
+        } catch (RuntimeException e) {
+            log.warn("[DmlBatchCompletion] revision-boundary seed failed for group {} (group FAILED kept, revision boundary unavailable)",
+                group.getId(), e);
+        }
+    }
+
+    /** A retried batch that later succeeded must not leave a stale FAILED boundary behind. */
+    private void settleSeededBoundary(DmTicketDbStmtDO group) {
+        if (!Integer.valueOf(2).equals(group.getExecutionModelVersion())) {
+            return;
+        }
+        List<TicketSegment> runtime = TicketSegment.parseRuntime(group.getExecSegments());
+        if (runtime == null) {
+            return;
+        }
+        Set<Integer> executed = new HashSet<>();
+        for (TicketSegment segment : runtime) {
+            if (segment != null && TicketSegment.STATUS_SUCCESS.equals(segment.getStatus())) {
+                addStatementOrders(segment, executed);
+            }
+        }
+        DmTicketDbStmtDO fresh = this.ticketDbStmtDal.stmtMapper().queryById(group.getId());
+        boolean finished = fresh != null && EXEC_STATUS_SUCCESS.equals(fresh.getExecStatus());
+        try {
+            com.clougence.clouddm.platform.dal.model.executionunit.DmSqlExecutionPlanDO plan
+                = this.sqlUnitJobAdapter.forGroup(group);
+            if (plan == null) {
+                return;
+            }
+            this.sqlExecutionStates.advanceSegmentedExecution(plan.getId(), executed, finished);
+        } catch (RuntimeException e) {
+            log.warn("[DmlBatchCompletion] seeded boundary advance failed for group {} (execution terminal kept)",
+                group.getId(), e);
+        }
+    }
+
+    private static void addStatementOrders(TicketSegment segment, Set<Integer> orders) {
+        if (TicketSegment.TYPE_AUTOEXEC.equals(segment.getType())) {
+            List<Integer> range = segment.getStmtRange();
+            if (range != null && range.size() >= 2) {
+                for (int order = range.get(0); order <= range.get(1); order++) {
+                    orders.add(order);
+                }
+            }
+            return;
+        }
+        if (segment.getStmtIndex() != null) {
+            orders.add(segment.getStmtIndex());
         }
     }
 }

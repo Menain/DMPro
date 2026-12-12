@@ -9,12 +9,23 @@
 // 只出单机版：
 //   docker buildx bake -f package/docker/docker-bake.hcl alone
 //
+// 只出单机版且只打 alone 包（跳过 console/sidecar 出包，构建时间显著缩短）：
+//   docker buildx bake -f package/docker/docker-bake.hcl alone \
+//     --set 'alone.args.PKG_TARGETS=alone'
+//
 // 跨架构构建（需要 registry 或 --load；tar 导出请用 package.sh --docker）：
 //   docker buildx bake -f package/docker/docker-bake.hcl --set '*.platform=linux/amd64'
 // ============================================================================
 
 variable "VERSION" {
   default = "local"
+}
+
+// 出包目标：all（默认）| alone | console | sidecar，也可用逗号列表。
+// 默认 all 时三个 target 共用同一个 builder 阶段，编译只跑一次；
+// 只构建单个 target 时用 --set '<target>.args.PKG_TARGETS=<svc>' 收窄范围。
+variable "PKG_TARGETS" {
+  default = "all"
 }
 
 variable "IMAGE_NAMESPACE" {
@@ -48,6 +59,7 @@ target "_common" {
     BUILDER_IMAGE     = "${BUILDER_IMAGE}"
     GRADLE_JVMARGS    = "${GRADLE_JVMARGS}"
     MIRROR_HOST       = "${MIRROR_HOST}"
+    PKG_TARGETS       = "${PKG_TARGETS}"
   }
 }
 

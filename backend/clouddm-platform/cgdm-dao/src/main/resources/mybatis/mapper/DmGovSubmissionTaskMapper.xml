@@ -95,7 +95,7 @@
         WHERE
             ticket_id = #{ticketId}
             AND
-            kind IN ('SUBMIT', 'RESUBMIT', 'RESUBMIT_OPEN')
+            kind IN ('SUBMIT', 'SUBMIT_FORCE', 'RESUBMIT', 'RESUBMIT_OPEN')
         ORDER BY id DESC
         LIMIT 1
     </select>
@@ -112,6 +112,20 @@
             id = #{id}
             AND
             (status = 'PENDING' OR (status = 'RUNNING' AND lease_until <![CDATA[ < ]]> NOW()))
+    </update>
+
+    <update id="cancel">
+        UPDATE
+            dm_gov_submission_task
+        SET
+            status        = 'FAILED',
+            error_message = #{error},
+            lease_until   = NULL,
+            gmt_modified  = NOW()
+        WHERE
+            id     = #{id}
+            AND
+            status IN ('PENDING', 'RUNNING')
     </update>
 
     <update id="finish">

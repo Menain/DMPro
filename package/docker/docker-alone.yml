@@ -10,6 +10,8 @@ services:
       - cgdm_alone_conf:/root/cgdm/alone/conf
       - cgdm_alone_logs:/root/cgdm/alone/logs
       - cgdm_alone_data:/root/cgdm/alone/data
+      # Anonymous read-only snapshots served by the public static host (nginx).
+      - ./data/public-release:/root/cgdm/alone/data/public-release
       - cgdm_mysql_data:/var/lib/mysql
     environment:
       APP_WEB_PORT: 8222

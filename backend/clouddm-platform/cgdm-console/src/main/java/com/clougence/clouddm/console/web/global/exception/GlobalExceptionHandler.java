@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,13 +20,16 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import org.springframework.context.support.DefaultMessageSourceResolvable;
+import org.springframework.http.HttpStatus;
 import org.springframework.validation.ObjectError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseBody;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import com.clougence.clouddm.api.common.exception.ConsoleRuntimeException;
 import com.clougence.clouddm.api.common.exception.DmErrorCode;
@@ -49,6 +52,28 @@ import lombok.extern.slf4j.Slf4j;
 @ControllerAdvice
 @Slf4j
 public class GlobalExceptionHandler {
+
+    /**
+     * Missing static resource / unmapped path. This is expected in initialization and upgrade
+     * mode: there are no business controllers yet, so liveness probes such as
+     * {@code GET /healthcheck} fall through to the static-resource handler. Keep it at DEBUG and
+     * out of Sentry so expected 404 probes do not flood the error log with stack traces, and let
+     * the response carry a real 404 status so probes can still tell "not ready" from "ready".
+     */
+    @ExceptionHandler(value = NoResourceFoundException.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    @ResponseBody
+    public ResWebData<?> handleNoResourceFound(NoResourceFoundException e) {
+        var attributes = RequestContextHolder.getRequestAttributes();
+        if (attributes instanceof ServletRequestAttributes servlet) {
+            var request = servlet.getRequest();
+            log.debug("[HttpRequest] resource not found, method={}, path={}", request.getMethod(),
+                RequestLogContext.text(request.getRequestURI()));
+        } else {
+            log.debug("[HttpRequest] resource not found, msg:{}", ExceptionUtils.getRootCauseMessage(e));
+        }
+        return ResWebDataUtils.buildError(String.valueOf(HttpStatus.NOT_FOUND.value()), e.getMessage());
+    }
 
     @ExceptionHandler(value = ThirdPartyApiException.class)
     @ResponseBody

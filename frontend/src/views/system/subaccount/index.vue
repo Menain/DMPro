@@ -94,6 +94,9 @@
                   <a v-if="myAuth.includes('RDP_USER_MANAGE')" @click="handleShowModifyAccount(row)">
                     {{ $t('xiu-gai') }}
                   </a>
+                  <a v-if="myAuth.includes('RDP_USER_MANAGE')" @click="handleShowResetAkSk(row)">
+                    {{ $t('zhong-zhi-aksk') }}
+                  </a>
                   <a v-if="myAuth.includes('RDP_USER_MANAGE')" @click="handleShowDeleteConfirm(row)">
                     {{ $t('shan-chu') }}
                   </a>
@@ -169,7 +172,12 @@
               <span>{{ isExternalAccount ? providerName(newAccountForm.bindType) : $t('ben-di-zhang-hao') }}</span>
             </div>
           </FormItem>
-          <FormItem :label="$t('yun-xu-shi-yong-ben-di-zhang-hao-deng-lu')" class="credential-allow-local-field" :label-width="190">
+          <FormItem
+            v-if="!isOidcAccount"
+            :label="$t('yun-xu-shi-yong-ben-di-zhang-hao-deng-lu')"
+            class="credential-allow-local-field"
+            :label-width="190"
+          >
             <i-switch v-model="newAccountForm.allowLocal" :disabled="!isExternalAccount" true-color="#52C41A" />
           </FormItem>
         </div>
@@ -291,8 +299,17 @@ export default {
     isExternalAccount() {
       return this.accountFormMode === 'edit' && this.newAccountForm.bindType && this.newAccountForm.bindType !== 'INTERNAL';
     },
+    isOidcAccount() {
+      return this.isExternalAccount && this.newAccountForm.bindType === 'OIDC';
+    },
     showLocalCredential() {
-      return !this.isExternalAccount || this.newAccountForm.allowLocal;
+      if (!this.isExternalAccount) {
+        return true;
+      }
+      if (this.isOidcAccount) {
+        return false;
+      }
+      return this.newAccountForm.allowLocal;
     },
     accountTableColumns() {
       return this.subAccountColumns;
@@ -610,6 +627,23 @@ export default {
     goBatchAuthorizationPage() {
       this.$router.push({ name: 'Management_Accounts_Batch_Authorization' });
     },
+    handleShowResetAkSk(row) {
+      this.$Modal.confirm({
+        title: this.$t('zhong-zhi-aksk'),
+        content: this.$t('zhong-zhi-aksk-que-ren'),
+        okText: this.$t('que-ding'),
+        cancelText: this.$t('qu-xiao'),
+        onOk: () => {
+          this.handleResetAkSk(row);
+        }
+      });
+    },
+    async handleResetAkSk(row) {
+      await this.$services.rdpUserManagerResetSubAccountAkSk({
+        data: { subAccountUid: row.uid },
+        msg: this.$t('zhong-zhi-aksk-cheng-gong')
+      });
+    },
     handleShowDeleteConfirm(subAccount) {
       this.$Modal.confirm({
         title: this.$t('que-ding-shan-chu-gai-zi-zhang-hao-ma'),
@@ -633,13 +667,15 @@ export default {
     handleShowModifyAccount(row) {
       this.accountFormMode = 'edit';
       this.originAccount = deepClone(row);
+      // OIDC 账号只允许走 OIDC 认证，本地登录开关与本地账号密码一律关闭。
+      const allowLocal = row.bindType === 'INTERNAL' || (row.bindType !== 'OIDC' && Boolean(row.allowLocal));
       this.newAccountForm = {
         ...deepClone(EMPTY_SUB_ACCOUNT),
         uid: row.uid,
         userName: row.username || '',
         account: row.account || '',
-        password: row.bindType === 'INTERNAL' || row.allowLocal ? PASSWORD_PLACEHOLDER : '',
-        confirmPassword: row.bindType === 'INTERNAL' || row.allowLocal ? PASSWORD_PLACEHOLDER : '',
+        password: row.bindType === 'INTERNAL' || allowLocal ? PASSWORD_PLACEHOLDER : '',
+        confirmPassword: row.bindType === 'INTERNAL' || allowLocal ? PASSWORD_PLACEHOLDER : '',
         roleId: row.roleId,
         phone: row.phone || '',
         email: row.email || '',
@@ -652,7 +688,7 @@ export default {
         mfaAccountType: row.mfaAccountType || '',
         bindType: row.bindType || 'INTERNAL',
         bindAccount: row.bindAccount || row.account || '',
-        allowLocal: row.bindType === 'INTERNAL' || !!row.allowLocal
+        allowLocal
       };
       this.originAccount = {
         ...this.originAccount,
@@ -661,7 +697,7 @@ export default {
         phone: row.phone || '',
         email: row.email || '',
         account: row.account || '',
-        allowLocal: row.bindType === 'INTERNAL' || !!row.allowLocal,
+        allowLocal,
         useMfa: !!row.useMfa,
         mfaStatus: row.mfaStatus || '',
         mfaAccountType: row.mfaAccountType || '',

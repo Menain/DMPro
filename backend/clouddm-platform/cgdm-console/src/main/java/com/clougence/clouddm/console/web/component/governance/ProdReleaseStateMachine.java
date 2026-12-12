@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,8 +20,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.springframework.context.ApplicationContext;
 import org.springframework.stereotype.Service;
 
+import com.clougence.clouddm.console.web.component.bridge.ReleasePublicLinkService;
 import com.clougence.clouddm.platform.dal.access.ProdReleaseDal;
 import com.clougence.clouddm.platform.dal.model.prodrelease.ProdReleaseStatus;
 
@@ -46,6 +48,10 @@ public class ProdReleaseStateMachine {
 
     @Resource
     private ProdReleaseDal prodReleaseDal;
+    // Resolved lazily at write time: the bridge service transitively depends back on this
+    // state machine, so a direct bean reference would close a startup dependency cycle.
+    @Resource
+    private ApplicationContext applicationContext;
 
     /**
      * Attempt a state transition with expected-source-set guard.
@@ -57,6 +63,13 @@ public class ProdReleaseStateMachine {
         if (affected > 0) {
             log.info("[ProdRelease] requestId={}, stage=status_write, releaseId={}, expectedFrom={}, to={}, affected={}",
                 org.slf4j.MDC.get("requestId"), releaseId, fromNames, to, affected);
+            // Every real status change owns a major state on the public read-only page.
+            ReleasePublicLinkService links = this.applicationContext
+                .getBeanProvider(ReleasePublicLinkService.class)
+                .getIfAvailable();
+            if (links != null) {
+                links.refreshSnapshotAfterCommit(releaseId);
+            }
         } else {
             log.warn("[ProdRelease] requestId={}, stage=status_rejected, releaseId={}, expectedFrom={}, to={}",
                 org.slf4j.MDC.get("requestId"), releaseId, fromNames, to);

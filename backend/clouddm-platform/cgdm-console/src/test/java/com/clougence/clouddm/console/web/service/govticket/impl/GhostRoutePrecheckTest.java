@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -241,7 +241,7 @@ public class GhostRoutePrecheckTest {
         when(namingDao.genApprovalBizId()).thenReturn("biz-test");
 
         SqlRowEstimator sqlRowEstimator = mock(SqlRowEstimator.class);
-        when(sqlRowEstimator.estimate(any(), any(), any(), any(), anyLong()))
+        when(sqlRowEstimator.estimateScripts(any(), any(), any(), any(), anyLong(), any(), anyInt(), anyLong(), any()))
             .thenReturn(SqlRowEstimator.EstimationResult.unknown());
 
         DmEnvParamService dmEnvParamService = mock(DmEnvParamService.class);

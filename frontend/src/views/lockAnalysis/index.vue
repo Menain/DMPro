@@ -313,13 +313,26 @@ export default {
       }
     }
   },
-  mounted() {
-    this.loadInstances();
+  async mounted() {
+    await this.loadInstances();
+    await this.applyOpsDefaults();
   },
   beforeUnmount() {
     this.stopAutoRefresh();
   },
   methods: {
+    async applyOpsDefaults() {
+      try {
+        const res = await this.$services.dmOpsDefaultsGet();
+        const defaults = res.data || {};
+        if (defaults.lockAnalysisDsId != null && this.instanceList.some((inst) => inst.dsId === defaults.lockAnalysisDsId)) {
+          this.selectedDsId = defaults.lockAnalysisDsId;
+          this.handleDsChange();
+        }
+      } catch (e) {
+        // Landing defaults are optional; keep the page's built-in behavior on failure.
+      }
+    },
     async loadInstances() {
       this.instanceLoading = true;
       try {

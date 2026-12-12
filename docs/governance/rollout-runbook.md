@@ -153,7 +153,7 @@ ORDER BY installed_rank;
 
 ### 3.2 发布单与源工单隔离（2026-11-14）
 
-- 发布单的任何操作都不再改动源工单与其数据库组的状态。原 `returnStmt` 无执行计划分支（把源工单置为 REVISION、数据库组置为 FAILED）已移除：有执行单元记录的语句只在发布单内退回修改；没有执行单元记录的语句不能退回，由管理员强制处理或取消发布单。唯一保留的写回是 VIA_RELEASE 生产 DML 工单在发布单全部成功后由 WAIT_RELEASE 写为 FINISHED。
+- 发布单的任何操作都不再改动源工单与其数据库组的状态。原 `returnStmt` 无执行计划分支（把源工单置为 REVISION、数据库组置为 FAILED）已移除：有执行单元记录的语句只在发布单内退回修改；没有执行单元记录的语句不能退回，由管理员强制处理或取消发布单。唯一保留的写回是 PROD_DML 生产工单（DIRECT 自动单工单发布、VIA_RELEASE 台账合并两条路径）在发布单全部成功后由 WAIT_RELEASE 写为 FINISHED。
 - 执行完毕（FINISHED）的治理工单与发布单审批单状态锁定：`ApprovalStateServiceImpl.updateApprovalStatus` 拒绝把 `DM_CHANGE` / `DM_PROD_RELEASE` 审批单从 FINISHED 改为任何其他状态（`GOV_TICKET_FINISHED_LOCKED`），对所有调用路径生效。
 - 历史上被发布单退回误置为 REVISION 的预发工单，可由管理员在工单详情页使用"强制完成工单"恢复为已完成（只处理工单自身的数据库组，允许语句已合并到发布单）。
 
@@ -170,7 +170,9 @@ ORDER BY installed_rank;
 
 ### 3.4 预发按生产对齐 SQL（2026-11-22）
 
-结构巡检（`/system/schemaPatrol`）逐表比对库映射两侧的实时结构，并在巡检详情页提供「生成对齐 SQL」：所有方向固定为 **预发按生产对齐**，脚本在预发执行后预发结构与生产完全一致，作为上线前提。
+表结构巡检（`/manager/schemaPatrol`）的「PRE ↔ PROD」Tab 逐表比对 `dm_db_pair` 两侧的实时结构，并在巡检详情页提供「生成对齐 SQL」：所有方向固定为 **预发按生产对齐**，脚本在预发执行后预发结构与生产完全一致，作为上线前提。「PROD ↔ POC」Tab 比对 `dm_poc_sync_binding` 两侧结构，对齐方向为 **POC 按生产对齐**；两个 Tab 的数据、立即巡检与对齐 SQL 相互独立。
+
+自动巡检每周一次，统一在**周日 22:00** 启动：先执行 PRE↔PROD，确认该轮不再运行后再执行 PROD↔POC；两个巡检的库/表级进度日志写入 `patrol.log`。
 
 接口 `POST /api/entry/govPatrol/alignSql`（`GOV_DB_PAIR_MANAGE`），入参 `{"runId": 1, "pairId": null}`（`pairId` 为空表示整轮巡检的全部库映射），返回整段脚本、涉及表数与无法自动生成 DDL 的表清单。
 
@@ -178,11 +180,11 @@ ORDER BY installed_rank;
 |---|---|
 | 仅生产有（`ONLY_PROD`） | `CREATE TABLE`：列（按生产顺序）、主键、唯一键、索引、外键、表选项（ENGINE/CHARSET/COLLATE/COMMENT） |
 | 仅预发有（`ONLY_PRE`） | `DROP TABLE IF EXISTS` |
-| 结构不一致（`MISMATCH`） | 有序 `ALTER TABLE`：DROP FOREIGN KEY → DROP INDEX → DROP PRIMARY KEY → DROP COLUMN → ADD/MODIFY COLUMN（按生产顺序，带 `FIRST`/`AFTER`）→ ADD PRIMARY KEY → ADD UNIQUE/INDEX → ADD CONSTRAINT → 表选项 |
+| 结构不一致（`MISMATCH`） | 有序 `ALTER TABLE`：DROP FOREIGN KEY → DROP INDEX → DROP PRIMARY KEY → DROP COLUMN → ADD/MODIFY COLUMN（不带 `FIRST`/`AFTER`，物理列顺序不算差异）→ ADD PRIMARY KEY → ADD UNIQUE/INDEX → ADD CONSTRAINT → 表选项 |
 
 语句整体顺序为 CREATE → ALTER → DROP，便于在有外键引用时自上而下执行。DDL 在巡检采集两侧 `RdbTable` 快照时同步生成并落库（`dm_gov_schema_patrol_item.ddl_sql`），因此脚本与巡检报告展示的差异始终同源；旧巡检记录没有该列值，需要重新执行一次巡检。
 
-不支持自动生成的场景（脚本中跳过并计入 `unsupportedCount`，由 DBA 手工处理）：非 MySQL 族数据源（缺少 `COLUMN_TYPE`）、含生成列（`GENERATED`）的表。分区、触发器、视图、存储过程不在巡检比对范围内。
+不支持自动生成的场景（脚本中跳过并计入 `unsupportedCount`，由 DBA 手工处理）：非 MySQL 族数据源（缺少 `COLUMN_TYPE`）、含真实生成列（`VIRTUAL GENERATED` / `STORED GENERATED`）的表。`unsupportedTables` 中的每一项都带具体原因，如 `17:t_user (generated column calc: expression not captured by the snapshot)`；落库的 `ddl_sql` 写为 `-- [UNSUPPORTED] ...` 注释行，不会当作可执行 SQL。分区、触发器、视图、存储过程不在巡检比对范围内。
 
 #### 3.4.1 单表结构读取补全主键/索引（2026-12-01）
 
@@ -190,9 +192,78 @@ ORDER BY installed_rank;
 
 根因在插件层 `AbstractMetadataProvider.loadSelectObject`（`dsc-common`）：它只查询列并 `setColumns`，未填充主键、唯一键、索引、外键，导致巡检 `fetchTable` 拿到的 `RdbTable.getPrimaryKey()` 恒为 `null`。现改为与 `loadTables` 相同：构造 `RdbTableUtilsInfo`，补齐 `fetchTableColumns` / `fetchPrimaryUnique` / `fetchForeignKeys` / `fetchIndexes` / `fetchTablePartition` / `fetchTableConstraints` 后经 `RdbTableUtils.fillRdbTable` 统一填充，返回完整表结构。
 
-影响面：`realTimeFetchSelectObject` 的全部调用方（结构巡检、发布前置 schema 校验、schema 快照、发布结构 diff、控制台表结构展示）拿到的表结构从此包含键信息；StarRocks/Doris 自行覆盖了 `loadSelectObject`，行为不变。修复后**需重新执行一次巡检**，让 `ddl_sql` 按完整结构重新生成。回归用例：`AbstractMetadataProviderLoadSelectObjectTest`。
+影响面：`realTimeFetchSelectObject` 的全部调用方（表结构巡检、发布前置 schema 校验、schema 快照、发布结构 diff、控制台表结构展示）拿到的表结构从此包含键信息；StarRocks/Doris 自行覆盖了 `loadSelectObject`，行为不变。修复后**需重新执行一次巡检**，让 `ddl_sql` 按完整结构重新生成。回归用例：`AbstractMetadataProviderLoadSelectObjectTest`。
 
 同一轮修复还处理了 MySQL 8 函数索引（functional key part）：`INFORMATION_SCHEMA.STATISTICS.COLUMN_NAME` 为 `NULL` 时，旧代码会把它作为 `HashMap` 的 key 序列化成 JSON，抛 `JsonMappingException: Null key for a Map not allowed in JSON`，导致整表结构读取失败。现在 `MyMetaProviderUtils.mapToUkExt` / `convertIndex` 跳过此类 key part（函数索引无法用列名表达），其余列与索引正常返回；因此含函数索引的表，生成的对齐 SQL 不包含该函数索引，需 DBA 手工补建。
+
+#### 3.4.2 BIT / BINARY 默认值渲染（2026-12-05）
+
+`ONLY_PROD` / `MISMATCH` 生成的 DDL 曾把 BIT 列的默认值按普通字符串加引号。MySQL 适配器把 BIT 默认值存成 `0x..`（`MyMetaProviderUtils.parseDefault`），旧代码统一 `quote()` 后输出 `DEFAULT '0x00'`，执行报 `Invalid default value for '<column>'`（1067），整段对齐脚本无法落地。
+
+现在 `SchemaAlignSqlBuilder.defaultClause` 按列类型区分：
+
+- `bit(n)` 且默认值为 `0x..`：转成位字面量并去掉前导零，如 `0x00 → b'0'`、`0x05 → b'101'`；
+- `binary` / `varbinary` 且默认值为 `0x..`：按十六进制字面量输出（`DEFAULT 0x00AB`），不再加引号；
+- 其他类型维持原有字符串字面量 / 函数默认值处理。
+
+`DEFAULT NULL`、列级 `CHARACTER SET`/`COLLATE` 与表结构语义一致，不构成执行失败，保持不变。已落库的 `ddl_sql` 是巡检时生成的快照，修复后**需重新执行一次巡检**才能拿到可执行的脚本。回归用例：`SchemaAlignSqlBuilderTest`（BIT 默认值、二进制默认值）。
+
+#### 3.4.3 DEFAULT_GENERATED 被误判为生成列（2026-12-06）
+
+现象：含有 `DEFAULT CURRENT_TIMESTAMP` / `ON UPDATE CURRENT_TIMESTAMP` 的表，巡检详情和「生成对齐 SQL」都拿不到 DDL，脚本里被计入 `unsupportedCount`。
+
+根因：MySQL 8 的 `INFORMATION_SCHEMA.COLUMNS.EXTRA` 会把表达式默认值标记为 `DEFAULT_GENERATED`（例如 `create_time` 是 `DEFAULT_GENERATED`，`update_time` 是 `DEFAULT_GENERATED on update CURRENT_TIMESTAMP`）。`MyMetaProviderUtils.convertColumn` 用 `extra.contains("GENERATED")` 判定生成列，把这类普通时间列也标成 `GENERATED=true`；`SchemaAlignSqlBuilder` 对含生成列的表整表返回 `null`，因此不会生成对齐 SQL。
+
+修复：只把 `VIRTUAL GENERATED` / `STORED GENERATED` 识别为生成列，`DEFAULT_GENERATED` 不再影响 `GENERATED` 属性。影响 MySQL 族数据源（MySQL / Doris / StarRocks 等继承同一 provider 的方言）；修复后需重新执行一次巡检，让 `ddl_sql` 重新生成。回归用例：`MyMetaProviderUtilsGeneratedColumnTest`。
+
+#### 3.4.4 忽略物理列顺序、unsupportedTables 带原因（2026-12-06）
+
+**物理列顺序不再算结构差异。** 之前 `SchemaFingerprintUtils` 把列的物理位置（`position`）算进 BLOCK 级指纹，并按位置排序输出列，导致两侧列集合、类型完全一致、只是建表时列顺序不同的表被判定为 `MISMATCH`；对齐脚本为了“对齐顺序”会输出 `MODIFY COLUMN ... AFTER ...`，对一张已有列顺序不同的表等于整表重写，风险远大于收益。现在：
+
+- 指纹与 `schema_json` 按列名排序，且不再包含物理位置；两侧只是列顺序不同时判定为一致，不再产出巡检差异。
+- `SchemaAlignSqlBuilder` 的 `ADD COLUMN` / `MODIFY COLUMN` 不再输出 `FIRST` / `AFTER`：`ADD` 追加在表尾，`MODIFY` 保持原位置。纯顺序差异不会生成任何 SQL（`buildMismatch` 返回 `null`，且不产生 unsupported 原因）。
+
+**升级注意**：`dm_prod_release_stmt_schema.fingerprint` / `schema_json` 是在工单提交时采集的。升级前创建、升级时仍在流程中的发布单，其快照是用旧算法（含列位置、按位置排序）计算的，与升级后的实时指纹对不上，发布前置校验会报 `pre-before fingerprint ... / production fingerprint ...` 的 BLOCK。处理方式：升级窗口内先完成或作废存量发布单；必须保留时重新采集该工单的 pre-before 快照。新采集的快照与新算法一致，无需额外迁移。`dm_gov_schema_patrol_item` / `dm_poc_patrol_item` / `dm_gov_schema_archive_item` 只展示指纹或现场重算，不跨轮次比较，无此问题。
+
+回归用例：`SchemaFingerprintUtilsTest#fingerprint_physicalColumnOrderIgnored`、`SchemaAlignSqlBuilderTest#mismatch_reorderOnly_producesNoSql`。
+
+**unsupportedTables 带原因。** 无法自动生成 DDL 的表，原因随清单返回，不再只有表名：缺少 `COLUMN_TYPE`（非 MySQL 族）、`PROD` 快照缺失、生成列（带列名）、构建异常。落库的 `ddl_sql` 为 `-- [UNSUPPORTED] <原因>`，整段脚本里以注释形式出现，跳过该表且不会被误执行；`getAlignSqlItem` 返回的单表 `alignSql` 同样是该注释行。回归用例：`SchemaAlignSqlBuilderTest#onlyProd_generatedColumn_reportsReason`。
+
+#### 3.4.5 PostgreSQL 支持现状与 schema 维度（2026-12-06）
+
+结构治理的指纹、快照、结构 diff 与对齐 SQL 均已支持 PostgreSQL 族：
+
+- **命名空间**：MySQL 的浏览层级是 `[Env, Instance, Schema]`，PostgreSQL 是 `[Env, Instance, Catalog, Schema]`。`SchemaLevels.param` 统一构造 levels 参数，仅当数据源类型声明了第 4 层时才追加 schema，否则保持原来的 3 层，MySQL 行为不变。`dm_db_pair` / `dm_poc_sync_binding` 新增 `pre/prod_schema_name`、`source/target_schema_name`（空串表示未指定），巡检和 POC 巡检按映射上配置的 schema 取表；唯一键仍为库级，一个映射只携带一个 schema，避免按 `ds + db` 查找映射时出现二义性。
+- **方言与能力拆分**：`SchemaDialectSupport` 明确区分「能比对」和「能生成 DDL」：
+  - MySQL 族与 PostgreSQL 族（PostgreSQL / PolarDBPg / KingbaseESPostgreSQL / GaussDB / GaussDBForOpenGauss / Greenplum / Cloudberry / CockroachDB / Redshift / Hologres）支持 schema 指纹、快照与对齐 SQL；
+  - 两种族使用各自的构建器：MySQL 走 `SchemaAlignSqlBuilder`，PostgreSQL 走 `SchemaAlignSqlBuilderPg`；两侧族不同（如 PRE MySQL / PROD PG）或落到其他方言时，生成 `-- [UNSUPPORTED] ...` 并带原因；
+  - 其他方言（Oracle / SQLServer / Dameng 等）在快照与发布前置校验中继续显式 `FAILED` / `UNVERIFIABLE`，不静默放行。
+- **PG 指纹字段**：`SchemaFingerprintUtils` 新增方言重载，`mysqlFamily=false` 时读取 PG 插件真正写入的属性：
+  - 表：`relpersistence`（普通 / UNLOGGED）、分区标记（`PARTITION_TYPE`，来自 `pg_class.relispartition`）；
+  - 列：`DATA_TYPE` / `COLUMN_TYPE`、带修饰符的完整类型（`FULL_COLUMN_TYPE`，来自 `format_type(atttypid, atttypmod)`）、identity（`VIRTUAL_TYPE` / `START` / `INCREMENT` / `MIN` / `MAX` / `CACHE` / `LOOP`）、生成列表达式（`VIRTUAL_TYPE_EXPRESSION`）、列排序规则（`COLUMN_SORT_RULES`）；
+  - 索引 / 约束：索引方法（`INDEX_TYPE`，btree/hash/gin…）、排序方向、opclass、前缀长度、NULLS FIRST/LAST、部分索引谓词（`INDEX_WHERE`）、INCLUDE 列（`INDEX_INCLUDE`，PG 11+）、唯一约束的 DEFERRABLE / INITIALLY、PK 排序与 DEFERRABLE、外键 `MATCH OPTION`；
+  - 注释仍为 WARN 级，不进指纹。无参重载保持 MySQL 文档逐字节不变，存量 MySQL 快照不受影响。
+- **gh-ost 仅 MySQL**：`ReleaseUnitRouteService.decideGhost` 先判断方言，非 MySQL 族一律走 DIRECT，不再对 PostgreSQL 探测或路由 gh-ost。
+- **gh-ost 表规模信号（2026-12-06 修复）**：路由探测仍以 `information_schema.TABLES` 为基础，但 MySQL 8 会按 `information_schema_stats_expiry`（默认 1 天）缓存这组统计，InnoDB 抽样估计在小表上也可能严重滞后——实测 3503 行的表 `TABLE_ROWS=3`，导致行阈值永不触发。现在同一探测会话里追加一次 `mysql.innodb_table_stats`（`SUM(n_rows)`，页数 × 16384 折算 data/index 字节），两路取较大值；该查询失败（账号无 `mysql.*` 权限、非 InnoDB 表等）只记 debug 日志并沿用 `information_schema` 读数，不影响路由与预检。仍需精确值时执行 `ANALYZE TABLE` 刷新统计。
+- **PG DML 行数估算（2026-12-06 修复）**：`PgExplainPlanSpi` 之前把 UPDATE/DELETE 排除在 `supportByQueryType` 之外，PG 纯 DML 工单恒为 `rowsEstimated=false`（`pg_class.reltuples=-1` 时回退信号也不可用），分批/行阈值都无法判定。PG 的 EXPLAIN 只生成计划不执行语句，因此现在允许 UPDATE/DELETE：计划顶部的 `ModifyTable` 节点对纯 DML 显示 `rows=0`，真正的估算在下方扫描节点，解析时会按 `Seq Scan on <表>` / `Update on <表>` 中的表名标注节点，由估算器按路径尾段匹配取扫描节点行数；INSERT/MERGE 仍不估算（计划不带写入行数，强行取会得到错误的 0）。
+- **PG 分批的 schema 命名空间（2026-12-06 修复）**：形态门禁里 `RewriteContext.schemaName` 之前两处都传了库名。MySQL 的 schema 就是库，没问题；PG 的库是 Catalog、语句前缀是 Schema，于是 `UPDATE public.t ...` 与 `redbear-chatbi` 比较必然不等，被判 `DML_BATCH_SCHEMA_MISMATCH`（拒绝结果里 statementType/tableName/hasWhere 全为 null，容易误读成解析失败）。现在统一由 `DmlBatchService.shapeSchema` 解析：PG 优先用映射的 `pre/prod_schema_name`，未配置时回退 PG 默认 `public`；MySQL 仍用库名。工单侧（`GovTicketV2ServiceImpl`）与发布侧（`ReleaseUnitRouteService`）都走这一处；键探测仍按语句自身的前缀（无前缀时 `current_schema()`），与分批会话的 search_path 解析一致。schema 不符时返回的拒绝结构现在也带上已解析出的 `statementType`/`schemaName`/`tableName`/`hasWhere`，便于区分「形态不支持」与「前缀不匹配」。
+- **发布链路**：工单侧 schema 快照直接取映射的 `pre_schema_name`（`dm_ticket_db_stmt` 已带 `pairId`，不需要额外列）；发布侧 `dm_prod_release_stmt` 新增 `prod_schema_name`，合并 / 退回重提时从映射带出；快照采集与结构 diff 都通过 `SchemaLevels.param` 构造 `[env, ds, db, schema]`。MySQL 映射的 schema 为空，构造出的仍是原来的三层参数。PostgreSQL 映射未配置 schema 时，快照写 `FAILED`、发布校验返回 `UNVERIFIABLE`，不会静默放行。
+- **执行落库（2026-12-06 修复）**：工单/发布单在 worker 建会话时，`RdbSessionFactory` 会把 levels 解析出的 `rdbCatalog` / `rdbSchema` 覆盖到数据源配置（PG 的 `defaultCatalog`/`defaultSchema`、MySQL 的 `defaultSchema`）再建连。此前 worker 直接用数据源自身的默认库，PG 工单里 `public` 只是 schema，语句会落到数据源默认库 `postgres` 而不是映射的 `pre_db_name` / `prod_db_name`；生产重放同样会落错库。交互查询本来就带这个覆盖，修复后工单执行与交互查询一致。
+- **插件版本兼容**：`pg_class.relispartition` 与 `pg_index.indnkeyatts` 都是 PG 10 / 11 才有的列。插件按服务器版本分支：`relispartition` 在 PG < 10 上以 `FALSE AS relispartition` 替代；`indnkeyatts` 在 PG < 11 上以 `indnatts` 替代（所有列视为 key 列，INCLUDE 语义退化为普通索引列）。Greenplum / openGauss 等基于 9.x 的族因此仍可正常取元数据。
+- **仍未覆盖**：SUBSTRING / 前缀索引（PG 约束与索引都不还原）；表持久性变更（permanent ↔ unlogged）与 identity / 生成列定义变更需手工迁移；分区父表与分区子表都拒绝生成 DDL（分区键/策略不在当前快照中）；`serial` / 显式 `nextval(...)` 默认值按原表达式输出，但序列本身不由对齐脚本创建，目标库需预先存在对应序列；标识符大小写按插件返回值原样比较（同一实例两侧一致，不额外折叠）。部分唯一索引、表达式唯一索引以及带列级 opclass / 排序的唯一索引不再拒绝，改为生成 `CREATE UNIQUE INDEX`（`UNIQUE (...)` 表约束语法本身无法表达这些选项）。
+
+回归用例：`SchemaDialectSupportTest`、`SchemaFingerprintUtilsTest`（PG identity / generated / collation / 索引方法 / 完整类型 / 部分索引 / INCLUDE / 注释分级）、`SchemaSnapshotServiceImplTest`、`ReleaseSchemaDiffServiceImplTest`、`SchemaAlignSqlBuilderPgTest`（类型还原 / identity / 生成列 / 表达式与部分索引 / 部分与表达式唯一索引 / INCLUDE / PK DEFERRABLE / 分区拒绝 / ALTER 流程）。
+
+#### 3.4.6 PostgreSQL 对齐 SQL 生成器（2026-12-06）
+
+`SchemaAlignSqlBuilderPg` 与 MySQL 构建器保持同样的三种差异语义：`ONLY_PRE` → `DROP TABLE IF EXISTS`，`ONLY_PROD` → `CREATE TABLE`，`MISMATCH` → 一组 `ALTER TABLE`。执行方向不变：PRE↔PROD 在预发执行（使用 `pre_schema_name`），PROD↔POC 在 POC 执行（使用绑定的 `target_schema_name`）。
+
+- **类型还原**：PG 插件优先用 `format_type(atttypid, atttypmod)` 取带修饰符的完整类型（`FULL_COLUMN_TYPE`，包含数组元素修饰符）；旧快照没有该属性时，回退到 `format_type(type, NULL)` + `character_maximum_length` / `numeric_precision` / `numeric_scale` / `datetime_precision` 还原 `varchar(n)`、`numeric(p,s)`、`timestamp(n) [with|without time zone]`、`time(n)`、`bit(n)`；回退路径遇到数组修饰符直接拒绝，避免把 `varchar(10)[]` 静默放宽成 `varchar[]`。
+- **列定义**：`NOT NULL` / `DEFAULT`（PG 原始表达式，不重新加引号）、identity（`GENERATED ALWAYS/BY DEFAULT AS IDENTITY`，带 increment/min/max/start/cache/cycle）、生成列（`GENERATED ALWAYS AS (expr) STORED`）、`COLLATE`。
+- **约束与索引**：可由表约束表达的 PK / UK 用 `CONSTRAINT ... PRIMARY KEY/UNIQUE`，PK 读 `PK_CONSTRAINT_DELAY` / `PK_CONSTRAINT_INITIAL`、UK 读索引对应属性输出 `DEFERRABLE [INITIALLY ...]`；外键带 `MATCH FULL/PARTIAL`、`ON DELETE/UPDATE`，默认 `NO ACTION` 不重复输出；普通索引用 `CREATE INDEX ... USING <method> (...)`，列上按快照输出 `COLLATE`、opclass、`ASC/DESC`、`NULLS FIRST/LAST`；部分索引追加 `WHERE <predicate>`；表达式列（`pg_get_indexdef` 给出的非标识符文本）原样输出，普通标识符加双引号；PK / UK / 索引的 INCLUDE 非键列输出为 `INCLUDE (...)`（PG 11+ 语法，列名排序后输出）。带部分谓词、表达式列或列级 opclass / 排序的唯一索引用 `CREATE UNIQUE INDEX ... WHERE ...` 生成（不再拒绝，`MISMATCH` 时按 `DROP CONSTRAINT` / `DROP INDEX` 选对删除形式）。
+- **注释**：PG 没有列内联 COMMENT，统一追加 `COMMENT ON TABLE/COLUMN ... IS ...`。
+- **差异化 ALTER**：类型变化用 `ALTER COLUMN ... TYPE`（不丢数据），默认值用 `SET/DROP DEFAULT`，空值约束用 `SET/DROP NOT NULL`；生成列/identity 定义变化、表持久性（relpersistence）变化、分区父表/子表、无法还原的结构直接返回 `null` 并给出原因，不会用 DROP/ADD 列的方式静默丢数据。
+- **归档**：`dm_gov_schema_archive_item.ddl_sql` 对 PG 生产结构也落 `CREATE TABLE` 文本（带映射的 prod schema）；其他不支持的方言仍只落 JSON。
 
 ---
 

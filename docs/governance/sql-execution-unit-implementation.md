@@ -4,7 +4,28 @@
 
 ## 执行和修订规则
 
-新提交的 MySQL 普通治理组使用模型 2。每条普通 SQL、每段完整显式事务分别形成一个执行单位；平台不再默认把此类生产 DML 整单包进事务。事务内部逐句执行并记录结果。历史记录模型为空时继续原链，专用 GHOST/DML_BATCH 路由保留原执行器；显式事务不能跨专用路由。
+新提交的 MySQL、PostgreSQL 普通治理组使用模型 2。每条普通 SQL、每段完整显式事务分别形成一个执行单位；平台不再默认把此类生产 DML 整单包进事务。事务内部逐句执行并记录结果。历史记录模型为空时继续原链，专用 GHOST/DML_BATCH 路由保留原执行器；显式事务不能跨专用路由。
+
+分段组（预检结果 `segments` 非空，即 GHOST / DML_BATCH 路由）提交时按设计不进入模型 2：`dm_ticket_db_stmt.execution_model_version` 保持为空，接口不返回 `execution` 执行单位边界；其边界载体是分段计划与运行时分段记录。工单详情对这类组不得显示“使用旧执行链，未保存可恢复的执行单位边界”“执行单位不可用”等模型空值兜底提示；也不再把“已执行/未执行”整块隐藏。
+
+分段只改变执行过程，不改变一条 SQL 作为执行单位的归属。工单详情把分段计划**只读投影**成执行单位视图：每个分段一条单位（AUTOEXEC 分段含其区间内全部语句），状态取分段的 `PENDING/EXECUTING/SUCCESS/FAILED`，路由分段的 `result.route` 标明 GHOST / DML_BATCH 与行数，已执行/未执行按 `SUCCESS` 前缀划分；该投影不参与派发、修订、核实或尝试，执行与失败恢复语义仍由分段链承担。发布单侧语句在 `executesByUnit` 成立时本就按模型 2 执行，因此发布单能看到同一 SQL 的单位进度；两侧单位视图的含义保持一致。
+
+**DML_BATCH 失败后的修订边界**：分批段终态为失败时，控制台按运行时分段补齐一份执行计划并把组锁存为模型 2——已 `SUCCESS` 分段覆盖的语句标 `SUCCESS`，失败分批语句标 `FAILED` 并带分批错误，其后语句保持 `PENDING`；失败单位即 `resumeFromUnitId`，工单详情因此返回 `execution`（`revision`、单位状态与边界）。该边界在**所有失败形态**下都补齐，包括已提交部分批次和结果未知的场景：能否修订取决于运行时事实，而不是边界是否存在，否则调用方无法区分"修订被拒"与"缺边界"。执行仍由分段链承担：重提时只对替换后缀重新预检，预检产生的分段/路由提示按已锁定语句数平移到全文 `exec_order` 域，派发只覆盖失败语句及后缀，成功前缀永不重放。分批重试后续跑成功时同步推进该边界；若成功段落后仍有后续分段，计划保持 `PENDING`，整组成功时计划置 `SUCCESS`。
+
+安全限制：失败分批已提交过批次（`batchesDone > 0`）时拒绝直接修订（`GOV_TICKET_V2_DML_BATCH_REVISION_UNSAFE`），因为整条语句重跑会重复执行已提交行；结果未知（`unresolvedIntent`）时仍要求先通过 `retryGroup` 携带 `dmlBatchResolution` 人工裁决（`GOV_TICKET_V2_DML_BATCH_RESOLUTION_REQUIRED`）。拒绝在重提受理阶段（`GovSubmissionService.acceptRevision`）同步返回，早于模型 2 校验，因此即使用户拿不到执行计划也不会退化成泛化的执行状态错误；异步修订引擎会再次校验同样的运行时事实作为兜底。这两类分组沿用重试/裁决路径，不进入单位修订。
+
+**预检可执行性**：行数估算的 EXPLAIN 被数据库明确拒绝（列/表不存在、语法错误、歧义列等）时，预检直接 `PRECHECK_FAILED`（`GOV_TICKET_V2_STATEMENT_NOT_EXECUTABLE`，带语句序号与数据库错误），不再把“估算不可得”回退成按表规模判定并路由到执行阶段。超时、方言不支持、权限或连接类 EXPLAIN 失败仍按原降级契约处理，不阻塞提交。
+
+旧执行链组（其他数据库，或升级前已提交、`execution_model_version` 为空的 MySQL/PG 历史组，也没有被 DML_BATCH 分段）同样按预检语句回填只读单位，保证各数据库的工单都以“最小执行单元”展示：
+
+- `SUCCESS`：整组跑完，全部单位 `SUCCESS`；
+- `FAILED`：旧链按 `exec_order` 顺序执行且首次失败即停。`sqlFailures` 里失败的 `executeOrder` 对应单位标 `FAILED` 并带任务级错误；首个失败之前、且自身不在失败列表里的语句标 `SUCCESS`；首个失败之后的语句标 `PENDING`。没有任何带 `executeOrder` 的失败任务（如会话/打包阶段失败）时全部标 `PENDING`。这是保守推断，不猜测失败之后可能被重试过的后缀；
+- `PENDING`：尚未派发，全部 `PENDING`；
+- `EXECUTING`：真实执行前缀只有 Worker 知道，保留“旧执行链”提示，不做推断。
+
+失败单元的 SQL 与原因只出现在单位视图里，原「序号 + 失败原因 + SQL」的重复块在投影存在时不再渲染。
+
+只读工单视图（存在 `FAILED/UNKNOWN` 单位时）把失败单位单独放进「执行失败」区，已执行/未执行两区不再混入报错语句，与发布单的三区展示一致；可编辑的修订态不分区，失败单位必须留在“未执行”可编辑区，否则无法退回修改。
 
 成功单位不再派发，不能修改或删除。退回后编辑失败单位及后续未执行内容，成功前缀由服务器合并。事务失败且确认整段回滚时，整个失败事务可改。执行计划、修订、尝试、核实记录独立于可删除的 autoexec 任务保存。
 
@@ -34,13 +55,16 @@ PRE 与 PROD 分别保存执行事实。台账及发布快照保留完整最终 
     "groupId": 456,
     "expectedRevision": 2,
     "resumeFromUnitId": "服务端返回的单位ID",
-    "replacementSql": "失败单位及未执行后缀"
+    "replacementSql": "失败单位及未执行后缀",
+    "replacementUnits": ["失败单位及未执行后缀"]
   }],
   "reason": "已核对数据库状态并修正 SQL"
 }
 ```
 
 旧工单仍使用 groups[].sqlContent。新模型缺少版本或边界时明确拒绝。不要向新模型接口重复提交页面展示的完整 SQL。
+
+`replacementUnits` 必须显式提交，且拼回后与 `replacementSql` 完全一致。`replacementSql` 非空而缺少该字段时服务端直接拒绝（`GOV_REVISION_UNITS_REQUIRED`），不会再把缺失当成"整组剩余语句无需执行"。只有确认剩余语句全部放弃时才显式传空数组 `[]`，此时组被移除并记录 `WHOLE_GROUP_REMOVED`。
 
 工单语句详情、发布单明细中 `execution` 返回 planId、revision、executionScope、status、activeAttemptId、lockedSql、editableSql、resumeFromUnitId、units、attempts、revisions、verifications。units[].unit 为冻结计划，units[].result 为本次状态，包含事务内部逐句结果及错误。错误使用既有脱敏逻辑。
 
@@ -71,7 +95,17 @@ PRE 与 PROD 分别保存执行事实。台账及发布快照保留完整最终 
 - 事务结束后（已 COMMIT）再读会话函数仍拒绝，跨单元没有会话保证。
 - `SET`（含 `SET NAMES`/`SET SESSION`/`autocommit`）、`USE`、`LOCK TABLES`、`CREATE/DROP TEMPORARY TABLE`、`@var` 读写、`SQL_CALC_FOUND_ROWS`、`@@local/global` 一律拒绝，即使写在事务里：这些改的是连接级状态，Worker 在单元开始时会 `setAutoCommit(true)`，临时表与库切换也无法跨单元保持。前导 `SET @x = <字面量>` 仍由会话声明展开器改写成字面量，不属于本档。
 
-Console、Worker、SDK、MySQL SQL 插件和前端需配套升级。新 RPC 与旧派发协议隔离；旧 Worker 不会按全文执行模型 2。新增 migration 创建执行计划、版本、尝试、核实表，历史 migration 保持不变。
+PostgreSQL 由独立的 `PgExecutionUnitPlanner` 规划，不复用 MySQL 的规则：
+
+- PG 的 DDL 可回滚，因此事务单元内允许 DDL 与 DML/SELECT 混合；`BEGIN [WORK|TRANSACTION]`、`START TRANSACTION`（含 `ISOLATION LEVEL`、`READ [ONLY|WRITE]` 等模式）开启事务，`COMMIT|END`、`ROLLBACK|ABORT` 结束事务。
+- 嵌套、不闭合、孤立结束、`COMMIT AND CHAIN`、保存点（`SAVEPOINT`/`RELEASE`）、`PREPARE TRANSACTION` 两阶段提交明确拒绝。
+- 事务单元内禁止 `VACUUM`、所有带 `CONCURRENTLY` 的语句以及 `CREATE/ALTER/DROP DATABASE`、`CREATE/ALTER/DROP TABLESPACE`：PG 本身就不允许这些语句进入事务块。
+- 会话依赖：`SET/RESET/DISCARD`、`LISTEN/UNLISTEN/NOTIFY`、`PREPARE/EXECUTE/DEALLOCATE`、`COPY`、`LOAD`、`LOCK TABLE` 的独立语句单元，以及过程块/`DO` 一律拒绝。事务单元内允许 `LOCK TABLE`、`lastval()`、`currval()`：整段事务在同一个 Worker 会话上执行，取值可复现。
+- PG 没有 `SET @var = <字面量>` 声明展开，前导 `SET`（含 `SET search_path`）不在展开范围，按会话依赖拒绝；需要固定 schema 时在语句中写全限定名。
+
+PG 只有数据源类型为 `PostgreSQL` 时进入单位模型；其他 PG 家族（PolarDBPg、KingbaseESPostgreSQL、Greenplum 等）继续旧执行链。
+
+Console、Worker、SDK、MySQL/PostgreSQL SQL 插件、PostgreSQL 数据源插件（执行单元以显式 `BEGIN` 开启事务，`PgHooks.commit/rollback` 在 autoCommit 开启时改用 SQL `COMMIT/ROLLBACK`，否则 PgJDBC 会拒绝 `Connection.commit()`）和前端需配套升级。PG 数据源若仍加载旧的 SQL 解析插件，提交和预检按 `GOV_EXECUTION_PLUGIN_UPGRADE_REQUIRED` 明确失败，不静默降级到旧链。模型 2 的 PG 来源组生成发布单时，`executesByUnit` 会让发布语句继承单位模型，生产侧与 MySQL 一样按单位执行和修订。新 RPC 与旧派发协议隔离；旧 Worker 不会按全文执行模型 2。新增 migration 创建执行计划、版本、尝试、核实表，历史 migration 保持不变。
 
 迁移启动、真实 MySQL 提交/回滚/断连、钉钉新审批轮次、不同权限账号和匿名链接页面，由用户验收。代码测试使用 mock，不执行真实业务 SQL。
 
@@ -399,3 +433,31 @@ Console、Worker、SDK、MySQL SQL 插件和前端需配套升级。新 RPC 与�
 语句分组的库名由裸文本改为「数据库名：」标签加描边文本框标注的库名，与工单详情页一致；右侧新增居中的「当前状态：」chip，位置在库名与数据源/条数之间。状态按组分内语句归并：任一执行中即执行中，任一失败即失败，全部成功才算成功，其余为待开始，取值与配色沿用 `ticket-execution-waiting`、`ticket-execution-running`、`cheng-gong`、`shi-bai`。
 
 改动的文件为 `frontend/src/components/function/TicketProgress.vue`、`frontend/src/views/dbChange/releaseDetail.vue`、`frontend/src/locales/zh.json`、`frontend/src/locales/en.json`。验证仅执行针对性 ESLint（退出码 0）与中英文 key 比对，未运行前端构建，需重启前端开发服务器后由用户在页面上验收。
+
+## PostgreSQL 普通组进入执行单位模型（2026-12-06）
+
+新提交的 PostgreSQL 普通治理组与 MySQL 一样使用模型 2，获得同样的原地修订能力。MySQL 的规划器、判定和既有工单语义未改动；PG 由独立实现接入：
+
+- `PgExecutionUnitPlanner`（`sql-postgres`）：`BEGIN [WORK|TRANSACTION]`、`START TRANSACTION`（含事务模式）开启事务，`COMMIT|END`、`ROLLBACK|ABORT` 结束事务；事务内允许 DDL 与 DML/SELECT 混合（PG DDL 可回滚）。嵌套、不闭合、孤立结束、`AND CHAIN`、保存点、`PREPARE TRANSACTION` 拒绝；事务块内拒绝 `VACUUM`、带 `CONCURRENTLY` 的语句、`CREATE/ALTER/DROP DATABASE|TABLESPACE`。
+- 会话依赖：`SET/RESET/DISCARD`、`LISTEN/UNLISTEN/NOTIFY`、`PREPARE/EXECUTE/DEALLOCATE`、`COPY`、`LOAD`、过程块与 `DO` 拒绝；独立语句单元额外拒绝 `LOCK TABLE`、`lastval()`、`currval()`，事务单元内允许（同一 Worker 会话内确定）。
+- `PgSplitAnalysisSpi` 覆写 `supportsExecutionUnits()/planExecutionUnits()`；`SqlUnitJobAdapter.supports` 仅放行 MySQL 与 PostgreSQL，其他数据源保持旧链，旧解析插件按 `GOV_EXECUTION_PLUGIN_UPGRADE_REQUIRED` 明确失败（提示文案已改为数据源无关）。
+- `PgHooks.commit/rollback` 在 autoCommit 开启时改用 SQL `COMMIT/ROLLBACK`：执行单元以显式 `BEGIN` 开事务且不关闭 autoCommit，PgJDBC 会拒绝 `Connection.commit()`；手动事务会话仍走 JDBC 提交，行为不变。
+
+影响面：新 PG 工单预检、执行、退回修改、单位核实与发布均走单位模型；模型 2 的 PG 来源组生成的发布单由 `executesByUnit` 继承单位模型，生产侧与 MySQL 一致按单位执行/修订。升级前已提交的 PG 工单保持旧链，只读投影展示，不能原地改。PG 发布中的 DML 仍可按既有规则转 DML_BATCH，GHOST 仍仅 MySQL。
+
+验证：`PgExecutionUnitPlannerTest` 11 项、`sql-postgres` 全量 61 项通过；`SqlUnitJobAdapterTest`（含新增 PG 支持/旧插件失败/其他方言旧链用例）、`GovTicketV2SubmitModeTest`、`ProdReleaseServiceImplTest` 共 110 项通过；未执行真实 PostgreSQL 提交/回滚，需升级 Console、Worker、SQL 插件与 PostgreSQL 数据源插件后由用户验收。
+
+## PostgreSQL 发布单统一进入单位链（2026-12-06）
+
+`ProdReleaseServiceImpl.executesByUnit` 增加 PG 分支：生产数据源为 PostgreSQL 时，只要生产库插件支持单位模型且发布语句能规划出单位，即使来源工单 `execution_model_version` 为空、也没有分段计划，创建的发布语句也进入单位链（`execution_model_version=2`，不冻结分段 manifest），首次派发时创建单位计划。这样升级前提交的 PG 工单在生成发布单后同样获得逐单位执行、单位进度、失败单位修订和按单位实时路由（DML 可转 DML_BATCH，GHOST 仍仅 MySQL）。
+
+MySQL 判定保持字节一致：只有“模型 2”或“来源有 routed 分段”的历史语句会进入单位链，模型为空且无分段的 MySQL 历史语句继续整句链。其他数据源也不变。
+
+边界与影响：
+
+- 只影响部署后**新建/合并**的 PG 发布语句；已经创建的发布单保持原执行形态，不回填。
+- PG 规划失败（过程块、`SET`、`COPY` 等）时记录 `unit_model_skipped` 并保留整句链，不会卡住发布。
+- 进入单位链后，发布单的 schema precheck / diff gate 按单位链既有规则跳过，安全规则仍在每个单位派发前执行；来源为 PROD_DML 的整句事务语义不再适用于这些语句（单位链只在显式 `BEGIN...COMMIT` 内事务化）。
+- 单位修订沿用发布单既有入口：要求计划已创建、无分段 manifest、单位处于可修订状态。
+
+验证：`ProdReleaseServiceImplTest` 新增“PG 历史来源进入单位链 / PG 无法规划保持整句链 / MySQL 历史来源判定不变”3 项，合计 73 项通过；未执行真实 PostgreSQL 发布验收。

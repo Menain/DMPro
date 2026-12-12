@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -47,4 +47,11 @@ public interface DmTicketDbStmtMapper extends BaseMapper<DmTicketDbStmtDO> {
      * authoritative precheck recomputes the plan from scratch).
      */
     int updateExecSegments(@Param("id") long id, @Param("execSegments") String execSegments);
+
+    /**
+     * Latch a segmented group into the execution-unit model once its DML_BATCH failure has a
+     * durable revision boundary (the group detail then returns {@code execution}). Execution still
+     * runs through the segment chain — the model version only opens the revision surface.
+     */
+    int updateExecutionModelVersion(@Param("id") long id, @Param("version") Integer version);
 }

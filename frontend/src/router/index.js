@@ -54,11 +54,6 @@ const routes = [
     component: () => import(/* webpackChunkName: "login" */ '@/views/login/index')
   },
   {
-    path: '/public/tickets',
-    name: 'PublicTicketSelection',
-    component: () => import(/* webpackChunkName: "db-change-public" */ '@/views/dbChange/publicTicketSelection')
-  },
-  {
     path: '/public/release/:releaseId?',
     name: 'PublicReleaseDetail',
     component: () => import(/* webpackChunkName: "db-change-public" */ '@/views/dbChange/publicReleaseDetail')

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -817,6 +817,8 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
             vo.setRollBackSqlGenerated(rollBackSqlGenerated);
             vo.setRiskLevel(ticketInfo.getRiskLevel());
             vo.setImpactScopeText(ticketInfo.getImpactScopeText());
+            // Administrator force-skip marker — additive; null on normally submitted tickets.
+            vo.setPrecheckForced(ticketInfo.getPrecheckForced());
             // rowsEstimated passthrough (task 10-11 M3): the detail page marks "affected-rows
             // estimate unavailable" off this flag; legacy rows without impactScope stay null.
             if (StringUtils.isNotEmpty(ticketInfo.getImpactScope())) {
@@ -1057,7 +1059,13 @@ public class ApprovalControlServiceImpl implements ApprovalControlService {
     private DmTicketResultVO createSqlTicketInTransaction(String puid, String uid, DmAddTicketFO fo, ApprovalBiz approBiz) {
         DsLevels dsLevels = this.dmDsConfigService.parseLevels(fo.getDbLevels());
         DmDsDO dsDO = dsLevels.dsDO();
-        checkDsAccess(uid, dsDO.getId());
+        // A production release ticket is raised by the release flow from tickets the applicant already
+        // filed on PRE, and its PROD target is derived from the pair mapping rather than chosen by the
+        // applicant. Production datasources deliberately grant nobody direct access, so requiring one
+        // here would make every release fail for exactly the users the ticket workflow exists for.
+        if (approBiz != ApprovalBiz.DM_PROD_RELEASE) {
+            checkDsAccess(uid, dsDO.getId());
+        }
         DmSysEnvDO envDO = this.systemDal.envMapper().queryByEnvID(puid, dsDO.getDsEnvId());
 
         // check approval

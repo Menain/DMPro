@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -136,6 +136,8 @@ public class GhostServiceImplTest {
 
     /** information_schema.TABLES projection columns (B4 M2 caliber). */
     private static final String[] STAT_COLS  = { "table_name", "row_estimate", "data_bytes", "index_bytes" };
+    /** mysql.innodb_table_stats supplement projection (persistent stats, bypasses the I_S cache). */
+    private static final String[] INNODB_COLS = { "row_estimate", "data_bytes", "index_bytes" };
     private static final String[] UK_COLS    = { "index_name" };
     private static final String[] CNT_COLS   = { "cnt" };
 
@@ -158,6 +160,7 @@ public class GhostServiceImplTest {
 
     /** per-test configurable probe results */
     private ResultList             tableStatResult;
+    private ResultList             innodbStatResult;
     private ResultList             uniqueKeyResult;
     private ResultList             dropResult;
     /** B6 M3 resume probe: the information_schema.columns COUNT(*) answer (swap per test) */
@@ -273,6 +276,8 @@ public class GhostServiceImplTest {
         when(userMapper.queryByUid(OWNER_UID)).thenReturn(null);
 
         tableStatResult = queryResult(STAT_COLS, new String[][] { { TABLE, "1000", "1048576", "0" } });
+        // persistent stats unavailable by default: the supplement must leave the I_S reading intact
+        innodbStatResult = queryResult(INNODB_COLS, new String[][] { { "0", "0", "0" } });
         uniqueKeyResult = queryResult(UK_COLS, new String[][] { { "PRIMARY" } });
         dropResult = messageResult(MessageLevel.Info, "ok");
         columnExistsResult = queryResult(CNT_COLS, new String[][] { { "1" } });
@@ -292,6 +297,9 @@ public class GhostServiceImplTest {
             }
             if (body.contains("information_schema.columns")) {
                 return columnExistsResult;
+            }
+            if (body.contains("mysql.innodb_table_stats")) {
+                return innodbStatResult;
             }
             if (body.contains("information_schema.tables")) {
                 return tableStatResult;
@@ -323,7 +331,7 @@ public class GhostServiceImplTest {
         assertEquals(Long.valueOf(1048576L), vo.getTable().getTotalBytes());
         // R3 disk hint: shadow table ≈ one extra copy → total × 2
         assertEquals(Long.valueOf(2097152L), vo.getTable().getEstimatedDiskBytes());
-        assertEquals(2, executedSqls.size());
+        assertEquals(3, executedSqls.size());
     }
 
     @Test
@@ -400,7 +408,7 @@ public class GhostServiceImplTest {
         assertSingleBlock(vo, I18nDmMsgKeys.GHOST_NO_UNIQUE_KEY.name());
         // the size probe still ran (the table stats are useful context for the user)
         assertNotNull(vo.getTable());
-        assertEquals(2, executedSqls.size());
+        assertEquals(3, executedSqls.size());
     }
 
     @Test
@@ -420,7 +428,7 @@ public class GhostServiceImplTest {
     public void precheck_parsableDdl_overridesCascadeTableName() {
         service.precheck(PUID, UID, precheckFO(DB, "ignored_cascade_table", "ALTER TABLE t_real ADD COLUMN c INT"));
 
-        assertEquals(2, executedSqls.size());
+        assertEquals(3, executedSqls.size());
         for (String sql : executedSqls) {
             assertTrue("probe must target the parsed table: " + sql, sql.contains("table_name = 't_real'"));
         }
@@ -471,14 +479,20 @@ public class GhostServiceImplTest {
         GhostPrecheckVO vo = service.precheck(PUID, UID, precheckFO("d'b", "t\\y", null));
         assertTrue(vo.getHardBlocks().isEmpty());
 
-        assertEquals(2, executedSqls.size());
+        assertEquals(3, executedSqls.size());
         assertEquals("SELECT table_name, table_rows AS row_estimate, data_length AS data_bytes, "
                      + "index_length AS index_bytes FROM information_schema.tables "
                      + "WHERE table_type = 'BASE TABLE' AND table_schema = 'd''b' AND table_name = 't\\\\y'",
                 executedSqls.get(0));
+        assertEquals("SELECT CAST(COALESCE(SUM(n_rows), 0) AS SIGNED) AS row_estimate, "
+                     + "CAST(COALESCE(SUM(clustered_index_size), 0) * 16384 AS SIGNED) AS data_bytes, "
+                     + "CAST(COALESCE(SUM(sum_of_other_index_sizes), 0) * 16384 AS SIGNED) AS index_bytes "
+                     + "FROM mysql.innodb_table_stats "
+                     + "WHERE database_name = 'd''b' AND table_name = 't\\\\y'",
+                executedSqls.get(1));
         assertEquals("SELECT index_name FROM information_schema.statistics "
                      + "WHERE table_schema = 'd''b' AND table_name = 't\\\\y' AND non_unique = 0 LIMIT 1",
-                executedSqls.get(1));
+                executedSqls.get(2));
     }
 
     @Test
@@ -1240,7 +1254,7 @@ public class GhostServiceImplTest {
         assertEquals(Long.valueOf(1048576L), probe.getTotalBytes());
         assertEquals(Long.valueOf(1024L * 1024L * 1024L), probe.getSizeThresholdBytes());
         assertEquals(Long.valueOf(10000000L), probe.getRowThreshold());
-        assertEquals(2, executedSqls.size());
+        assertEquals(3, executedSqls.size());
     }
 
     @Test
@@ -1263,6 +1277,38 @@ public class GhostServiceImplTest {
         assertTrue(probe.isProbed());
         assertFalse(probe.isExceeded());
         assertTrue(probe.isUniqueKeyPresent());
+    }
+
+    @Test
+    public void probeForRoute_staleTableRows_completedByInnodbStats() {
+        when(systemDal.fetchSystemConf(eq(RootUserConfig.Fields.ghostRowThreshold), eq(Long.class), any())).thenReturn(3000L);
+        // the I_S cache still reports the pre-load 3 rows; persistent stats know the 3,503
+        tableStatResult = queryResult(STAT_COLS, new String[][] { { TABLE, "3", "16384", "32768" } });
+        innodbStatResult = queryResult(INNODB_COLS, new String[][] { { "3503", "57344", "65536" } });
+
+        com.clougence.clouddm.console.web.model.vo.ghost.GhostRouteProbe probe =
+                service.probeForRoute(UID, ownedDs, ownedDsConfig, DB, TABLE);
+
+        assertTrue(probe.isProbed());
+        assertEquals(Long.valueOf(3503L), probe.getTableRows());
+        assertEquals(Long.valueOf(57344L + 65536L), probe.getTotalBytes());
+        assertTrue(probe.isExceeded());
+        assertEquals(3, executedSqls.size());
+    }
+
+    @Test
+    public void probeForRoute_innodbStatsFailure_keepsInformationSchemaReading() {
+        when(systemDal.fetchSystemConf(eq(RootUserConfig.Fields.ghostRowThreshold), eq(Long.class), any())).thenReturn(3000L);
+        tableStatResult = queryResult(STAT_COLS, new String[][] { { TABLE, "3503", "16384", "32768" } });
+        innodbStatResult = messageResult(MessageLevel.Error, "SELECT command denied to user");
+
+        com.clougence.clouddm.console.web.model.vo.ghost.GhostRouteProbe probe =
+                service.probeForRoute(UID, ownedDs, ownedDsConfig, DB, TABLE);
+
+        // best-effort contract: the supplementary probe never blocks the routing decision
+        assertTrue(probe.isProbed());
+        assertEquals(Long.valueOf(3503L), probe.getTableRows());
+        assertTrue(probe.isExceeded());
     }
 
     @Test

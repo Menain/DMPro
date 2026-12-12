@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -110,6 +110,9 @@ public class DbChangeOpenApi extends BasicApi {
     private ProjectOwnershipService ownershipService;
 
     @Resource
+    private com.clougence.clouddm.console.web.service.dbpair.DbPairService dbPairService;
+
+    @Resource
     private GovOpenApiService govOpenApiService;
     @Resource
     private ReleasePublicLinkService releasePublicLinkService;
@@ -139,6 +142,22 @@ public class DbChangeOpenApi extends BasicApi {
     @RequestMapping(value = "/ownership/list", method = RequestMethod.POST)
     public ResWebData<?> ownershipList() {
         return ResWebDataUtils.buildSuccess(ownershipService.dictionary());
+    }
+
+    /**
+     * Read-only db-pair lookups so external callers can resolve {@code groups[].pairId} without
+     * reading it off the console. Uses the same filter as submission (tenant boundary, enabled
+     * status, ownership, PRE-side completeness), so a pair listed here is one submit accepts.
+     */
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/pairs", method = RequestMethod.POST)
+    public ResWebData<?> pairs(@RequestBody @Valid com.clougence.clouddm.console.web.model.fo.openapi.DbPairListFO fo,
+                               HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        log.info("[DbChangeOpenApi] pairs projectId={}, projectGroupId={}, side={}", fo.getProjectId(),
+            fo.getProjectGroupId(), fo.getSide());
+        return ResWebDataUtils.buildSuccess(dbPairService.availablePairs(puid, fo.getSide(), fo.getProjectId(),
+            fo.getProjectGroupId()));
     }
 
     // ==================== Interface A: tickets by dbName ====================
@@ -403,6 +422,61 @@ public class DbChangeOpenApi extends BasicApi {
         return ResWebDataUtils.buildSuccess(result);
     }
 
+    // ==================== Command: releases/create-with-approval ====================
+
+    /**
+     * User-facing create: same merge validation as {@code /releases/create}, but starts the
+     * approval flow instead of assuming it already exists. For an External-channel environment
+     * this fires the DingTalk bridge outbound hook (same as the console 转发布单 button);
+     * {@code skipOutbound} in the request body is ignored on this entry.
+     */
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/releases/create-with-approval", method = RequestMethod.POST)
+    public ResWebData<com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeReleaseCreateVO> releaseCreateWithApproval(
+        @RequestBody @Valid com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseCreateFO fo,
+        HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+        String requestId = (String) request.getAttribute(OpenApiSessionManager.OPEN_API_REQUEST_ID);
+
+        log.info("[DbChangeOpenApi] releaseCreateWithApproval request id={}, uid={}, creatorAccount={}, ticketCount={}",
+            requestId, uid, fo.getCreatorAccount(),
+            fo.getTicketIds() != null ? fo.getTicketIds().size() : 0);
+
+        com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeReleaseCreateVO result =
+            govOpenApiService.createReleaseWithApproval(puid, uid, fo);
+
+        log.info("[DbChangeOpenApi] releaseCreateWithApproval request id={}, releaseId={}, releaseNo={}",
+            requestId, result.getReleaseId(), result.getReleaseNo());
+        return ResWebDataUtils.buildSuccess(result);
+    }
+
+    // ==================== Command: releases/cancel-with-approval ====================
+
+    /**
+     * User-facing cancellation for a release whose approval flow was started by DBMS
+     * ({@code /releases/create-with-approval}): local termination PLUS a best-effort DingTalk
+     * {@code flows/cancel}. The inbound {@code /tickets/cancel} command is unchanged — it
+     * assumes the external engine already revoked the flow on its side (echo isolation).
+     */
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/releases/cancel-with-approval", method = RequestMethod.POST)
+    public ResWebData<?> releaseCancelWithApproval(
+        @RequestBody @Valid com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseCancelFO fo,
+        HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+        String requestId = (String) request.getAttribute(OpenApiSessionManager.OPEN_API_REQUEST_ID);
+
+        log.info("[DbChangeOpenApi] releaseCancelWithApproval request id={}, uid={}, releaseId={}",
+            requestId, uid, fo.getReleaseId());
+
+        govOpenApiService.cancelReleaseWithApproval(puid, uid, fo);
+
+        log.info("[DbChangeOpenApi] releaseCancelWithApproval request id={}, completed", requestId);
+        return ResWebDataUtils.buildSuccess();
+    }
+
     @Resource
     private com.clougence.clouddm.console.web.component.bridge.ReleaseSelectionCreateService releaseSelectionCreateService;
 
@@ -500,5 +574,28 @@ public class DbChangeOpenApi extends BasicApi {
             @Valid @org.springframework.web.bind.annotation.ModelAttribute DbChangeLedgerListFO fo,
             HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) {
         return ledgerList(fo, request, response);
+    }
+
+    // ==================== Command: ownership/correct ====================
+
+    /**
+     * Correct project ownership of a ledger-eligible ticket. Shares the console ledger rules:
+     * PRE_DDL FINISHED with all statements SUCCESS, or PROD_DML WAIT_RELEASE with all statements
+     * PENDING; the ticket must not be merged into a release. The caller must be the ticket owner,
+     * the primary account, or a maintainer. {@code currentProjectGroupId} is an optimistic guard.
+     */
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.Ignore)
+    @RequestMapping(value = "/ownership/correct", method = RequestMethod.POST)
+    public ResWebData<?> correctOwnership(@Valid @RequestBody com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO fo,
+                                          HttpServletRequest request) {
+        String puid = (String) request.getAttribute(RdpUserService.PUID);
+        String uid = (String) request.getAttribute(RdpUserService.UID);
+        String requestId = (String) request.getAttribute(OpenApiSessionManager.OPEN_API_REQUEST_ID);
+        boolean administrator = puid.equals(uid) || Boolean.TRUE.equals(request.getAttribute(RdpUserService.IS_MAINTAINER));
+
+        log.info("[DbChangeOpenApi] correctOwnership request id={}, uid={}, ticketId={}, currentProjectGroupId={}, projectGroupId={}",
+            requestId, uid, fo.getTicketId(), fo.getCurrentProjectGroupId(), fo.getProjectGroupId());
+        govOpenApiService.correctOwnership(puid, uid, administrator, fo);
+        return ResWebDataUtils.buildSuccess();
     }
 }

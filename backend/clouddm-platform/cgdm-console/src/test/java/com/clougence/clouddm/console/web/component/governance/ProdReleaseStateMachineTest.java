@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,8 +23,11 @@ import java.util.Set;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.ApplicationContext;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import com.clougence.clouddm.console.web.component.bridge.ReleasePublicLinkService;
 import com.clougence.clouddm.platform.dal.access.ProdReleaseDal;
 import com.clougence.clouddm.platform.dal.mapper.prodrelease.DmProdReleaseMapper;
 import com.clougence.clouddm.platform.dal.model.prodrelease.ProdReleaseStatus;
@@ -34,6 +37,7 @@ public class ProdReleaseStateMachineTest {
     private ProdReleaseStateMachine  stateMachine;
     private ProdReleaseDal            prodReleaseDal;
     private DmProdReleaseMapper       releaseMapper;
+    private ReleasePublicLinkService  publicLinks;
 
     @Before
     public void setUp() {
@@ -42,7 +46,28 @@ public class ProdReleaseStateMachineTest {
         when(prodReleaseDal.releaseMapper()).thenReturn(releaseMapper);
 
         stateMachine = new ProdReleaseStateMachine();
+        publicLinks = mock(ReleasePublicLinkService.class);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ReleasePublicLinkService> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(publicLinks);
+        ApplicationContext applicationContext = mock(ApplicationContext.class);
+        when(applicationContext.getBeanProvider(ReleasePublicLinkService.class)).thenReturn(provider);
         ReflectionTestUtils.setField(stateMachine, "prodReleaseDal", prodReleaseDal);
+        ReflectionTestUtils.setField(stateMachine, "applicationContext", applicationContext);
+    }
+
+    @Test
+    public void successfulTransitRefreshesThePublicSnapshot() {
+        when(releaseMapper.transitStatus(eq(1L), eq("DONE"), anyList())).thenReturn(1);
+        assertTrue(stateMachine.transit(1L, Set.of(ProdReleaseStatus.EXECUTING), ProdReleaseStatus.DONE));
+        verify(publicLinks).refreshSnapshotAfterCommit(1L);
+    }
+
+    @Test
+    public void rejectedTransitDoesNotRefreshThePublicSnapshot() {
+        when(releaseMapper.transitStatus(eq(1L), eq("DONE"), anyList())).thenReturn(0);
+        assertFalse(stateMachine.transit(1L, Set.of(ProdReleaseStatus.APPROVING), ProdReleaseStatus.DONE));
+        verifyNoInteractions(publicLinks);
     }
 
     @Test

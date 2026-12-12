@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <meta name="robots" content="noindex, nofollow"/>
+    <title>工单变更预览</title>
+    <style>
+        :root { color-scheme: light; }
+        * { box-sizing: border-box; }
+        body { margin: 0; background: #f6f7f9; color: #181d26;
+               font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+        .page { max-width: 960px; margin: 0 auto; padding: 32px 20px 48px; }
+        .head { background: #fff; border: 1px solid #e3e6eb; border-radius: 10px; padding: 24px; }
+        .kicker { font-size: 12px; letter-spacing: .08em; color: #7a8087; text-transform: uppercase; }
+        h1 { margin: 8px 0 12px; font-size: 24px; font-weight: 500; }
+        .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+        .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; background: #eef2f7; color: #1b61c9; font-size: 13px; }
+        .badge.risk { background: #fff4e8; color: #aa2d00; }
+        .muted { color: #7a8087; font-size: 13px; }
+        section { margin-top: 20px; background: #fff; border: 1px solid #e3e6eb; border-radius: 10px; padding: 20px 24px; }
+        h2 { margin: 0 0 14px; font-size: 16px; font-weight: 500; }
+        h3 { margin: 16px 0 8px; font-size: 14px; font-weight: 500; color: #333840; }
+        h3:first-child { margin-top: 0; }
+        dl.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 24px; margin: 0; }
+        dt { color: #7a8087; font-size: 12px; }
+        dd { margin: 2px 0 0; }
+        .ticket { border-top: 1px solid #eef0f3; padding-top: 14px; margin-top: 14px; }
+        .ticket:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
+        .ticket-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+        .ticket-title { font-weight: 500; }
+        pre.sql { margin: 0; padding: 12px 14px; background: #f8fafc; border: 1px solid #e3e6eb; border-radius: 8px;
+                  white-space: pre-wrap; word-break: break-all;
+                  font: 13px/1.6 Menlo, Monaco, "Courier New", monospace; }
+        .group { margin: 10px 0 14px; }
+        .group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 6px; }
+        .foot { margin-top: 20px; color: #7a8087; font-size: 12px; text-align: center; }
+    </style>
+</head>
+<body>
+<main class="page">
+    <header class="head">
+        <div class="kicker">DBMS · 工单变更只读预览</div>
+        <h1>已选工单变更预览</h1>
+        <div class="meta">
+            <span class="badge risk" th:text="${'风险等级 ' + riskLevel}"></span>
+            <span class="muted" th:text="${'链接有效期至 ' + expiresAt}"></span>
+            <span class="muted" th:text="${'快照生成时间 ' + generatedAt}"></span>
+        </div>
+    </header>
+
+    <section>
+        <h2>工单</h2>
+        <div class="ticket" th:each="t : ${tickets}">
+            <div class="ticket-head">
+                <span class="muted" th:text="${'#' + t.ticketId}"></span>
+                <span class="ticket-title" th:text="${t.title}"></span>
+                <span class="badge" th:text="${t.status}"></span>
+                <span class="muted" th:text="${t.ticketType}"></span>
+                <span class="muted" th:text="${t.projectName}"></span>
+                <span class="muted" th:text="${t.projectGroupName}"></span>
+                <span class="badge risk" th:text="${'风险 ' + t.riskLevel}"></span>
+            </div>
+            <div class="group" th:each="g : ${t.groups}">
+                <div class="group-head">
+                    <span th:text="${g.dbName}"></span>
+                    <span class="badge" th:text="${g.execStatus}"></span>
+                </div>
+                <pre class="sql" th:text="${g.sqlContent}"></pre>
+            </div>
+        </div>
+    </section>
+
+    <footer class="foot">
+        本页面为只读静态快照，内容以生成时刻为准；创建发布单时会重新校验工单资格。
+    </footer>
+</main>
+</body>
+</html>

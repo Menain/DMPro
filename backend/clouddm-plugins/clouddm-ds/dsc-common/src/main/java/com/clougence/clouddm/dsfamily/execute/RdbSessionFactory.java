@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
  */
 package com.clougence.clouddm.dsfamily.execute;
 
+import java.lang.reflect.Method;
 import java.sql.Connection;
 
 import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
@@ -29,15 +30,20 @@ import com.clougence.clouddm.sdk.execute.session.SessionFactory;
 import com.clougence.drivers.DsObject;
 import com.clougence.utils.StringUtils;
 
+import lombok.extern.slf4j.Slf4j;
+
 /**
  * only for integration test
  *
  * @author mode create time is 2021/1/12
  **/
+@Slf4j
 public abstract class RdbSessionFactory<T extends DataSourceConfig> implements SessionFactory<T> {
 
     @Override
     public Session createSession(DsResourceManager resourceRM, T dsConfig, SessionContextDTO contextDTO) throws Exception {
+        applySessionDatabase(dsConfig, contextDTO);
+
         SecurityType securityType = dsConfig.getSecurityType();
         if (securityType != null) {
             switch (securityType) {
@@ -77,6 +83,42 @@ public abstract class RdbSessionFactory<T extends DataSourceConfig> implements S
     }
 
     protected abstract Session newSession(T dsConfig, SessionContextDTO contextDTO, DsObject<Connection> dsObject, DsResourceManager ownerRM) throws Exception;
+
+    /**
+     * Bind the connection to the session's target database/schema.
+     * <p>
+     * The console runs the same override when it opens an interactive session, but governance
+     * jobs (auto-exec / release replay) are prepared in the console and connected here in the
+     * worker from the datasource's own config. Without this, a PostgreSQL job for database
+     * {@code app_db} connects to the datasource default ({@code postgres}) and
+     * {@code CREATE TABLE public.t} silently lands in the wrong database.
+     * <p>
+     * Families expose different config fields (PG: defaultCatalog + defaultSchema, MySQL:
+     * defaultSchema as the URL database), so a missing setter means "this family routes
+     * elsewhere" and is skipped rather than failing the session.
+     */
+    private void applySessionDatabase(T dsConfig, SessionContextDTO contextDTO) {
+        if (contextDTO == null) {
+            return;
+        }
+        applyField(dsConfig, "setDefaultCatalog", contextDTO.getRdbCatalog());
+        applyField(dsConfig, "setDefaultSchema", contextDTO.getRdbSchema());
+    }
+
+    private void applyField(T dsConfig, String setter, String value) {
+        if (StringUtils.isBlank(value)) {
+            return;
+        }
+        try {
+            Method method = dsConfig.getClass().getMethod(setter, String.class);
+            method.invoke(dsConfig, value);
+        } catch (NoSuchMethodException ignored) {
+            // This datasource family has no such config field — keep its own routing.
+        } catch (ReflectiveOperationException e) {
+            // The session still opens on the configured default; never turn a routing hint into a failure.
+            log.warn("apply session database failed, setter={}, value={}", setter, value, e);
+        }
+    }
 
     protected void configSSL(T dsConfig, DsResourceManager resRM) throws Exception {
         SslConfig sslConfig = resRM.fetchSslConfig(dsConfig);

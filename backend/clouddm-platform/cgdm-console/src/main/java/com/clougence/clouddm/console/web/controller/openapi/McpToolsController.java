@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -74,6 +74,14 @@ public class McpToolsController extends BasicApi implements UnifiedPostConstruct
     @Value("${server.port:8222}")
     private int                 serverPort = 8222;
 
+    /**
+     * Temporary global kill switch for the MCP channel. Disabled by default while the client
+     * signing proxy and per-role tool profiles are not ready; setting this to true still requires
+     * the tenant-level {@code dmEnableMCP} preference.
+     */
+    @Value("${clouddm.mcp.enabled:false}")
+    private boolean             mcpEnabled = false;
+
     @Override
     public void init() {
         log.info("[MCP] Tools loading...");
@@ -95,7 +103,7 @@ public class McpToolsController extends BasicApi implements UnifiedPostConstruct
         this.toolApi = Collections.unmodifiableMap(api);
         this.toolsListResult = new ToolsListResult(Collections.unmodifiableList(tools), null);
 
-        InitializeResult.ServerInfo serverInfo = new InitializeResult.ServerInfo("CloudDM-MCP", "1.0.0");
+        InitializeResult.ServerInfo serverInfo = new InitializeResult.ServerInfo("DBMS-MCP", "1.0.0");
         InitializeResult.Tools capabilitiesTools = new InitializeResult.Tools(true);
         InitializeResult.Capabilities capabilities = new InitializeResult.Capabilities(capabilitiesTools);
         this.initResult = new InitializeResult("2025-06-18", capabilities, serverInfo);
@@ -116,7 +124,7 @@ public class McpToolsController extends BasicApi implements UnifiedPostConstruct
     @RequestMapping(value = "/clouddm", method = { RequestMethod.POST, RequestMethod.GET })
     public McpProtocolBase handle(@RequestBody @Valid McpRequest req, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
-        if (!this.isEnableMcp(puid)) {
+        if (!this.mcpEnabled || !this.isEnableMcp(puid)) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.AI_MCP_DISABLE_ERROR.name()));
         }
 

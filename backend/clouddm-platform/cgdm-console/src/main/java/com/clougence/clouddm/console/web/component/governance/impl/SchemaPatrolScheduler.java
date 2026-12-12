@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
  */
 package com.clougence.clouddm.console.web.component.governance.impl;
 
+import java.time.LocalDateTime;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -22,6 +23,7 @@ import org.springframework.stereotype.Service;
 
 import com.clougence.clouddm.api.common.boot.UnifiedPostConstruct;
 import com.clougence.clouddm.console.web.component.governance.SchemaPatrolService;
+import com.clougence.clouddm.console.web.component.patrol.PatrolSchedule;
 import com.clougence.clouddm.platform.dal.access.GovSchemaPatrolDal;
 import com.clougence.clouddm.platform.dal.access.SystemDal;
 import com.clougence.clouddm.platform.dal.model.govpatrol.DmGovSchemaPatrolRunDO;
@@ -34,24 +36,25 @@ import lombok.extern.slf4j.Slf4j;
  * Schema drift patrol scheduler (sub-task C).
  * <p>
  * AutoExecScheduleService-style tick: a single-thread daemon pool runs
- * {@link #tick()} every 15 minutes. Each tick checks:
+ * {@link #tick()} every 15 minutes. Automatic patrol runs once a week, Sunday 22:00 local
+ * time. Each tick checks:
  * <ol>
+ *   <li>inside the Sunday 22:00 hour</li>
  *   <li>{@code govSchemaPatrolEnabled} (default true)</li>
  *   <li>no RUNNING run exists</li>
- *   <li>enough time elapsed since the last AUTO run (interval default 1440 min)</li>
+ *   <li>no AUTO run has started in the current weekly cycle</li>
  * </ol>
- * All three must pass to start a new AUTO patrol. All config is live-read from
- * SystemDal on every tick — no restart needed to change parameters.
+ * All conditions must pass to start a new AUTO patrol. The enabled flag is live-read from
+ * SystemDal on every tick — no restart needed to change it.
  * <p>
  * Exceptions never escape the tick ( Throwable-guarded ) so the scheduler thread
  * survives pair-level or config-level failures.
  */
-@Slf4j
+@Slf4j(topic = "patrol-logger")
 @Service
 public class SchemaPatrolScheduler implements UnifiedPostConstruct {
 
     private static final String CFG_ENABLED      = "govSchemaPatrolEnabled";
-    private static final String CFG_INTERVAL_MIN = "govSchemaPatrolIntervalMinutes";
 
     private static final String SYSTEM_OPERATOR  = "SYSTEM";
     private static final String TRIGGER_AUTO     = "AUTO";
@@ -82,40 +85,45 @@ public class SchemaPatrolScheduler implements UnifiedPostConstruct {
     }
 
     /**
-     * Single tick — checks all three conditions and starts an AUTO patrol if eligible.
-     * Package-private for unit testing.
+     * Single tick — checks the weekly window and gating conditions, then starts an AUTO
+     * patrol if eligible. Package-private for unit testing.
      */
     void tick() {
+        tickAt(LocalDateTime.now());
+    }
+
+    /** Package-private clock-injected variant for deterministic tests. */
+    void tickAt(LocalDateTime now) {
         try {
-            // 1. Enabled check
+            // 1. Weekly window: Sunday 22:00
+            if (!PatrolSchedule.inStartWindow(now)) {
+                return;
+            }
+
+            // 2. Enabled check
             Boolean enabled = fetchConfig(CFG_ENABLED, Boolean.class, true);
             if (enabled == null || !enabled) {
                 return;
             }
 
-            // 2. No RUNNING run
+            // 3. No RUNNING run
             DmGovSchemaPatrolRunDO running = patrolDal.runMapper().queryRunning();
             if (running != null) {
                 log.debug("[SchemaPatrol] tick: RUNNING run {} exists, skipping", running.getId());
                 return;
             }
 
-            // 3. Interval elapsed
+            // 4. Already auto-ran in this weekly cycle
             DmGovSchemaPatrolRunDO lastAuto = patrolDal.runMapper().queryLatestAuto();
-            if (lastAuto != null && lastAuto.getGmtCreate() != null) {
-                long intervalMin = fetchConfig(CFG_INTERVAL_MIN, Long.class, 1440L);
-                long elapsedMin = (System.currentTimeMillis() - lastAuto.getGmtCreate().getTime()) / 60_000L;
-                if (elapsedMin < intervalMin) {
-                    log.debug("[SchemaPatrol] tick: last AUTO run {} was {} min ago, interval={} min, skipping",
-                        lastAuto.getId(), elapsedMin, intervalMin);
-                    return;
-                }
+            if (lastAuto != null && PatrolSchedule.startedThisCycle(lastAuto.getGmtCreate(), now)) {
+                log.debug("[SchemaPatrol] tick: AUTO run {} already started this week, skipping", lastAuto.getId());
+                return;
             }
 
             // All conditions met — start patrol
             long runId = patrolService.startRun(TRIGGER_AUTO, SYSTEM_OPERATOR, null);
             if (runId > 0) {
-                log.info("[SchemaPatrol] tick: started AUTO patrol run {}", runId);
+                log.info("[SchemaPatrol] tick: started weekly AUTO patrol run {}", runId);
             }
         } catch (Exception e) {
             log.error("[SchemaPatrol] tick error", e);

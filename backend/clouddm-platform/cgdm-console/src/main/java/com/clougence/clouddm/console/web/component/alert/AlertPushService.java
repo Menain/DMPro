@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -32,6 +32,7 @@ import com.clougence.clouddm.platform.dal.access.SystemDal;
 import com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO;
 import com.clougence.clouddm.platform.dal.model.system.DmSysMessengerDO;
 import com.clougence.clouddm.sdk.messenger.MsgContent;
+import com.clougence.clouddm.sdk.messenger.MsgSendResult;
 import com.clougence.clouddm.sdk.messenger.MsgSendType;
 import com.clougence.utils.StringUtils;
 
@@ -60,6 +61,9 @@ public class AlertPushService {
 
     /** fail-safe default of the alertPushEnable switch (mirrors the @UserConfigDef defaultValue — drift-pinned by test) */
     public static final boolean DEFAULT_ALERT_PUSH_ENABLE = true;
+
+    /** per-messenger send attempts; unset → 1 (no retry), capped at 3. */
+    private static final String  CFG_MAX_ATTEMPTS           = "alertPushMaxAttempts";
 
     @Resource
     private SystemDal       systemDal;
@@ -94,11 +98,11 @@ public class AlertPushService {
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                     @Override
                     public void afterCommit() {
-                        doSend(puid, scene, ctx.getTicketId(), msgText);
+                        doSend(puid, scene, ctx.getTicketId(), msgText, ctx.getAtTarget());
                     }
                 });
             } else {
-                doSend(puid, scene, ctx.getTicketId(), msgText);
+                doSend(puid, scene, ctx.getTicketId(), msgText, ctx.getAtTarget());
             }
             return true;
         } catch (Exception e) {
@@ -132,6 +136,10 @@ public class AlertPushService {
                 return buildDmlUnresolvedMessage(ctx);
             case DING_BRIDGE_OUTBOUND_FAILED:
                 return buildDingBridgeMessage(ctx);
+            case POC_RELEASE_FAILED:
+                return buildPocReleaseFailedMessage(ctx);
+            case POC_PATROL_DRIFT:
+                return buildPocPatrolDriftMessage(ctx);
             default:
                 return DmI18nUtils.getMessage(I18nDmMsgKeys.ALERT_PUSH_GHOST_TITLE.name(), ctx.getTicketId());
         }
@@ -206,6 +214,33 @@ public class AlertPushService {
         return sb.toString();
     }
 
+    /**
+     * POC release stopped on a failed statement: ticket + project group + cause + the manual
+     * actions available on the console page (retry / mark applied / ignore).
+     */
+    private String buildPocReleaseFailedMessage(AlertContext ctx) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(DmI18nUtils.getMessage(I18nDmMsgKeys.ALERT_PUSH_POC_RELEASE_TITLE.name(),
+                StringUtils.trimToEmpty(ctx.getPocProjectGroup()), StringUtils.trimToEmpty(ctx.getPocReleaseNo())));
+        if (StringUtils.isNotBlank(ctx.getPocDetail())) {
+            sb.append("\n").append(DmI18nUtils.getMessage(
+                    I18nDmMsgKeys.ALERT_PUSH_POC_RELEASE_DETAIL.name(), ctx.getPocDetail()));
+        }
+        sb.append("\n").append(DmI18nUtils.getMessage(I18nDmMsgKeys.ALERT_PUSH_POC_RELEASE_ACTION.name()));
+        return sb.toString();
+    }
+
+    /** PROD→POC patrol finished with unexplained drift: run id + count + where to look. */
+    private String buildPocPatrolDriftMessage(AlertContext ctx) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(DmI18nUtils.getMessage(I18nDmMsgKeys.ALERT_PUSH_POC_PATROL_TITLE.name(),
+                String.valueOf(ctx.getPocUnexplained() == null ? 0 : ctx.getPocUnexplained())));
+        sb.append("\n").append(DmI18nUtils.getMessage(I18nDmMsgKeys.ALERT_PUSH_POC_PATROL_DETAIL.name(),
+                String.valueOf(ctx.getPocRunId() == null ? "-" : ctx.getPocRunId())));
+        sb.append("\n").append(DmI18nUtils.getMessage(I18nDmMsgKeys.ALERT_PUSH_POC_PATROL_ACTION.name()));
+        return sb.toString();
+    }
+
     private String buildGhostLargeTableMessage(AlertContext ctx) {
         StringBuilder sb = new StringBuilder();
         sb.append(DmI18nUtils.getMessage(I18nDmMsgKeys.ALERT_PUSH_GHOST_TITLE.name(), ctx.getTicketId()));
@@ -248,7 +283,7 @@ public class AlertPushService {
         return bytes == null ? "-" : String.valueOf(bytes / (1024L * 1024L));
     }
 
-    private void doSend(String puid, AlertScene scene, long ticketId, String msgText) {
+    private void doSend(String puid, AlertScene scene, long ticketId, String msgText, List<String> atTarget) {
         List<DmSysMessengerDO> messengers;
         try {
             messengers = systemDal.messengerMapper().queryMessengerByOwner(puid);
@@ -266,23 +301,61 @@ public class AlertPushService {
         message.setMessageId(UUID.randomUUID().toString());
         message.setType(MsgSendType.Text);
         message.setBody(msgText);
+        if (atTarget != null && !atTarget.isEmpty()) {
+            message.setAtTarget(atTarget);
+        }
 
+        int attempts = maxAttempts();
         for (DmSysMessengerDO messenger : messengers) {
             if (!messenger.isEnable()) {
                 continue;
             }
-            try {
-                ImSenderConfig imConfig = ImSenderConfig.builder()
-                        .imType(messenger.getImType())
-                        .webhookUrl(messenger.getWebhook())
-                        .secret(messenger.getSecret())
-                        .build();
-                imSenderService.sendMessage(puid, imConfig, message);
-            } catch (Exception e) {
-                // Full degradation: an alert failure must never propagate (send result is not persisted)
-                log.warn("[AlertPush] IM send failed for puid={}, messengerId={}, scene={}, ticketId={}",
-                        puid, messenger.getId(), scene, ticketId, e);
+            for (int attempt = 1; attempt <= attempts; attempt++) {
+                try {
+                    ImSenderConfig imConfig = ImSenderConfig.builder()
+                            .imType(messenger.getImType())
+                            .webhookUrl(messenger.getWebhook())
+                            .secret(messenger.getSecret())
+                            .build();
+                    MsgSendResult result = imSenderService.sendMessage(puid, imConfig, message);
+                    if (result == null || result.isSuccess()) {
+                        break;
+                    }
+                    if (attempt == attempts) {
+                        log.warn("[AlertPush] IM send rejected for puid={}, messengerId={}, scene={}, ticketId={}: {}",
+                                puid, messenger.getId(), scene, ticketId, result.getMessage());
+                    }
+                } catch (Exception e) {
+                    // Full degradation: an alert failure must never propagate (send result is not persisted)
+                    if (attempt == attempts) {
+                        log.warn("[AlertPush] IM send failed for puid={}, messengerId={}, scene={}, ticketId={}",
+                                puid, messenger.getId(), scene, ticketId, e);
+                    }
+                }
+                if (attempt < attempts) {
+                    sleepBeforeRetry(attempt);
+                }
             }
+        }
+    }
+
+    private int maxAttempts() {
+        try {
+            Integer configured = systemDal.fetchSystemConf(CFG_MAX_ATTEMPTS, Integer.class);
+            if (configured == null) {
+                return 1;
+            }
+            return Math.max(1, Math.min(3, configured));
+        } catch (Exception e) {
+            return 1;
+        }
+    }
+
+    private static void sleepBeforeRetry(int attempt) {
+        try {
+            Thread.sleep(200L * attempt);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 }

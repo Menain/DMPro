@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -86,19 +86,7 @@ public class AuditServiceImpl implements AuditService, DmWorkerRegisterNotify, U
         if (exists != null) {
             return;
         }
-        String userName = auditUid;
-        if (StringUtils.isNotBlank(auditUid)) {
-            DmAuthUserDO user = this.userService.getUserByUid(auditUid);
-            if (user != null) {
-                if (StringUtils.isNotBlank(user.getUsername())) {
-                    userName = user.getUsername();
-                } else if (StringUtils.isNotBlank(user.getAccount())) {
-                    userName = user.getAccount();
-                } else if (StringUtils.isNotBlank(user.getBindAccount())) {
-                    userName = user.getBindAccount();
-                }
-            }
-        }
+        String userName = this.resolveUserName(auditUid);
         DmDsDO dsDO = this.dsDal.dsMapper().queryDsIdentityById(dsId);
 
         DmExecSqlAuditDO auditDO = new DmExecSqlAuditDO();
@@ -132,6 +120,41 @@ public class AuditServiceImpl implements AuditService, DmWorkerRegisterNotify, U
         if (logInfo != null) {
             logger.info(logInfo.toString());
         }
+    }
+
+    /**
+     * Rejected SQL never reaches a worker, so dm_exec_sql_audit has no row for it. The attempt
+     * still belongs in the sql-audit log (same rolling file as executed statements), tagged
+     * [REJECTED] with the reason so it is distinguishable from a real execution failure.
+     */
+    @Override
+    public void logRejectedQuery(Long dsId, String auditUid, String sessionId, String sql, String reason) {
+        try {
+            String formatTime = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS").format(new Date());
+            logger.info("{} sessionId: {}, [REJECTED] uid: {}, username: {}, dsId: {}, requester: CONSOLE, reason: {}, sql: {}", formatTime,
+                sessionId, auditUid, this.resolveUserName(auditUid), dsId, getString(reason), getString(sql));
+        } catch (Throwable e) {
+            logger.warn("Failed to write rejected SQL audit log, uid=" + auditUid, e);
+        }
+    }
+
+    private String resolveUserName(String auditUid) {
+        String userName = auditUid;
+        if (StringUtils.isBlank(auditUid)) {
+            return userName;
+        }
+        DmAuthUserDO user = this.userService.getUserByUid(auditUid);
+        if (user == null) {
+            return userName;
+        }
+        if (StringUtils.isNotBlank(user.getUsername())) {
+            return user.getUsername();
+        } else if (StringUtils.isNotBlank(user.getAccount())) {
+            return user.getAccount();
+        } else if (StringUtils.isNotBlank(user.getBindAccount())) {
+            return user.getBindAccount();
+        }
+        return userName;
     }
 
     private LogInfo recodeSql(SqlExecNotifyDTO dto, String wsn) {

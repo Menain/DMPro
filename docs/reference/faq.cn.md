@@ -34,6 +34,10 @@ CloudDM 支持 MySQL、Oracle、MariaDB、PostgreSQL、IBM DB2、SQL Server、Oc
 
 SQL 审核会在 SQL 执行或变更交付前进行风险检查，并通过审核规则、安全规范和数据脱敏能力提示风险或阻断高风险语句。
 
+### MySQL 执行含 DUAL 的 SQL 为什么提示「表 DUAL 不存在」？
+
+`DUAL` 是 MySQL 的虚拟单行表，不在数据源元数据中。早期版本在执行前的列血缘分析阶段会把它当作普通表查询元数据，因此语句还没发到数据库就被拒绝。当前版本已把未限定 schema 的 `DUAL` 视为虚拟表并跳过元数据查询；升级并重启 Console 后即可正常执行 `SELECT ... FROM DUAL`。
+
 ### CloudDM 支持哪些流程类型？
 
 CloudDM 支持 SQL 审核、权限工单和变更流程三种流程。

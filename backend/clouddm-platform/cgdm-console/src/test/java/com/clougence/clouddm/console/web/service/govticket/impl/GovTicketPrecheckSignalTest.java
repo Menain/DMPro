@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -47,6 +47,7 @@ import com.clougence.clouddm.console.web.component.approval.ApprovalStateService
 import com.clougence.clouddm.console.web.component.approval.model.ApprovalMO;
 import com.clougence.clouddm.console.web.component.auth.DmAuthServiceForBiz;
 import com.clougence.clouddm.console.web.component.config.RootUserConfig;
+import com.clougence.clouddm.console.web.component.detectrule.SecRulesCheckResult;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
 import com.clougence.clouddm.console.web.component.execute.AutoExecService;
 import com.clougence.clouddm.console.web.component.governance.GovReturnNotifyService;
@@ -84,6 +85,7 @@ import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
 import com.clougence.clouddm.platform.dal.model.dbpair.DmDbPairDO;
 import com.clougence.clouddm.platform.dal.model.govticket.DmTicketDbStmtDO;
 import com.clougence.clouddm.sdk.execute.session.QueryRequest;
+import com.clougence.clouddm.sdk.service.secrules.RuleLevel;
 import com.clougence.clouddm.sdk.sql.analysis.behavior.BehaviorAction;
 import com.clougence.clouddm.sdk.sql.analysis.behavior.BehaviorObject;
 import com.clougence.clouddm.sdk.sql.analysis.behavior.BehaviorRelation;
@@ -263,7 +265,7 @@ public class GovTicketPrecheckSignalTest {
         when(namingDao.genApprovalBizId()).thenReturn("biz-test");
 
         SqlRowEstimator sqlRowEstimator = mock(SqlRowEstimator.class);
-        when(sqlRowEstimator.estimate(any(), any(), any(), any(), anyLong()))
+        when(sqlRowEstimator.estimateScripts(any(), any(), any(), any(), anyLong(), any(), anyInt(), anyLong(), any()))
             .thenReturn(SqlRowEstimator.EstimationResult.unknown());
 
         DmEnvParamService dmEnvParamService = mock(DmEnvParamService.class);
@@ -515,6 +517,67 @@ public class GovTicketPrecheckSignalTest {
         assertEquals(List.of("prod_db"), stock.getTables());
         assertNull(stock.getDatabases());
         assertEquals(Integer.valueOf(2), stock.getStmtCount());
+    }
+
+    // ============ precheck FAIL statement location (failStmtIndex / failStmtSql) ============
+
+    @Test
+    public void check_blockingRule_attributesTheOffendingStatement() {
+        SplitScript first = script(0, "UPDATE t_a SET c1 = 1", SplitQueryType.UPDATE);
+        first.setBodyStartCodeLine(1);
+        first.setBodyEndCodeLine(1);
+        SplitScript second = script(1, "ALTER TABLE t_a ADD COLUMN c9 INT",
+            SplitQueryType.ALTER_TABLE, SplitQueryType.ADD_COLUMN);
+        second.setBodyStartCodeLine(2);
+        second.setBodyEndCodeLine(2);
+        splitScripts = List.of(first, second);
+
+        SecRulesCheckResult rules = new SecRulesCheckResult();
+        rules.addResult("RULE_NO_DDL", RuleLevel.FAILURE, null, "DDL is forbidden here", second);
+        when(queryAnalysisService.analysisRulesStream(any(), any(), any(), anyInt(), anyInt(), any()))
+            .thenAnswer(inv -> java.util.stream.Stream.of(rules));
+
+        GovTicketV2CheckVO.GroupResult result = checkPreDdl(
+            "UPDATE t_a SET c1 = 1;\nALTER TABLE t_a ADD COLUMN c9 INT");
+
+        assertEquals("FAIL", result.getCheckStatus());
+        assertEquals(Integer.valueOf(2), result.getFailStmtIndex());
+        assertEquals("ALTER TABLE t_a ADD COLUMN c9 INT", result.getFailStmtSql());
+        assertEquals(2, result.getStatements().size());
+    }
+
+    @Test
+    public void check_databaseRejectsExplain_attributesTheOffendingStatement() {
+        splitScripts = List.of(script(0, "UPDATE t_a SET c1 = 1", SplitQueryType.UPDATE),
+            script(1, "UPDATE t_b SET c2 = 2", SplitQueryType.UPDATE));
+
+        SqlRowEstimator estimator = (SqlRowEstimator) ReflectionTestUtils.getField(service, "sqlRowEstimator");
+        when(estimator.estimateScripts(any(), any(), any(), any(), anyLong(), any(), anyInt(), anyLong(), any()))
+            .thenReturn(new SqlRowEstimator.EstimationResult(4L, true, List.of(
+                new SqlRowEstimator.StmtEstimation(1, 2L, null, false),
+                new SqlRowEstimator.StmtEstimation(2, 2L, "Unknown column 'c2' in 'field list'", false))));
+
+        GovTicketV2CheckVO.GroupResult result = checkPreDdl(
+            "UPDATE t_a SET c1 = 1;\nUPDATE t_b SET c2 = 2");
+
+        assertEquals("FAIL", result.getCheckStatus());
+        assertEquals(Integer.valueOf(2), result.getFailStmtIndex());
+        assertEquals("UPDATE t_b SET c2 = 2", result.getFailStmtSql());
+        assertTrue(result.getErrorMessage().contains("Unknown column"));
+    }
+
+    @Test
+    public void check_unsupportedType_stillShipsFullStatementListAndLocation() {
+        splitScripts = List.of(script(0, "UPDATE t_a SET c1 = 1", SplitQueryType.UPDATE),
+            script(1, "SET autocommit = 1", SplitQueryType.SESSION_SETTING_WRITE));
+
+        GovTicketV2CheckVO.GroupResult result = checkPreDdl(
+            "UPDATE t_a SET c1 = 1;\nSET autocommit = 1");
+
+        assertEquals("FAIL", result.getCheckStatus());
+        assertEquals(Integer.valueOf(2), result.getFailStmtIndex());
+        assertEquals("SET autocommit = 1", result.getFailStmtSql());
+        assertEquals(2, result.getStatements().size());
     }
 
     // ==================== helpers ====================

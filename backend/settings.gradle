@@ -106,10 +106,28 @@ include 'ds-hologres'; project(":ds-hologres").projectDir = file('clouddm-plugin
 include 's-test'; project(":s-test").projectDir = file('../tests/ds-test')
 
 // build
+// -Ptarget=all 出全部 tgz；也可用逗号列表，例如 -Ptarget=alone 只出单机版。
+// alone / console / sidecar 的 tgz 都要内置驱动 bundle，自动带上 pkg-builtin-drivers。
 def targetName = gradle.startParameter.projectProperties["target"]
-if (targetName == "all") {
-    include 'pkg-console'; project(":pkg-console").projectDir = file('../package/pkg/console')
-    include 'pkg-sidecar'; project(":pkg-sidecar").projectDir = file('../package/pkg/sidecar')
-    include 'pkg-alone'; project(":pkg-alone").projectDir = file('../package/pkg/alone')
-    include 'pkg-builtin-drivers'; project(":pkg-builtin-drivers").projectDir = file('../package/pkg/builtin-drivers')
+def targetProjects = [
+    "console"        : ["pkg-console", "../package/pkg/console"],
+    "sidecar"        : ["pkg-sidecar", "../package/pkg/sidecar"],
+    "alone"          : ["pkg-alone", "../package/pkg/alone"],
+    "builtin-drivers": ["pkg-builtin-drivers", "../package/pkg/builtin-drivers"],
+]
+def targets = targetName == null ? [] : targetName.split(",").collect { it.trim() }.findAll { it }
+if (targets.contains("all")) {
+    targets = ["console", "sidecar", "alone"]
+}
+if (targets.any { it in ["alone", "console", "sidecar"] } && !targets.contains("builtin-drivers")) {
+    targets = targets + "builtin-drivers"
+}
+targets.each { name ->
+    def target = targetProjects[name]
+    if (target == null) {
+        throw new GradleException("unknown -Ptarget value: ${name} " +
+                                  "(expected all, alone, console, sidecar or builtin-drivers)")
+    }
+    include target[0]
+    project(":${target[0]}").projectDir = file(target[1])
 }

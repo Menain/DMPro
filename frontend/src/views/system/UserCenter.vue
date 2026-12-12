@@ -79,7 +79,7 @@
                 </template>
               </dd>
             </div>
-            <div class="profile-field-row">
+            <div v-if="!isOidcAccount" class="profile-field-row">
               <dt>{{ $t('deng-lu-mi-ma') }}</dt>
               <dd>
                 <template v-if="editingField === 'password'">
@@ -113,7 +113,7 @@
       </div>
       <div v-show="activeTab === 'security'">
         <div>
-          <div class="profile-security-block">
+          <div v-if="!isOidcAccount" class="profile-security-block">
             <h3 class="profile-section-title">
               {{ $t('duo-yin-zi-ren-zheng') }}
               <span v-if="!userInfo.useMfa">{{ $t('wei-kai-qi') }}</span>
@@ -351,6 +351,10 @@ export default {
     },
     mfaInvalid() {
       return this.userInfo.useMfa && this.userInfo.mfaStatus !== 'ACTIVE';
+    },
+    // OIDC accounts authenticate and complete MFA at the IdP: no local password, no local MFA.
+    isOidcAccount() {
+      return this.userInfo.bindType === 'OIDC';
     },
     mfaAccountOptions() {
       return [

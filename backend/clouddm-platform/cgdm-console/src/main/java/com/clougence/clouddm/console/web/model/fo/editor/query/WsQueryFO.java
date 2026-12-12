@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,6 +21,7 @@ import com.clougence.clouddm.console.web.model.fo.editor.WsRequestFO;
 import com.clougence.clouddm.sdk.execute.resultset.echo.ReceiveMode;
 import com.clougence.clouddm.sdk.execute.session.QueryArg;
 import com.clougence.clouddm.sdk.execute.session.rdb.RdbIsolation;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -42,6 +43,14 @@ public class WsQueryFO extends WsRequestFO {
     private RdbIsolation   rdbIsolation;
 
     private boolean        viewOriginData;
+
+    /**
+     * Internal per-request statement timeout override (seconds). Not part of the client protocol:
+     * interactive queries keep the console profile, while system-driven execution (POC release)
+     * sets it programmatically so a long DDL is not killed by the 30s console timeout.
+     */
+    @JsonIgnore
+    private Integer        queryTimeoutSec;
 
     @Override
     public String resultOriginal() {

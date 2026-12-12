@@ -28,7 +28,9 @@
 
 EXECUTING、DONE、PARTIAL_FAILED、REVISING、暂停状态不能靠审批终止释放来源。还查询持久化 `RELEASE_EXEC_STARTED` 事件及非 PENDING 快照执行状态，防止异常修订后回到 APPROVED 时误判为首次执行；执行历史使用锁定当前读。整单 return 同样拒绝已有执行历史的发布单。
 
-所有页面移除发布单本地作废/撤销入口；通用审批工单 cancel/close 禁止 DM_PROD_RELEASE。旧管理 `/govrelease/cancel` 仅保留主账号/维护员作废 RETURNED 单的能力，申请人不能调用。
+所有页面移除发布单本地作废/撤销入口（**2026-12-05 起部分恢复，见下方修订**）；通用审批工单 cancel/close 禁止 DM_PROD_RELEASE。旧管理 `/govrelease/cancel` 仅保留主账号/维护员作废 RETURNED 单的能力，申请人不能调用。
+
+> **2026-12-05 修订**：新增「审批流程由 DBMS 发起」的用户建单场景（`releases/create-with-approval`）后，平台侧重新提供撤销入口：控制台发布单详情页「撤销发布单」按钮与 `POST /api/open/dbchange/releases/cancel-with-approval` 使用同一套逻辑——创建人 / 主账号 / 维护者可在发布单 `APPROVING` / `APPROVED` 且**未开始执行**时撤销，本地终止的同时通知钉桥撤销钉钉流程。审批流程由桥接在外部发起时仍由桥接撤销，不走该入口。`/govrelease/cancel` 扩展为按状态分发：`RETURNED` 走既有作废逻辑，`APPROVING`/`APPROVED` 走上述撤销逻辑；执行开始后（`EXECUTING`/`PAUSED` 或存在执行历史）平台侧不再允许撤销。
 
 ## 部署与联调
 

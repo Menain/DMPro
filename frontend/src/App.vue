@@ -12,6 +12,7 @@
       </div>
       <div class="loading-page" v-else-if="!showChild && showLoadingPage">
         <img :src="logoBrand" class="loading-brand-logo" alt="DBMS" />
+        <div class="loading-page__bar" aria-hidden="true"><span></span></div>
       </div>
       <SonnerToast />
     </div>
@@ -29,15 +30,10 @@ import { UPDATE_DM_GLOBAL_SETTING, UPDATE_PUBLIC_KEY } from '@/store/mutationTyp
 
 const SYSTEM_READY_POLL_INTERVAL_MS = 2000;
 
-// #/login(OIDC 直跳页)与 #/dologin(账密/OIDC 选择页)都是登录入口:
-// bootstrap 时跳过 getUserInfo 探测,否则未登录访问会被 401 重定向劫持,选择页无法直达
+// #/login 是对外登录入口(OIDC 直跳页);#/dologin(账密/OIDC 选择页)仅由登录页回退链接进入。
+// bootstrap 时跳过 getUserInfo 探测,否则未登录访问会被 401 重定向劫持,登录页无法直达。
 const isLoginEntryHash = (hash) => hash === '#/login' || hash.startsWith('#/login?') || hash === '#/dologin' || hash.startsWith('#/dologin?');
-const isPublicReleaseHash = (hash) =>
-  hash === '#/public/release' ||
-  hash.startsWith('#/public/release?') ||
-  hash.startsWith('#/public/release/') ||
-  hash === '#/public/tickets' ||
-  hash.startsWith('#/public/tickets?');
+const isPublicReleaseHash = (hash) => hash === '#/public/release' || hash.startsWith('#/public/release?') || hash.startsWith('#/public/release/');
 
 export default {
   name: 'App',
@@ -359,17 +355,37 @@ export default {
   top: 0;
   left: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 24px;
   width: 100vw;
   height: 100vh;
-  background: rgba(240, 242, 245, 0.96);
+  background: #ffffff;
 }
 
 .loading-brand-logo {
-  width: 200px;
+  width: 180px;
   height: auto;
   animation: logoPulse 2s ease-in-out infinite;
+}
+
+.loading-page__bar {
+  position: relative;
+  width: 96px;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgba(23, 23, 23, 0.08);
+
+  span {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 36px;
+    border-radius: 2px;
+    background: #3ecf8e;
+    animation: loadingBarSlide 1.2s ease-in-out infinite;
+  }
 }
 
 @keyframes logoPulse {
@@ -379,6 +395,15 @@ export default {
   }
   50% {
     opacity: 1;
+  }
+}
+
+@keyframes loadingBarSlide {
+  0% {
+    transform: translateX(-36px);
+  }
+  100% {
+    transform: translateX(96px);
   }
 }
 

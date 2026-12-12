@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -143,6 +143,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
     public void offerQueryRequest(WsQueryFO fo, Consumer<WsQueryResult> consumer) {
         if (!this.authCheckService.checkRoleAuthWithoutError(fo.getPrimaryUserId(), fo.getCurrentUserId(), SecRoleAuthLabel.DM_QUERY_CONSOLE)) {
             String message = RdpAuthUtils.missRoleAuthMsg(SecRoleAuthLabel.DM_QUERY_CONSOLE);
+            this.logRejectedQuery(fo, null, message);
             consumer.accept(BuildResMsgUtils.buildHintMsg(fo, message, MessageLevel.Error));
             consumer.accept(BuildResMsgUtils.buildDone(fo));
             return;
@@ -155,6 +156,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
         // 1. miss session id
         if (StringUtils.isBlank(sessionId)) {
             String message = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_NEED_SESSION_ID_ERROR.name());
+            this.logRejectedQuery(fo, null, message);
             consumer.accept(BuildResMsgUtils.buildHintMsg(fo, message, MessageLevel.Error));
             consumer.accept(BuildResMsgUtils.buildDone(fo));
             return;
@@ -169,6 +171,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
 
             if (!sessionInfo.toRdbCtx().isRdbAutoCommit()) {
                 String message = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_WORKER_STATUS_OFFLINE_RESET_SESSION_ERROR.name(), sessionInfo.getWsn());
+                this.logRejectedQuery(fo, null, message);
                 consumer.accept(BuildResMsgUtils.buildHintMsg(fo, message, MessageLevel.Error));
                 consumer.accept(BuildResMsgUtils.buildDone(fo));
                 return;
@@ -228,6 +231,75 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
         }
     }
 
+    /**
+     * Rejected SQL never reaches a worker, so dm_exec_sql_audit has no row to complete. Record
+     * the attempt (raw SQL + rejection reason) in the dedicated sql-audit log. A blank SQL or a
+     * failure resolving the datasource must not break the rejection itself.
+     */
+    private void logRejectedQuery(WsQueryFO fo, QueryCtx ctx, String reason) {
+        if (StringUtils.isBlank(fo.getQueryString())) {
+            return;
+        }
+        try {
+            Long dsId = null;
+            if (ctx != null && ctx.getLevels() != null && ctx.getLevels().dsDO() != null) {
+                dsId = ctx.getLevels().dsDO().getId();
+            } else if (fo.getLevels() != null) {
+                dsId = this.dmDsConfigService.parseLevels(fo.getLevels()).dsDO().getId();
+            }
+            this.auditService.logRejectedQuery(dsId, fo.getCurrentUserId(), fo.getSessionId(), fo.getQueryString(), reason);
+        } catch (Throwable e) {
+            log.warn("Failed to write rejected SQL audit log, uid={}", fo.getCurrentUserId(), e);
+        }
+    }
+
+    /**
+     * The database name a dm_db_pair mapping is keyed by. PostgreSQL declares Catalog=database
+     * and Schema=schema (defaults to "public"); matching on Schema would query "public" and
+     * never hit the mapping, so Catalog (database) is preferred. MySQL keeps its database name
+     * in Schema and has no Catalog, hence the fallback.
+     */
+    static String resolvePairDbName(Map<UmiTypes, Object> levelsParam) {
+        if (levelsParam == null) {
+            return null;
+        }
+        Object catalog = levelsParam.get(UmiTypes.Catalog);
+        Object schema = levelsParam.get(UmiTypes.Schema);
+        return StringUtils.toString(catalog != null && StringUtils.isNotBlank(StringUtils.toString(catalog))
+            ? catalog : schema);
+    }
+
+    /**
+     * True when the first token of the script (after leading whitespace and comments) is the
+     * standalone keyword EXPLAIN. Used only to reject a literal EXPLAIN sent as RequestQuery.
+     */
+    static boolean startsWithExplain(String sql) {
+        if (sql == null) {
+            return false;
+        }
+        int i = 0;
+        int len = sql.length();
+        while (i < len) {
+            char c = sql.charAt(i);
+            if (Character.isWhitespace(c)) {
+                i++;
+            } else if (c == '-' && i + 1 < len && sql.charAt(i + 1) == '-') {
+                int nl = sql.indexOf('\n', i + 2);
+                i = nl < 0 ? len : nl + 1;
+            } else if (c == '/' && i + 1 < len && sql.charAt(i + 1) == '*') {
+                int end = sql.indexOf("*/", i + 2);
+                i = end < 0 ? len : end + 2;
+            } else {
+                break;
+            }
+        }
+        if (i + 7 > len || !sql.regionMatches(true, i, "EXPLAIN", 0, 7)) {
+            return false;
+        }
+        int after = i + 7;
+        return after >= len || (!Character.isLetterOrDigit(sql.charAt(after)) && sql.charAt(after) != '_');
+    }
+
     // ------------------------------------------------------------------------
     //                                                         for RequestQuery
     // ------------------------------------------------------------------------
@@ -239,6 +311,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
             ctx = this.createQueryCtx(queryDTO);
         } catch (ErrorMessageException e) {
             log.error(e.getErrorMessage(), e);
+            this.logRejectedQuery(queryDTO, null, e.getErrorMessage());
             consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, e.getErrorMessage(), MessageLevel.Error));
             consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
             return;
@@ -257,6 +330,17 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
         String queryString = queryDTO.getQueryString();
         if (queryString.length() > MAX_QUERY_INPUT_LENGTH) {
             String message = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_SQL_TOO_LARGE_ERROR.name(), MAX_QUERY_INPUT_LENGTH);
+            this.logRejectedQuery(queryDTO, ctx, message);
+            consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, message, MessageLevel.Error));
+            consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
+            return;
+        }
+        // A literal EXPLAIN sent as RequestQuery is not the supported plan path: the platform
+        // produces the plan wrapper itself under RequestPlan. Reject it explicitly — letting it
+        // through ended in an NPE instead of a usable error.
+        if (!isExplain && startsWithExplain(queryString)) {
+            String message = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_EXPLAIN_REQUIRES_PLAN.name());
+            this.logRejectedQuery(queryDTO, ctx, message);
             consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, message, MessageLevel.Error));
             consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
             return;
@@ -268,6 +352,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
             String quota = String.valueOf(this.queryEditorService.getMaxTxSessionUserQuota());
             String message = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_WINDOW_LIMIT_ERROR.name(), quota);
 
+            this.logRejectedQuery(queryDTO, ctx, message);
             consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, message, MessageLevel.Error));
             consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
             return;
@@ -284,6 +369,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
         if (curQueueSize >= maxQueueSize) {
             log.warn("[" + curUid + "] submit query to queue failed, the queue is full. curSize = " + curQueueSize + ", maxSize = " + maxQueueSize);
             String message = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_QUEUE_FULL_ERROR.name());
+            this.logRejectedQuery(queryDTO, ctx, message);
             consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, message, MessageLevel.Error));
             consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
             return;
@@ -333,6 +419,11 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
         SessionSpi sessionSpi = ctx.getSessionSpi();
         QueryRequest temp = sessionSpi.createQueryRequest(ctx.getDsConfig());
         temp.setRequester(Requester.CONSOLE);
+        // Internal override (POC release): carried into every split request and kept by
+        // DmDsUtils.fillRequestConfig, which only backfills the requester profile when unset.
+        if (queryDTO.getQueryTimeoutSec() != null && queryDTO.getQueryTimeoutSec() > 0) {
+            temp.getResultConf().setQueryTimeoutSec(queryDTO.getQueryTimeoutSec());
+        }
         if (this.isUsingCacheResult()) {
             temp.getResultConf().setCacheResult(true);
             temp.getResultConf().setReceiveMode(queryDTO.getReceiveMode() == null ? ReceiveMode.PAGINATED : queryDTO.getReceiveMode());
@@ -434,11 +525,13 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
         } catch (AntlerSyntaxException e) {
             CodeLocation location = e.offsetLocation(queryDTO.getBasicCodeLine(), queryDTO.getBasicCodeColumn());
             String syntaxMsg = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_SYNTAX_ANALYSIS_ERROR.name(), location.getLineNumber(), location.getColumnNumber());
+            this.logRejectedQuery(queryDTO, ctx, syntaxMsg);
             consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, syntaxMsg, MessageLevel.Error));
             consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
             consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
             return processAsyncQueryReturn(ExitCode.finish(), queryDTO, ctx);
         } catch (ErrorMessageException e) {
+            this.logRejectedQuery(queryDTO, ctx, e.getErrorMessage());
             consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, e.getErrorMessage(), MessageLevel.Error));
             consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
             consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
@@ -446,6 +539,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
         } catch (Throwable e) {
             log.error(e.getMessage(), e);
             String str = e.getClass().getSimpleName() + ":" + e.getMessage();
+            this.logRejectedQuery(queryDTO, ctx, str);
             consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, str, MessageLevel.Error));
             consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
             consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
@@ -475,6 +569,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
                     message = rootCause.getMessage();
                 }
 
+                this.logRejectedQuery(queryDTO, ctx, message);
                 consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, message, MessageLevel.Error));
                 consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
                 consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
@@ -561,6 +656,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
             DmExecSessionDO session = this.queryService.getSessionInfo(curUserUid, sessionId);
             if (session != null && !java.util.Objects.equals(session.getDatasourceId(), currentDsId)) {
                 String message = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_SESSION_DATASOURCE_MISMATCH.name());
+                this.logRejectedQuery(queryDTO, ctx, message);
                 consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, message, MessageLevel.Error));
                 consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
                 consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
@@ -579,6 +675,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
             String authLabelI18n = DmI18nUtils.getMessage(SecDataAuthLabel.DM_DAUTH_QUERY);
             String authFailedMsg = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_NO_PERMISSION_MESSAGE.name(),
                 ctx.getLevels().dsDO().getInstanceId(), authLabelI18n);
+            this.logRejectedQuery(queryDTO, ctx, authFailedMsg);
             consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, authFailedMsg, MessageLevel.Error));
             consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
             consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
@@ -589,14 +686,13 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
         // If hit: DDL → reject (with ticket-link), DML → pass (and exempt env-read-only).
         // If not hit: existing 4 checks unchanged.
         Map<UmiTypes, Object> levelsParam = ctx.getLevels().levelsParam();
-        String currentDbName = levelsParam != null
-            ? StringUtils.toString(levelsParam.get(UmiTypes.Schema) != null
-                ? levelsParam.get(UmiTypes.Schema) : levelsParam.get(UmiTypes.Catalog))
-            : null;
+        String currentDbName = resolvePairDbName(levelsParam);
         if (StringUtils.isBlank(currentDbName) && ctx.getCtxDTO() != null) {
-            currentDbName = StringUtils.toString(ctx.getCtxDTO().getRdbSchema());
+            // Same rule as resolvePairDbName: a pair maps a database, so PostgreSQL's catalog must win
+            // over its schema (rdbSchema would be "public" and never match dm_db_pair.pre_db_name).
+            currentDbName = StringUtils.toString(ctx.getCtxDTO().getRdbCatalog());
             if (StringUtils.isBlank(currentDbName)) {
-                currentDbName = StringUtils.toString(ctx.getCtxDTO().getRdbCatalog());
+                currentDbName = StringUtils.toString(ctx.getCtxDTO().getRdbSchema());
             }
         }
 
@@ -613,6 +709,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
                 Set<SplitQueryType> queryTypes = request.getQueryTypes();
                 if (CollectionUtils.isEmpty(queryTypes) || queryTypes.contains(SplitQueryType.UNKNOWN)) {
                     String hasSwitchMsg = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_NONSUPPORT_QUERY_ERROR.name(), request.getQueryBody());
+                    this.logRejectedQuery(queryDTO, ctx, hasSwitchMsg);
                     consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, hasSwitchMsg, MessageLevel.Error));
                     consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
                     consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
@@ -631,6 +728,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
             if (hasDdl) {
                 String govMsg = DmI18nUtils.getMessage(
                     I18nDmMsgKeys.CONSOLE_QUERY_GOV_DDL_REJECT.name(), currentDbName, govPair.getId());
+                this.logRejectedQuery(queryDTO, ctx, govMsg);
                 consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, govMsg, MessageLevel.Error));
                 consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
                 consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
@@ -643,6 +741,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
             Set<SplitQueryType> queryTypes = request.getQueryTypes();
             if (CollectionUtils.isEmpty(queryTypes) || queryTypes.contains(SplitQueryType.UNKNOWN)) {
                 String hasSwitchMsg = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_NONSUPPORT_QUERY_ERROR.name(), request.getQueryBody());
+                this.logRejectedQuery(queryDTO, ctx, hasSwitchMsg);
                 consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, hasSwitchMsg, MessageLevel.Error));
                 consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
                 consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
@@ -661,6 +760,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
                         .anyMatch(behavior -> behavior.authKind() != SecDataAuthKind.READ);
                     if (hasNonReadBehavior) {
                         String authFailedMsg = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_ONLY_QUERY_MESSAGE.name());
+                        this.logRejectedQuery(queryDTO, ctx, authFailedMsg);
                         consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, authFailedMsg, MessageLevel.Error));
                         consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
                         consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
@@ -674,12 +774,14 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
         for (QueryRequest request : requestScripts) {
             if (request.hasQueryType(SplitQueryType.SWITCH_CATALOG) || request.hasQueryType(SplitQueryType.SWITCH_SCHEMA)) {
                 String hasSwitchMsg = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_NONSUPPORT_SWITCH_CTX_ERROR.name());
+                this.logRejectedQuery(queryDTO, ctx, hasSwitchMsg);
                 consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, hasSwitchMsg, MessageLevel.Error));
                 consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
                 consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
                 return false;
             } else if (request.hasQueryType(SplitQueryType.TRANSACTION)) {
                 String msg = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_NONSUPPORT_TRANSACTION_OPERATE_ERROR.name());
+                this.logRejectedQuery(queryDTO, ctx, msg);
                 consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, msg, MessageLevel.Error));
                 consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
                 consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
@@ -693,6 +795,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
             String authLabel = denied.authKind().getAuthLabel();
             String authLabelI18n = DmI18nUtils.getMessage(authLabel);
             String authFailedMsg = DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_NO_PERMISSION_MESSAGE.name(), denied.resource().getObjectPath(), authLabelI18n);
+            this.logRejectedQuery(queryDTO, ctx, authFailedMsg);
             consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, authFailedMsg, MessageLevel.Error));
             consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
             consumer.accept(BuildResMsgUtils.buildDone(queryDTO));
@@ -707,6 +810,9 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
             RuleLevel[] failedLevels = queryDTO.isForce() ? CHECK_LEVELS_FORCE : CHECK_LEVELS_NORMAL;
             if (checkResult.hasAnyTarget(failedLevels)) {
                 ctx.resetStatus();
+                String reason = StringUtils.isBlank(checkResult.getSpecName())
+                    ? "rule check rejected" : "rule check rejected: " + checkResult.getSpecName();
+                this.logRejectedQuery(queryDTO, ctx, reason);
                 consumer.accept(BuildResMsgUtils.buildRules(queryDTO, checkResult));
                 consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
                 consumer.accept(BuildResMsgUtils.buildClearHint(queryDTO));
@@ -715,6 +821,7 @@ public class ConsoleQueryService implements UnifiedPostConstruct, ConsoleQueryAp
             }
         } catch (Exception e) {
             log.error(e.getMessage(), e);
+            this.logRejectedQuery(queryDTO, ctx, e.getMessage());
             consumer.accept(BuildResMsgUtils.buildHintMsg(queryDTO, e.getMessage(), MessageLevel.Error));
             consumer.accept(BuildResMsgUtils.buildCost(queryDTO, ctx, true));
             consumer.accept(BuildResMsgUtils.buildDone(queryDTO));

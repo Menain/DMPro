@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +29,7 @@ import com.clougence.schema.umi.special.rdb.RdbUniqueKey;
 import com.clougence.schema.umi.struts.AttributeUmiData;
 import com.clougence.schema.umi.struts.UmiAttributeNames;
 import com.clougence.schema.umi.struts.constraint.NonNull;
+import com.clougence.utils.HexadecimalUtils;
 import com.clougence.utils.StringUtils;
 
 /**
@@ -41,17 +42,24 @@ import com.clougence.utils.StringUtils;
  * Scope: table structure only (columns, PK/UK/indexes/FKs, charset, collation,
  * engine, comments) — the same fields the patrol fingerprint compares. Table
  * partitions, triggers, views, routines, and column-level expression details the
- * fingerprint does not capture are intentionally not emitted.
+ * fingerprint does not capture are intentionally not emitted. Physical column
+ * order is never aligned: MySQL treats it as storage detail, and reordering a
+ * large table column by column is far riskier than the difference it removes.
  * <p>
  * Returns {@code null} when the source is not a MySQL-family table (missing
  * {@code COLUMN_TYPE}) or contains a generated column, rather than emitting DDL
- * that would not reproduce the structure.
+ * that would not reproduce the structure. The overloads taking {@code reasons}
+ * collect a human-readable explanation for that {@code null}, so the patrol can
+ * report why a table could not be aligned automatically.
  */
 public final class SchemaAlignSqlBuilder {
 
     public static final String DIFF_ONLY_PRE  = "ONLY_PRE";
     public static final String DIFF_ONLY_PROD = "ONLY_PROD";
     public static final String DIFF_MISMATCH  = "MISMATCH";
+
+    /** Prefix of the {@code ddl_sql} value that explains why no DDL was generated. */
+    public static final String UNSUPPORTED_PREFIX = "-- [UNSUPPORTED] ";
 
     private SchemaAlignSqlBuilder() {
     }
@@ -61,15 +69,20 @@ public final class SchemaAlignSqlBuilder {
      * null depending on the diff class; {@code tableName} is the fallback name.
      */
     public static String build(String diffClass, String tableName, RdbTable pre, RdbTable prod) {
+        return build(diffClass, tableName, pre, prod, null);
+    }
+
+    /** Same as {@link #build(String, String, RdbTable, RdbTable)}, collecting the reason when it returns null. */
+    public static String build(String diffClass, String tableName, RdbTable pre, RdbTable prod, List<String> reasons) {
         if (DIFF_ONLY_PRE.equals(diffClass)) {
             String name = pre != null && StringUtils.isNotBlank(pre.getName()) ? pre.getName() : tableName;
             return buildOnlyPre(name);
         }
         if (DIFF_ONLY_PROD.equals(diffClass)) {
-            return buildOnlyProd(prod);
+            return buildOnlyProd(prod, reasons);
         }
         if (DIFF_MISMATCH.equals(diffClass)) {
-            return buildMismatch(pre, prod);
+            return buildMismatch(pre, prod, reasons);
         }
         return null;
     }
@@ -84,17 +97,24 @@ public final class SchemaAlignSqlBuilder {
 
     /** PROD has the table, PRE does not: recreate it on the PRE side from PROD. */
     public static String buildOnlyProd(RdbTable prod) {
+        return buildOnlyProd(prod, null);
+    }
+
+    /** Same as {@link #buildOnlyProd(RdbTable)}, collecting the reason when it returns null. */
+    public static String buildOnlyProd(RdbTable prod, List<String> reasons) {
         if (prod == null || StringUtils.isBlank(prod.getName())) {
+            addReason(reasons, "PROD structure snapshot is missing");
             return null;
         }
         List<RdbColumn> columns = sortedColumns(prod);
         if (columns.isEmpty()) {
+            addReason(reasons, "PROD snapshot has no columns");
             return null;
         }
 
         List<String> lines = new ArrayList<>();
         for (RdbColumn column : columns) {
-            String definition = columnDefinition(column);
+            String definition = columnDefinition(column, reasons);
             if (definition == null) {
                 return null;
             }
@@ -126,13 +146,20 @@ public final class SchemaAlignSqlBuilder {
 
     /** Both sides have the table: emit ALTER statements until PRE matches PROD. */
     public static String buildMismatch(RdbTable pre, RdbTable prod) {
+        return buildMismatch(pre, prod, null);
+    }
+
+    /** Same as {@link #buildMismatch(RdbTable, RdbTable)}, collecting the reason when it returns null. */
+    public static String buildMismatch(RdbTable pre, RdbTable prod, List<String> reasons) {
         if (pre == null || prod == null || StringUtils.isBlank(prod.getName())) {
+            addReason(reasons, "structure snapshot is missing for " + (pre == null ? "PRE" : "PROD"));
             return null;
         }
         String table = prod.getName();
         List<RdbColumn> preColumns = sortedColumns(pre);
         List<RdbColumn> prodColumns = sortedColumns(prod);
         if (prodColumns.isEmpty()) {
+            addReason(reasons, "PROD snapshot has no columns");
             return null;
         }
         Map<String, RdbColumn> preByName = columnsByName(preColumns);
@@ -178,26 +205,24 @@ public final class SchemaAlignSqlBuilder {
             }
         }
 
-        // 5. added / changed columns, in PROD order so AFTER always references a column that exists by then
-        boolean reorder = reorderNeeded(preColumns, prodColumns, prodByName);
-        for (int i = 0; i < prodColumns.size(); i++) {
-            RdbColumn prodColumn = prodColumns.get(i);
-            String definition = columnDefinition(prodColumn);
+        // 5. added / changed columns. Physical order is not aligned: ADD appends at the
+        // end and MODIFY keeps the column where it is, so no FIRST/AFTER is emitted.
+        for (RdbColumn prodColumn : prodColumns) {
+            String definition = columnDefinition(prodColumn, reasons);
             if (definition == null) {
                 return null;
             }
-            String position = positionClause(prodColumns, i);
             RdbColumn preColumn = preByName.get(columnKey(prodColumn.getName()));
             if (preColumn == null) {
-                statements.add(alter + "ADD COLUMN " + definition + position + ";");
+                statements.add(alter + "ADD COLUMN " + definition + ";");
                 continue;
             }
-            String preDefinition = columnDefinition(preColumn);
+            String preDefinition = columnDefinition(preColumn, reasons);
             if (preDefinition == null) {
                 return null;
             }
-            if (reorder || !preDefinition.equals(definition)) {
-                statements.add(alter + "MODIFY COLUMN " + definition + position + ";");
+            if (!preDefinition.equals(definition)) {
+                statements.add(alter + "MODIFY COLUMN " + definition + ";");
             }
         }
 
@@ -250,15 +275,17 @@ public final class SchemaAlignSqlBuilder {
 
     // ==================== column ====================
 
-    private static String columnDefinition(RdbColumn column) {
+    private static String columnDefinition(RdbColumn column, List<String> reasons) {
         if (column == null || StringUtils.isBlank(column.getName())) {
             return null;
         }
         String columnType = attr(column, MyUmiAttributeNames.COLUMN_TYPE);
         if (StringUtils.isBlank(columnType)) {
+            addReason(reasons, "column `" + column.getName() + "`: COLUMN_TYPE missing (not a MySQL-family snapshot)");
             return null; // not a MySQL-family snapshot
         }
         if ("true".equalsIgnoreCase(attr(column, MyUmiAttributeNames.GENERATED))) {
+            addReason(reasons, "generated column `" + column.getName() + "` (expression not captured by the snapshot)");
             return null; // generated expression is not captured by the patrol snapshot
         }
 
@@ -302,6 +329,16 @@ public final class SchemaAlignSqlBuilder {
             if (Boolean.TRUE.equals(column.getDefaultValueIsFunc())) {
                 return "DEFAULT " + value;
             }
+            String columnType = attr(column, MyUmiAttributeNames.COLUMN_TYPE).toLowerCase(Locale.ROOT);
+            if (isHexLiteral(value) && columnType.startsWith("bit")) {
+                // The MySQL metadata adapter stores BIT defaults as 0x..; quoting that as a
+                // string is rejected by the server (Invalid default value, 1067).
+                return "DEFAULT b'" + hexToBitLiteral(value) + "'";
+            }
+            if (isHexLiteral(value) && (columnType.startsWith("binary") || columnType.startsWith("varbinary"))) {
+                // Hex literal, not a string: DEFAULT 0x.. is valid for binary columns.
+                return "DEFAULT " + value;
+            }
             return "DEFAULT " + quote(value);
         }
         if (column.hasConstraint(NonNull.class)) {
@@ -310,34 +347,21 @@ public final class SchemaAlignSqlBuilder {
         return "DEFAULT NULL";
     }
 
-    private static String positionClause(List<RdbColumn> prodColumns, int index) {
-        if (index <= 0) {
-            return " FIRST";
-        }
-        return " AFTER " + qi(prodColumns.get(index - 1).getName());
+    private static boolean isHexLiteral(String value) {
+        return value.startsWith("0x") || value.startsWith("0X");
     }
 
-    /**
-     * Column order only needs rewriting when the columns present on both sides
-     * appear in a different relative order. Adding/removing a column keeps the
-     * relative order of the rest intact.
-     */
-    private static boolean reorderNeeded(List<RdbColumn> preColumns, List<RdbColumn> prodColumns,
-                                         Map<String, RdbColumn> prodByName) {
-        List<String> preCommon = new ArrayList<>();
-        for (RdbColumn column : preColumns) {
-            if (prodByName.containsKey(columnKey(column.getName()))) {
-                preCommon.add(columnKey(column.getName()));
-            }
+    /** 0x00 → "0", 0x05 → "101": fit the bit literal to the value without exceeding bit(n). */
+    private static String hexToBitLiteral(String hexValue) {
+        String bits = HexadecimalUtils.hex2bit(hexValue.substring(2));
+        if (StringUtils.isBlank(bits)) {
+            return "0";
         }
-        Map<String, RdbColumn> preByName = columnsByName(preColumns);
-        List<String> prodCommon = new ArrayList<>();
-        for (RdbColumn column : prodColumns) {
-            if (preByName.containsKey(columnKey(column.getName()))) {
-                prodCommon.add(columnKey(column.getName()));
-            }
+        int firstOne = 0;
+        while (firstOne < bits.length() - 1 && bits.charAt(firstOne) == '0') {
+            firstOne++;
         }
-        return !preCommon.equals(prodCommon);
+        return bits.substring(firstOne);
     }
 
     // ==================== keys / indexes / fks ====================
@@ -476,6 +500,37 @@ public final class SchemaAlignSqlBuilder {
             options.add("COMMENT=" + quote(prod.getComment()));
         }
         return options;
+    }
+
+    /**
+     * The {@code ddl_sql} value stored for a table that cannot be generated: a single
+     * comment line carrying the reason, so the patrol report can explain the gap long
+     * after the {@link RdbTable} snapshots are gone. Returns null when no reason exists.
+     */
+    public static String unsupportedComment(List<String> reasons) {
+        if (reasons == null || reasons.isEmpty()) {
+            return null;
+        }
+        return UNSUPPORTED_PREFIX + String.join("; ", reasons);
+    }
+
+    /** True when {@code ddlSql} is a {@link #unsupportedComment(List)} marker, not real DDL. */
+    public static boolean isUnsupportedNote(String ddlSql) {
+        return ddlSql != null && ddlSql.startsWith(UNSUPPORTED_PREFIX);
+    }
+
+    /** The reason carried by an unsupported marker; empty for null or real DDL. */
+    public static String unsupportedReason(String ddlSql) {
+        if (!isUnsupportedNote(ddlSql)) {
+            return "";
+        }
+        return ddlSql.substring(UNSUPPORTED_PREFIX.length()).trim();
+    }
+
+    private static void addReason(List<String> reasons, String reason) {
+        if (reasons != null && !reasons.contains(reason)) {
+            reasons.add(reason);
+        }
     }
 
     // ==================== helpers ====================

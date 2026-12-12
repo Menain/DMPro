@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,6 +18,8 @@ package com.clougence.clouddm.console.web.component.governance.impl;
 import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
 
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Date;
 
 import org.junit.Before;
@@ -33,16 +35,19 @@ import com.clougence.clouddm.platform.dal.model.govpatrol.DmGovSchemaPatrolRunDO
 /**
  * Unit tests for SchemaPatrolScheduler (sub-task C, layer: tick lifecycle).
  * <p>
- * Pins: tick three-branch gate (disabled / RUNNING exists / interval not elapsed),
+ * Pins: weekly Sunday 22:00 window, disabled / RUNNING / already-ran-this-week gates,
  * all-pass starts AUTO run, exception never escapes.
  */
 public class SchemaPatrolSchedulerTest {
 
-    private SchemaPatrolScheduler scheduler;
-    private SchemaPatrolService  patrolService;
-    private GovSchemaPatrolDal   patrolDal;
-    private DmGovSchemaPatrolRunMapper runMapper;
-    private SystemDal           systemDal;
+    /** 2026-12-06 is a Sunday; 22:05 is inside the scheduled hour. */
+    private static final LocalDateTime SUNDAY_2205 = LocalDateTime.of(2026, 12, 6, 22, 5);
+
+    private SchemaPatrolScheduler        scheduler;
+    private SchemaPatrolService          patrolService;
+    private GovSchemaPatrolDal           patrolDal;
+    private DmGovSchemaPatrolRunMapper   runMapper;
+    private SystemDal                    systemDal;
 
     @Before
     public void setUp() {
@@ -60,11 +65,18 @@ public class SchemaPatrolSchedulerTest {
     }
 
     @Test
+    public void tick_outsideSundayWindow_doesNotStartRun() {
+        scheduler.tickAt(LocalDateTime.of(2026, 12, 6, 21, 30));
+
+        verify(patrolService, never()).startRun(any(), any(), any());
+    }
+
+    @Test
     public void tick_disabled_doesNotStartRun() {
         when(systemDal.fetchSystemConf(eq("govSchemaPatrolEnabled"), eq(Boolean.class), any()))
             .thenReturn(false);
 
-        scheduler.tick();
+        scheduler.tickAt(SUNDAY_2205);
 
         verify(runMapper, never()).queryRunning();
         verify(patrolService, never()).startRun(any(), any(), any());
@@ -79,32 +91,30 @@ public class SchemaPatrolSchedulerTest {
         running.setStatus("RUNNING");
         when(runMapper.queryRunning()).thenReturn(running);
 
-        scheduler.tick();
+        scheduler.tickAt(SUNDAY_2205);
 
         verify(runMapper, never()).queryLatestAuto();
         verify(patrolService, never()).startRun(any(), any(), any());
     }
 
     @Test
-    public void tick_intervalNotElapsed_doesNotStartRun() {
+    public void tick_alreadyRanThisWeek_doesNotStartRun() {
         when(systemDal.fetchSystemConf(eq("govSchemaPatrolEnabled"), eq(Boolean.class), any()))
             .thenReturn(true);
         when(runMapper.queryRunning()).thenReturn(null);
 
         DmGovSchemaPatrolRunDO lastAuto = new DmGovSchemaPatrolRunDO();
         lastAuto.setId(1L);
-        lastAuto.setGmtCreate(new Date(System.currentTimeMillis() - 10 * 60_000));
+        lastAuto.setGmtCreate(toDate(SUNDAY_2205));
         when(runMapper.queryLatestAuto()).thenReturn(lastAuto);
-        when(systemDal.fetchSystemConf(eq("govSchemaPatrolIntervalMinutes"), eq(Long.class), any()))
-            .thenReturn(1440L);
 
-        scheduler.tick();
+        scheduler.tickAt(SUNDAY_2205.plusMinutes(10));
 
         verify(patrolService, never()).startRun(any(), any(), any());
     }
 
     @Test
-    public void tick_allConditionsMet_startsAutoRun() {
+    public void tick_noAutoRunThisWeek_startsRun() {
         when(systemDal.fetchSystemConf(eq("govSchemaPatrolEnabled"), eq(Boolean.class), any()))
             .thenReturn(true);
         when(runMapper.queryRunning()).thenReturn(null);
@@ -112,27 +122,25 @@ public class SchemaPatrolSchedulerTest {
         when(patrolService.startRun(eq("AUTO"), eq("SYSTEM"), isNull()))
             .thenReturn(42L);
 
-        scheduler.tick();
+        scheduler.tickAt(SUNDAY_2205);
 
         verify(patrolService).startRun("AUTO", "SYSTEM", null);
     }
 
     @Test
-    public void tick_intervalElapsed_startsRun() {
+    public void tick_lastAutoFromPreviousWeek_startsRun() {
         when(systemDal.fetchSystemConf(eq("govSchemaPatrolEnabled"), eq(Boolean.class), any()))
             .thenReturn(true);
         when(runMapper.queryRunning()).thenReturn(null);
 
         DmGovSchemaPatrolRunDO lastAuto = new DmGovSchemaPatrolRunDO();
         lastAuto.setId(1L);
-        lastAuto.setGmtCreate(new Date(System.currentTimeMillis() - 2 * 24 * 60 * 60_000L));
+        lastAuto.setGmtCreate(toDate(SUNDAY_2205.minusDays(7)));
         when(runMapper.queryLatestAuto()).thenReturn(lastAuto);
-        when(systemDal.fetchSystemConf(eq("govSchemaPatrolIntervalMinutes"), eq(Long.class), any()))
-            .thenReturn(1440L);
         when(patrolService.startRun(eq("AUTO"), eq("SYSTEM"), isNull()))
             .thenReturn(43L);
 
-        scheduler.tick();
+        scheduler.tickAt(SUNDAY_2205);
 
         verify(patrolService).startRun("AUTO", "SYSTEM", null);
     }
@@ -141,14 +149,13 @@ public class SchemaPatrolSchedulerTest {
     public void tick_exceptionDoesNotPropagate() {
         // fetchSystemConf throws — fetchConfig catches and returns default (true),
         // so the tick continues but other mocks return defaults (null = no RUNNING,
-        // null = no lastAuto). The key pin: exception does not escape tick().
+        // null = no lastAuto). The key pin: exception does not escape tickAt().
         when(systemDal.fetchSystemConf(eq("govSchemaPatrolEnabled"), eq(Boolean.class), any()))
             .thenThrow(new RuntimeException("config read error"));
         when(runMapper.queryRunning()).thenReturn(null);
         when(runMapper.queryLatestAuto()).thenReturn(null);
 
-        // Should not throw — this is the pin
-        scheduler.tick();
+        scheduler.tickAt(SUNDAY_2205);
     }
 
     @Test
@@ -160,6 +167,10 @@ public class SchemaPatrolSchedulerTest {
         when(patrolService.startRun(eq("AUTO"), eq("SYSTEM"), isNull()))
             .thenReturn(-1L);
 
-        scheduler.tick();
+        scheduler.tickAt(SUNDAY_2205);
+    }
+
+    private static Date toDate(LocalDateTime time) {
+        return Date.from(time.atZone(ZoneId.systemDefault()).toInstant());
     }
 }

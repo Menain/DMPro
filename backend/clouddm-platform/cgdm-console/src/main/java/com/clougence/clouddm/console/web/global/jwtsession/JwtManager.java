@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -80,7 +80,6 @@ public class JwtManager {
         ignoreEndWithUrl.add(DmControllerUrlPrefix.CONSOLE_PREFIX + "/dmGlobalSettings");
         ignoreEndWithUrl.add(DmControllerUrlPrefix.CONSOLE_PREFIX + "/resource/fetch");
         ignoreEndWithUrl.add(DmControllerUrlPrefix.CONSOLE_PREFIX + "/public/release/detail");
-        ignoreEndWithUrl.add(DmControllerUrlPrefix.CONSOLE_PREFIX + "/public/tickets/detail");
     }
 
     private boolean ignoreVerify(HttpServletRequest request) {
@@ -170,6 +169,10 @@ public class JwtManager {
     }
 
     public JwtCheckResult preHandle(HttpServletRequest request, HttpServletResponse response, Supplier<RequestAuth> authSupplier, Object handler) {
+        // Token refresh writes a cookie through RdpWebUtils, which needs the request context; the
+        // WebSocket handshake path reaches here without the MVC interceptor's initLocal call.
+        RdpWebUtils.initLocal(this.config, request);
+
         RequestAuth requestAuth = authSupplier.get();
         if (requestAuth != null) {
             RdpWebUtils.currentLocal().setAuthLabel(requestAuth.value());

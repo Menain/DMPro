@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
  */
 package com.clougence.clouddm.console.web.component.governance.impl;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -33,13 +34,19 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.clougence.clouddm.api.common.boot.UnifiedPostConstruct;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
-import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.component.governance.PatrolItemPage;
 import com.clougence.clouddm.console.web.component.governance.ReleaseSchemaPrecheckService;
 import com.clougence.clouddm.console.web.component.governance.SchemaAlignSqlBuilder;
+import com.clougence.clouddm.console.web.component.governance.SchemaAlignSqlBuilderPg;
+import com.clougence.clouddm.console.web.component.governance.SchemaArchiveBatch;
+import com.clougence.clouddm.console.web.component.governance.SchemaArchiveService;
+import com.clougence.clouddm.console.web.component.governance.SchemaDialectSupport;
 import com.clougence.clouddm.console.web.component.governance.SchemaDriftDetailDiffer;
 import com.clougence.clouddm.console.web.component.governance.SchemaFingerprintUtils;
+import com.clougence.clouddm.console.web.component.governance.SchemaLevels;
 import com.clougence.clouddm.console.web.component.governance.SchemaPatrolService;
+import com.clougence.clouddm.console.web.component.patrol.GhostOldTableCleanupService;
+import com.clougence.clouddm.console.web.component.patrol.GhostOldTableNames;
 import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolAlignSqlVO;
 import com.clougence.clouddm.console.web.component.schema.DsSchemaService;
 import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolItemVO;
@@ -56,6 +63,7 @@ import com.clougence.clouddm.platform.dal.mapper.datasource.DmDsMapper;
 import com.clougence.clouddm.platform.dal.mapper.govpatrol.DmGovSchemaPatrolItemMapper;
 import com.clougence.clouddm.platform.dal.mapper.govpatrol.DmGovSchemaPatrolRunMapper;
 import com.clougence.clouddm.platform.dal.model.datasource.DmDsDO;
+import com.clougence.clouddm.platform.dal.model.system.DmSysEnvDO;
 import com.clougence.clouddm.platform.dal.model.dbpair.DmDbPairDO;
 import com.clougence.clouddm.platform.dal.model.govpatrol.DmGovSchemaPatrolItemDO;
 import com.clougence.clouddm.platform.dal.model.govpatrol.DmGovSchemaPatrolRunDO;
@@ -83,20 +91,21 @@ import lombok.extern.slf4j.Slf4j;
  * DBs directly). Compares fingerprints, classifies diffs into three explain
  * classes, and persists results.
  * <p>
- * Read-only red line: only listLeaf and realTimeFetchSelectObject metadata RPCs
- * are issued — never any DDL/DML against user databases.
+ * Read-only red line: drift comparison issues only listLeaf and realTimeFetchSelectObject
+ * metadata RPCs — never DDL/DML against user databases. The single exception is the weekly
+ * AUTO ghost-old-table cleanup ({@link GhostOldTableCleanupService}), which drops expired
+ * gh-ost leftovers by design.
  * <p>
  * Throttle: pair-serial, table-serial, inter-table sleep, per-pair table limit,
  * per-pair time budget. Pair-level failure isolation — one pair's error never
  * escapes to the daemon thread.
  */
-@Slf4j
+@Slf4j(topic = "patrol-logger")
 @Service
 public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPostConstruct {
 
     // ==================== config keys ====================
     private static final String CFG_ENABLED         = "govSchemaPatrolEnabled";
-    private static final String CFG_INTERVAL_MIN    = "govSchemaPatrolIntervalMinutes";
     private static final String CFG_TABLE_LIMIT     = "govSchemaPatrolTableLimit";
     private static final String CFG_BUDGET_MIN      = "govSchemaPatrolBudgetMinutes";
     private static final String CFG_SLEEP_MS        = "govSchemaPatrolSleepMs";
@@ -118,6 +127,7 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
     private static final String EXPLAIN_UNEXPLAINED = "UNEXPLAINED";
 
     private static final String SYSTEM_OPERATOR    = "SYSTEM";
+    private static final String TRIGGER_AUTO       = "AUTO";
 
     // ==================== dependencies ====================
     @Resource
@@ -138,6 +148,10 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
     private SystemDal                  systemDal;
     @Resource
     private ReleaseSchemaPrecheckService precheckService;
+    @Resource
+    private SchemaArchiveService         schemaArchiveService;
+    @Resource
+    private GhostOldTableCleanupService  ghostOldTableCleanupService;
 
     private ExecutorService patrolExecutor;
 
@@ -213,6 +227,8 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         run.setStartedBy(startedBy);
         runMapper.insertRun(run);
         long runId = run.getId();
+        log.info("[SchemaPatrol] run={} started: trigger={}, pairs={}, startedBy={}",
+            runId, triggerType, pairs.size(), startedBy);
 
         // Async execute — activeRunId set before submit so stopRun never mistakes
         // a queued run for an orphan (cleared in executeRun's finally).
@@ -220,7 +236,7 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         final List<DmDbPairDO> finalPairs = pairs;
         patrolExecutor.submit(() -> {
             try {
-                executeRun(runId, finalPairs);
+                executeRun(runId, finalPairs, triggerType);
             } catch (Exception e) {
                 log.error("[SchemaPatrol] executeRun failed for runId={}", runId, e);
                 try {
@@ -298,6 +314,7 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
             vo.setExplainClass(item.getExplainClass());
             vo.setExplainRef(item.getExplainRef());
             vo.setDetailJson(item.getDetailJson());
+            vo.setAlignSql(item.getDdlSql());
             result.add(vo);
         }
         PatrolItemPage resultPage = new PatrolItemPage();
@@ -313,7 +330,7 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         GovPatrolAlignSqlVO vo = new GovPatrolAlignSqlVO();
         List<String> unsupported = new ArrayList<>();
         StringBuilder script = new StringBuilder();
-        script.append("-- CloudDM schema alignment script\n");
+        script.append("-- DBMS schema alignment script\n");
         script.append("-- run: ").append(runId).append('\n');
         script.append("-- target: align PRE (预发) to PROD (生产)\n");
         script.append("-- order: CREATE (prod-only) -> ALTER (mismatch) -> DROP (pre-only)\n\n");
@@ -321,8 +338,11 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         int tableCount = 0;
         String currentPair = null;
         for (DmGovSchemaPatrolItemDO row : rows) {
-            if (StringUtils.isBlank(row.getDdlSql())) {
-                unsupported.add(row.getPairId() + ":" + row.getTableName());
+            String alignSql = row.getDdlSql();
+            if (StringUtils.isBlank(alignSql) || SchemaAlignSqlBuilder.isUnsupportedNote(alignSql)) {
+                String reason = SchemaAlignSqlBuilder.unsupportedReason(alignSql);
+                String label = row.getPairId() + ":" + row.getTableName();
+                unsupported.add(StringUtils.isBlank(reason) ? label : label + " (" + reason + ")");
                 continue;
             }
             String pairLabel = row.getPairId() + " (" + row.getPreDbName() + " -> " + row.getProdDbName() + ")";
@@ -331,7 +351,7 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
                 script.append("-- ===== pair ").append(pairLabel).append(" =====\n\n");
             }
             script.append("-- [").append(row.getDiffClass()).append("] ").append(row.getTableName()).append('\n');
-            script.append(row.getDdlSql()).append("\n\n");
+            script.append(alignSql).append("\n\n");
             tableCount++;
         }
 
@@ -370,25 +390,35 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
 
     // ==================== executeRun (async) ====================
 
+    /** Package-private overload for callers without a trigger context (tests). */
     void executeRun(long runId, List<DmDbPairDO> pairs) {
+        executeRun(runId, pairs, null);
+    }
+
+    void executeRun(long runId, List<DmDbPairDO> pairs, String triggerType) {
         DmGovSchemaPatrolRunMapper runMapper = govSchemaPatrolDal.runMapper();
         boolean partial = false;
         int totalUnexplained = 0;
         int pairsDone = 0;
 
         List<String> incompleteReasons = new ArrayList<>();
+        List<SchemaArchiveBatch.PairTables> archivePairs = new ArrayList<>();
         try {
             for (DmDbPairDO pair : pairs) {
                 if (isCancelRequested(runId)) {
                     break;
                 }
+                log.info("[SchemaPatrol] run={} progress {}/{}: pair={} start (pre={}/{}, prod={}/{})",
+                    runId, pairsDone + 1, pairs.size(), pair.getId(),
+                    pair.getPreDsId(), pair.getPreDbName(), pair.getProdDsId(), pair.getProdDbName());
                 try {
-                    PairResult result = patrolPair(pair, runId);
+                    PairResult result = patrolPair(pair, runId, triggerType);
                     totalUnexplained += result.unexplainedCount;
                     if (result.partial) {
                         partial = true;
                         incompleteReasons.addAll(result.partialReasons);
                     }
+                    archivePairs.add(toArchivePair(pair, result));
                 } catch (Exception e) {
                     log.error("[SchemaPatrol] Pair {} (pre={},prod={}) failed: {}",
                         pair.getId(), pair.getPreDbName(), pair.getProdDbName(), e.getMessage(), e);
@@ -401,6 +431,7 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
                     log.warn("[SchemaPatrol] Failed to increment pairs_done for run {}", runId, e);
                 }
                 pairsDone++;
+                log.info("[SchemaPatrol] run={} progress {}/{}: pair={} finished", runId, pairsDone, pairs.size(), pair.getId());
             }
 
             String status;
@@ -419,6 +450,10 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
                 error = truncate(String.join("\n", incompleteReasons), 1000);
             }
             runMapper.updateStatus(runId, status, pairsDone, totalUnexplained, error);
+
+            // Archive after the patrol status is final: the archive is an audit record,
+            // not part of patrol semantics, and its failure must not affect the run.
+            archiveRunStructures(runId, triggerType, status, pairs.size(), archivePairs, incompleteReasons);
 
             // Retention cleanup
             int keepRuns = fetchConfig(CFG_KEEP_RUNS, Integer.class, 30);
@@ -441,6 +476,41 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         return cancelRequestedRunId.get() == runId;
     }
 
+    private static SchemaArchiveBatch.PairTables toArchivePair(DmDbPairDO pair, PairResult result) {
+        SchemaArchiveBatch.PairTables archivePair = new SchemaArchiveBatch.PairTables();
+        archivePair.setPairId(pair.getId());
+        archivePair.setProdDsId(pair.getProdDsId());
+        archivePair.setProdDbName(pair.getProdDbName());
+        archivePair.setProdSchemaName(pair.getProdSchemaName());
+        archivePair.setMysqlFamily(result.mysqlFamily);
+        archivePair.getTables().addAll(result.archiveTables);
+        return archivePair;
+    }
+
+    /**
+     * Persist the production structures this run fetched. Never fails the run: the
+     * patrol has already finished, and a broken archive is retried on the next
+     * weekly cycle rather than by turning a good patrol into a failed one.
+     */
+    private void archiveRunStructures(long runId, String triggerType, String status, int pairsTotal,
+                                      List<SchemaArchiveBatch.PairTables> archivePairs, List<String> notes) {
+        if (archivePairs.isEmpty()) {
+            return;
+        }
+        SchemaArchiveBatch batch = new SchemaArchiveBatch();
+        batch.setPatrolRunId(runId);
+        batch.setTriggerType(triggerType);
+        batch.setPatrolStatus(status);
+        batch.setPairsTotal(pairsTotal);
+        batch.getPairs().addAll(archivePairs);
+        batch.getNotes().addAll(notes);
+        try {
+            schemaArchiveService.archivePatrolRun(batch);
+        } catch (Exception e) {
+            log.error("[SchemaPatrol] Failed to archive production structures for run {}", runId, e);
+        }
+    }
+
     /** "Pair 3 (pre_db <-> prod_db)" — label used in incomplete-parts notes. */
     private static String pairLabel(DmDbPairDO pair) {
         return "Pair " + pair.getId() + " (" + pair.getPreDbName() + " <-> " + pair.getProdDbName() + ")";
@@ -449,6 +519,10 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
     // ==================== per-pair patrol ====================
 
     PairResult patrolPair(DmDbPairDO pair, long runId) throws Exception {
+        return patrolPair(pair, runId, null);
+    }
+
+    PairResult patrolPair(DmDbPairDO pair, long runId, String triggerType) throws Exception {
         PairResult result = new PairResult();
 
         long preDsId = pair.getPreDsId();
@@ -470,15 +544,40 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         }
 
         // Build levelsParam for both sides
-        Map<UmiTypes, Object> preLevelsParam = buildLevelsParam(preDsDO, preDb);
-        Map<UmiTypes, Object> prodLevelsParam = buildLevelsParam(prodDsDO, prodDb);
+        Map<UmiTypes, Object> preLevelsParam = buildLevelsParam(preDsDO, preDb, pair.getPreSchemaName());
+        Map<UmiTypes, Object> prodLevelsParam = buildLevelsParam(prodDsDO, prodDb, pair.getProdSchemaName());
+
+        // Alignment DDL is rendered by the MySQL or PostgreSQL builder. Unsupported or
+        // mixed-family pairs are recorded as an explicit unsupported note instead of
+        // emitting foreign syntax (or silently nothing).
+        String alignUnsupported = alignUnsupportedReason(preDsDO, prodDsDO);
+        boolean pgAlign = alignUnsupported == null && SchemaDialectSupport.isPostgresFamily(preDsDO.getDataSourceType());
+        String preSchema = pair.getPreSchemaName();
+        result.mysqlFamily = SchemaDialectSupport.isMysqlFamily(prodDsDO.getDataSourceType());
+        // Only both-MySQL pairs use the MySQL attribute model; a PostgreSQL pair (or a
+        // mixed pair, which cannot be equivalent anyway) compares generic + PG attributes.
+        boolean fingerprintMysql = SchemaDialectSupport.isMysqlFamily(preDsDO.getDataSourceType())
+                                   && SchemaDialectSupport.isMysqlFamily(prodDsDO.getDataSourceType());
+
+        // Log context: environment of each side, so a patrol line can be tied to
+        // PRE/PROD (or a custom env name) without joining datasource rows by hand.
+        String envPair = envName(preDsDO) + "/" + envName(prodDsDO);
 
         // Build explain context (EXEMPT_ACTIVE + PENDING_RELEASE table sets)
         ExplainContext ctx = buildExplainContext(pair);
 
-        // Fetch table lists (refreshCache=true to discover out-of-band tables)
-        List<String> preTables = listTableNames(preDsDO, preLevelsParam);
-        List<String> prodTables = listTableNames(prodDsDO, prodLevelsParam);
+        // Fetch table lists (refreshCache=true to discover out-of-band tables).
+        // gh-ost cut-over leftovers (_<table>_<timestamp>_del) are not schema content: keep them
+        // out of the drift diff on every run, and let the weekly AUTO run drop expired ones.
+        List<String> preTables = new ArrayList<>(listTableNames(preDsDO, preLevelsParam));
+        List<String> prodTables = new ArrayList<>(listTableNames(prodDsDO, prodLevelsParam));
+        List<String> preGhostOldTables = removeGhostOldTables(preTables);
+        List<String> prodGhostOldTables = removeGhostOldTables(prodTables);
+        if (TRIGGER_AUTO.equals(triggerType)) {
+            LocalDateTime now = LocalDateTime.now();
+            this.ghostOldTableCleanupService.cleanupExpired(runId, pair.getId(), "PRE", preDsDO, preDb, preGhostOldTables, now);
+            this.ghostOldTableCleanupService.cleanupExpired(runId, pair.getId(), "PROD", prodDsDO, prodDb, prodGhostOldTables, now);
+        }
 
         Set<String> preSet = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         preSet.addAll(preTables);
@@ -498,7 +597,12 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         common.addAll(preSet);
         common.retainAll(prodSet);
 
+        log.info("[SchemaPatrol] run={} pair={} env={} db={}<->{} tables: pre={}, prod={}, onlyPre={}, onlyProd={}, common={}",
+            runId, pair.getId(), envPair, preDb, prodDb, preSet.size(), prodSet.size(), onlyPre.size(), onlyProd.size(), common.size());
+
         List<DmGovSchemaPatrolItemDO> items = new ArrayList<>();
+        int totalTables = onlyPre.size() + onlyProd.size() + common.size();
+        int tableIndex = 0;
 
         // One-sided tables (ONLY_PRE / ONLY_PROD): existence is already known from
         // the two table lists — no live fetch, no throttle, no cancel checkpoint;
@@ -506,14 +610,24 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         for (String table : onlyPre) {
             String detail = SchemaDriftDetailDiffer.onlyOneSideJson(true, false);
             ExplainResult explain = classifyExplain(table, DIFF_ONLY_PRE, ctx);
-            items.add(buildItem(runId, pair, table, DIFF_ONLY_PRE, explain, detail, SchemaAlignSqlBuilder.buildOnlyPre(table)));
+            items.add(buildItem(runId, pair, table, DIFF_ONLY_PRE, explain, detail,
+                alignUnsupported != null ? SchemaAlignSqlBuilder.unsupportedComment(List.of(alignUnsupported))
+                    : (pgAlign ? SchemaAlignSqlBuilderPg.buildOnlyPre(preSchema, table)
+                        : SchemaAlignSqlBuilder.buildOnlyPre(table))));
+            log.info("[SchemaPatrol] run={} pair={} env={} db={}<->{} table={} progress={}/{} diff={}", runId, pair.getId(),
+                envPair, preDb, prodDb, table, ++tableIndex, totalTables, DIFF_ONLY_PRE);
         }
         for (String table : onlyProd) {
             if (isCancelRequested(runId)) break;
             String detail = SchemaDriftDetailDiffer.onlyOneSideJson(false, true);
             ExplainResult explain = classifyExplain(table, DIFF_ONLY_PROD, ctx);
-            String ddlSql = buildOnlyProdSql(prodDsDO, prodLevelsParam, table);
+            // Fetched once: the same RdbTable feeds the diff item's CREATE text and the archive.
+            RdbTable prodTable = fetchTable(prodDsDO, prodLevelsParam, table);
+            result.archiveTables.add(archiveEntry(table, prodTable));
+            String ddlSql = buildOnlyProdSql(table, prodTable, alignUnsupported, pgAlign, preSchema);
             items.add(buildItem(runId, pair, table, DIFF_ONLY_PROD, explain, detail, ddlSql));
+            log.info("[SchemaPatrol] run={} pair={} env={} db={}<->{} table={} progress={}/{} diff={}", runId, pair.getId(),
+                envPair, preDb, prodDb, table, ++tableIndex, totalTables, DIFF_ONLY_PROD);
         }
 
         // Common tables (MISMATCH check): two live structure fetches per table —
@@ -535,18 +649,22 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
 
             RdbTable preTable = fetchTable(preDsDO, preLevelsParam, table);
             RdbTable prodTable = fetchTable(prodDsDO, prodLevelsParam, table);
+            result.archiveTables.add(archiveEntry(table, prodTable));
 
-            String preFp = fingerprintOf(preTable);
-            String prodFp = fingerprintOf(prodTable);
+            String preFp = fingerprintOf(preTable, fingerprintMysql);
+            String prodFp = fingerprintOf(prodTable, fingerprintMysql);
 
-            if (!preFp.equals(prodFp)) {
-                String preJson = preTable != null ? SchemaFingerprintUtils.canonicalJson(preTable) : null;
-                String prodJson = prodTable != null ? SchemaFingerprintUtils.canonicalJson(prodTable) : null;
+            boolean mismatch = !preFp.equals(prodFp);
+            if (mismatch) {
+                String preJson = preTable != null ? SchemaFingerprintUtils.canonicalJson(preTable, fingerprintMysql) : null;
+                String prodJson = prodTable != null ? SchemaFingerprintUtils.canonicalJson(prodTable, fingerprintMysql) : null;
                 String detail = SchemaDriftDetailDiffer.diffTableJson(preJson, prodJson);
                 ExplainResult explain = classifyExplain(table, DIFF_MISMATCH, ctx);
-                String ddlSql = SchemaAlignSqlBuilder.buildMismatch(preTable, prodTable);
+                String ddlSql = buildMismatchSql(table, preTable, prodTable, alignUnsupported, pgAlign, preSchema);
                 items.add(buildItem(runId, pair, table, DIFF_MISMATCH, explain, detail, ddlSql));
             }
+            log.info("[SchemaPatrol] run={} pair={} env={} db={}<->{} table={} progress={}/{} diff={}", runId, pair.getId(),
+                envPair, preDb, prodDb, table, ++tableIndex, totalTables, mismatch ? DIFF_MISMATCH : "NONE");
             compared++;
         }
 
@@ -665,13 +783,8 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         return dbPairDal.pairMapper().selectList(wrapper);
     }
 
-    private Map<UmiTypes, Object> buildLevelsParam(DmDsDO dsDO, String dbName) {
-        List<String> levels = new ArrayList<>();
-        levels.add(dsDO.getDsEnvId().toString());
-        levels.add(String.valueOf(dsDO.getId()));
-        levels.add(dbName);
-        DsLevels dsLevels = configService.parseLevels(levels);
-        return dsLevels.levelsParam();
+    private Map<UmiTypes, Object> buildLevelsParam(DmDsDO dsDO, String dbName, String schemaName) {
+        return SchemaLevels.param(configService, dsDO, dbName, schemaName);
     }
 
     private List<String> listTableNames(DmDsDO dsDO, Map<UmiTypes, Object> levelsParam) {
@@ -688,6 +801,19 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         return names;
     }
 
+    /** Removes gh-ost old tables from {@code tables} and returns the removed names. */
+    private static List<String> removeGhostOldTables(List<String> tables) {
+        List<String> removed = new ArrayList<>();
+        tables.removeIf(name -> {
+            if (!GhostOldTableNames.isGhostOldTable(name)) {
+                return false;
+            }
+            removed.add(name);
+            return true;
+        });
+        return removed;
+    }
+
     private RdbTable fetchTable(DmDsDO dsDO, Map<UmiTypes, Object> levelsParam, String tableName) {
         try {
             Value value = dsSchemaService.realTimeFetchSelectObject(dsDO, levelsParam, tableName);
@@ -701,11 +827,11 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
         return null;
     }
 
-    private static String fingerprintOf(RdbTable table) {
+    private static String fingerprintOf(RdbTable table, boolean mysqlFamily) {
         if (table == null) {
             return SchemaFingerprintUtils.NON_EXISTENT_FINGERPRINT;
         }
-        return SchemaFingerprintUtils.fingerprint(table);
+        return SchemaFingerprintUtils.fingerprint(table, mysqlFamily);
     }
 
     private boolean checkBudget(long startTime, long budgetMs) {
@@ -740,16 +866,61 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
     }
 
     /**
-     * PROD-only table: fetch its structure once to emit the CREATE TABLE. A fetch
-     * failure is not fatal — the diff item is still reported, only without SQL.
+     * PROD-only table: emit the CREATE TABLE from the structure already fetched for
+     * the archive. A missing structure is not fatal — the diff item is still
+     * reported, only without SQL.
      */
-    private String buildOnlyProdSql(DmDsDO prodDsDO, Map<UmiTypes, Object> prodLevelsParam, String table) {
+    private String buildOnlyProdSql(String table, RdbTable prodTable, String alignUnsupported,
+                                    boolean pgAlign, String preSchema) {
+        if (alignUnsupported != null) {
+            return SchemaAlignSqlBuilder.unsupportedComment(List.of(alignUnsupported));
+        }
+        List<String> reasons = new ArrayList<>();
         try {
-            return SchemaAlignSqlBuilder.buildOnlyProd(fetchTable(prodDsDO, prodLevelsParam, table));
+            String sql = pgAlign ? SchemaAlignSqlBuilderPg.buildOnlyProd(preSchema, prodTable, reasons)
+                : SchemaAlignSqlBuilder.buildOnlyProd(prodTable, reasons);
+            return sql != null ? sql : SchemaAlignSqlBuilder.unsupportedComment(reasons);
         } catch (Exception e) {
             log.warn("[SchemaPatrol] Failed to build create SQL for table {}, msg={}", table, ExceptionUtils.getRootCauseMessage(e));
+            return SchemaAlignSqlBuilder.unsupportedComment(List.of("failed to build DDL: " + ExceptionUtils.getRootCauseMessage(e)));
+        }
+    }
+
+    private String buildMismatchSql(String table, RdbTable preTable, RdbTable prodTable, String alignUnsupported,
+                                    boolean pgAlign, String preSchema) {
+        if (alignUnsupported != null) {
+            return SchemaAlignSqlBuilder.unsupportedComment(List.of(alignUnsupported));
+        }
+        List<String> reasons = new ArrayList<>();
+        try {
+            String sql = pgAlign ? SchemaAlignSqlBuilderPg.buildMismatch(preSchema, preTable, prodTable, reasons)
+                : SchemaAlignSqlBuilder.buildMismatch(preTable, prodTable, reasons);
+            return sql != null ? sql : SchemaAlignSqlBuilder.unsupportedComment(reasons);
+        } catch (Exception e) {
+            log.warn("[SchemaPatrol] Failed to build alter SQL for table {}, msg={}", table, ExceptionUtils.getRootCauseMessage(e));
+            return SchemaAlignSqlBuilder.unsupportedComment(List.of("failed to build DDL: " + ExceptionUtils.getRootCauseMessage(e)));
+        }
+    }
+
+    /** Reason the PRE→PROD script cannot be rendered, or null when a builder exists for both sides. */
+    private static String alignUnsupportedReason(DmDsDO preDsDO, DmDsDO prodDsDO) {
+        String reason = SchemaDialectSupport.alignmentUnsupportedReason(preDsDO.getDataSourceType(),
+            prodDsDO.getDataSourceType());
+        if (reason == null) {
             return null;
         }
+        return "PRE " + preDsDO.getDataSourceType() + " / PROD " + prodDsDO.getDataSourceType() + ": " + reason;
+    }
+
+    /** One archive entry per production table the patrol saw; a failed fetch is recorded explicitly. */
+    private static SchemaArchiveBatch.TableStructure archiveEntry(String table, RdbTable prodTable) {
+        SchemaArchiveBatch.TableStructure entry = new SchemaArchiveBatch.TableStructure();
+        entry.setTableName(table);
+        entry.setTable(prodTable);
+        if (prodTable == null) {
+            entry.setError("structure not fetched");
+        }
+        return entry;
     }
 
     private <T> T fetchConfig(String key, Class<T> type, T defaultValue) {
@@ -759,6 +930,22 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
             log.warn("[SchemaPatrol] Failed to read config {}: {}", key, e.getMessage());
             return defaultValue;
         }
+    }
+
+    /** Environment display name for patrol log context; never fails the patrol. */
+    private String envName(DmDsDO ds) {
+        if (ds == null || ds.getDsEnvId() == null) {
+            return "-";
+        }
+        try {
+            DmSysEnvDO env = systemDal.envMapper().selectById(ds.getDsEnvId());
+            if (env != null && StringUtils.isNotBlank(env.getEnvName())) {
+                return env.getEnvName();
+            }
+        } catch (Exception ignored) {
+            // log context only
+        }
+        return String.valueOf(ds.getDsEnvId());
     }
 
     private static String truncate(String s, int max) {
@@ -771,6 +958,10 @@ public class SchemaPatrolServiceImpl implements SchemaPatrolService, UnifiedPost
     static class PairResult {
         int  unexplainedCount;
         boolean partial;
+        /** Production structures seen by this pair — handed to the long-term archive after the run. */
+        final List<SchemaArchiveBatch.TableStructure> archiveTables = new ArrayList<>();
+        /** False when the production dialect has no MySQL-family archive DDL rendering. */
+        boolean mysqlFamily = true;
         /** Human-readable reasons for partial completion (surfaced via run.error → detail modal). */
         final List<String> partialReasons = new ArrayList<>();
     }

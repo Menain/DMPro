@@ -23,6 +23,7 @@
 <script>
 import LangSwitcher from '@/components/LangSwitcher';
 import logoBrand from '@/assets/logo.svg';
+import logoBrandDark from '@/assets/logo-dark.svg';
 
 export default {
   name: 'DmLogoHeader',
@@ -41,7 +42,7 @@ export default {
       return this.$store.state.theme || 'light';
     },
     headerTitleUrl() {
-      return logoBrand;
+      return this.currentTheme === 'dark' ? logoBrandDark : logoBrand;
     },
     headerTypeText() {
       return this.title || this.TYPES[this.type] || '';
@@ -98,21 +99,18 @@ export default {
     align-items: center;
 
     .product-title-frame {
-      width: 184px;
       height: 32px;
-      flex: 0 0 184px;
       display: inline-flex;
       align-items: center;
-      justify-content: center;
       overflow: hidden;
     }
 
     .product-title {
-      width: 184px;
+      width: auto;
       height: 32px;
       display: block;
       object-fit: contain;
-      object-position: center;
+      object-position: left center;
     }
 
     div {

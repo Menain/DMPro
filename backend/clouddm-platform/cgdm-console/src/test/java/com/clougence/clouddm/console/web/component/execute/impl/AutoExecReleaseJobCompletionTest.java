@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not obtain a copy of the License at
@@ -735,6 +735,64 @@ public class AutoExecReleaseJobCompletionTest {
         verify(eventMapper).insert(argThat((DmDbChangeEventDO e) ->
             e != null && "TICKET_VIA_RELEASE_DONE".equals(e.getEventType())
                 && "SYSTEM".equals(e.getOperatorUid())
+                && e.getTicketId() == sourceTicketId));
+    }
+
+    @Test
+    public void aggregateReleaseCompletion_allSuccess_writeBackDirectProdDmlTicket() {
+        long releaseId = 1032L;
+        long stmtId = 2032L;
+        long jobId = 3032L;
+        long sourceTicketId = 5002L;
+        long approvalId = 4032L;
+        String bizId = "biz-4032";
+
+        DmExecAutoJobDO job = mock(DmExecAutoJobDO.class);
+        when(job.getId()).thenReturn(jobId);
+        when(job.getDependOnReleaseStmtId()).thenReturn(stmtId);
+        when(job.getUid()).thenReturn(UID);
+        when(autoJobMapper.queryById(jobId)).thenReturn(job);
+
+        DmProdReleaseStmtDO stmt = buildStmt(stmtId, releaseId, 10L, "prod_db", 1, "EXECUTING");
+        stmt.setSourceTicketId(sourceTicketId);
+        when(stmtMapper.queryById(stmtId)).thenReturn(stmt);
+
+        DmProdReleaseDO release = buildRelease(releaseId, ProdReleaseStatus.EXECUTING);
+        release.setApprovalId(approvalId);
+        when(releaseMapper.queryById(releaseId)).thenReturn(release);
+        when(releaseMapper.selectByIdForUpdate(releaseId)).thenReturn(release);
+
+        when(stmtMapper.nextPendingStmt(releaseId, 10L, "prod_db", 1)).thenReturn(null);
+
+        DmProdReleaseStmtDO successStmt = buildStmt(stmtId, releaseId, 10L, "prod_db", 1, "SUCCESS");
+        successStmt.setSourceTicketId(sourceTicketId);
+        when(stmtMapper.queryByReleaseIdForUpdate(releaseId)).thenReturn(List.of(successStmt));
+        when(stmtMapper.queryByReleaseId(releaseId)).thenReturn(List.of(successStmt));
+
+        // DIRECT-mode PROD_DML source ticket: its single-ticket release was auto-created at submit.
+        DmApprovalDO sourceTicket = new DmApprovalDO();
+        sourceTicket.setId(sourceTicketId);
+        sourceTicket.setBizId("biz-src-5002");
+        sourceTicket.setTicketStatus(ApprovalStatus.WAIT_RELEASE);
+        ApprovalMO mo = new ApprovalMO();
+        mo.setTicketType("PROD_DML");
+        mo.setApprovalMode("DIRECT");
+        sourceTicket.setTicketInfo(JsonUtils.toJson(mo));
+
+        DmApprovalDO releaseApproval = new DmApprovalDO();
+        releaseApproval.setId(approvalId);
+        releaseApproval.setBizId(bizId);
+        releaseApproval.setTicketStatus(ApprovalStatus.WAIT_EXEC);
+
+        when(approvalMapper.queryById(approvalId)).thenReturn(releaseApproval);
+        when(approvalMapper.queryById(sourceTicketId)).thenReturn(sourceTicket);
+
+        autoExecService.handleReleaseJobCompletion(jobId, true, null);
+
+        verify(approvalStateService).updateApprovalStatus(eq(sourceTicketId),
+            eq(ApprovalStatus.FINISHED), anyString());
+        verify(eventMapper).insert(argThat((DmDbChangeEventDO e) ->
+            e != null && "TICKET_VIA_RELEASE_DONE".equals(e.getEventType())
                 && e.getTicketId() == sourceTicketId));
     }
 

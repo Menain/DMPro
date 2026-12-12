@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -62,5 +62,19 @@ public enum AlertScene {
      * afterCommit registration fires on the inner commit (the outer afterCommit iteration
      * snapshot would silently drop a late registration).
      */
-    DING_BRIDGE_OUTBOUND_FAILED
+    DING_BRIDGE_OUTBOUND_FAILED,
+
+    /**
+     * POC sync: a project-group POC release stopped on a failed statement (status PARTIAL).
+     * Fires once per failed run from the release execution thread; the copy names the ticket,
+     * the project group and the failure cause, and points at the console page for retry /
+     * manual marking.
+     */
+    POC_RELEASE_FAILED,
+
+    /**
+     * POC sync: a PROD→POC patrol run finished with at least one UNEXPLAINED structural
+     * difference (no open ticket statement explains it). Fires once per run.
+     */
+    POC_PATROL_DRIFT
 }

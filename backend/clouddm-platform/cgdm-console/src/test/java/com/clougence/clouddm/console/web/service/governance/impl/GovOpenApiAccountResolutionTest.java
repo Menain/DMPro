@@ -10,8 +10,11 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseCreateFO;
+import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeTicketSubmitFO;
 import com.clougence.clouddm.console.web.model.fo.prodrelease.ProdReleaseCreateFO;
+import com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2SubmitVO;
 import com.clougence.clouddm.console.web.service.governance.ProdReleaseService;
+import com.clougence.clouddm.console.web.service.govticket.GovSubmissionService;
 import com.clougence.clouddm.platform.dal.access.AuthDal;
 import com.clougence.clouddm.platform.dal.access.ProdReleaseDal;
 import com.clougence.clouddm.platform.dal.mapper.auth.DmAuthUserMapper;
@@ -34,6 +37,8 @@ public class GovOpenApiAccountResolutionTest {
         ReflectionTestUtils.setField(service, "authDal", auth);
         ReflectionTestUtils.setField(service, "prodReleaseService", releases);
         ReflectionTestUtils.setField(service, "prodReleaseDal", mock(ProdReleaseDal.class, RETURNS_DEEP_STUBS));
+        ReflectionTestUtils.setField(service, "approvalDal", mock(com.clougence.clouddm.platform.dal.access.ApprovalDal.class,
+            RETURNS_DEEP_STUBS));
         when(releases.createRelease(anyString(), anyString(), any(ProdReleaseCreateFO.class), eq(true))).thenReturn(21L);
         applicant = new DmAuthUserDO();
         applicant.setUid("8259827896219037");
@@ -115,5 +120,62 @@ public class GovOpenApiAccountResolutionTest {
         service.createRelease(PUID, "ops-user", form(""));
         verifyNoInteractions(users);
         verify(releases).createRelease(eq(PUID), eq("ops-user"), any(ProdReleaseCreateFO.class), eq(true));
+    }
+
+    // ==================== tickets/submit ownerAccount (optional, 2026-12-06) ====================
+
+    private DbChangeTicketSubmitFO submitForm(String ownerAccount) {
+        var form = new DbChangeTicketSubmitFO();
+        form.setOwnerAccount(ownerAccount);
+        form.setTicketType("PRE_DDL");
+        form.setTicketTitle("t");
+        form.setProjectGroupId(3L);
+        var group = new DbChangeTicketSubmitFO.GroupInput();
+        group.setPairId(5L);
+        group.setSqlContent("ALTER TABLE t ADD COLUMN c INT;");
+        form.setGroups(java.util.List.of(group));
+        return form;
+    }
+
+    private GovSubmissionService submissionsMock() {
+        var submissions = mock(GovSubmissionService.class);
+        var acceptVO = new GovTicketV2SubmitVO();
+        acceptVO.setTicketId(100L);
+        acceptVO.setTicketType("PRE_DDL");
+        when(submissions.acceptSubmit(anyString(), anyString(), any())).thenReturn(acceptVO);
+        ReflectionTestUtils.setField(service, "submissions", submissions);
+        return submissions;
+    }
+
+    @Test
+    public void submitWithoutOwnerAccountUsesTheAkAccount() {
+        var submissions = submissionsMock();
+        service.submitTicket(PUID, "ak-user-uid", submitForm(null));
+        verifyNoInteractions(users);
+        verify(submissions).acceptSubmit(eq(PUID), eq("ak-user-uid"), any());
+    }
+
+    @Test
+    public void submitWithoutOwnerAccountTreatsBlankAsAbsent() {
+        var submissions = submissionsMock();
+        service.submitTicket(PUID, "ak-user-uid", submitForm("  "));
+        verifyNoInteractions(users);
+        verify(submissions).acceptSubmit(eq(PUID), eq("ak-user-uid"), any());
+    }
+
+    @Test
+    public void submitWithOwnerAccountStillResolvesAndTenantChecks() {
+        var submissions = submissionsMock();
+        service.submitTicket(PUID, "ak-user-uid", submitForm(applicant.getAccount()));
+        verify(users).queryBySubAccount(applicant.getAccount());
+        verify(submissions).acceptSubmit(eq(PUID), eq(applicant.getUid()), any());
+    }
+
+    @Test
+    public void submitWithCrossTenantOwnerAccountIsRejected() {
+        var submissions = submissionsMock();
+        assertThrows(ErrorMessageException.class,
+            () -> service.submitTicket("other-tenant", "ak-user-uid", submitForm(applicant.getAccount())));
+        verifyNoInteractions(submissions);
     }
 }

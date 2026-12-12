@@ -35,4 +35,9 @@ public interface DmSqlExecutionPlanMapper extends BaseMapper<DmSqlExecutionPlanD
 
     int adminState(@Param("id") long id, @Param("revision") int revision,
                    @Param("stateJson") String stateJson, @Param("status") String status);
+
+    /** Segmented-group failure seed: the segment chain owns execution, the plan only carries the
+     *  revision boundary. No attempt is ever bound, so the CAS keys on revision + null attempt. */
+    int seedState(@Param("id") long id, @Param("revision") int revision,
+                  @Param("stateJson") String stateJson, @Param("status") String status);
 }

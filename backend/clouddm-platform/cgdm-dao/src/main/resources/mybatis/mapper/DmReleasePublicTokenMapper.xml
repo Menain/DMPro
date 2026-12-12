@@ -7,6 +7,8 @@
         <result column="token_cipher" property="tokenCipher"/>
         <result column="primary_uid" property="primaryUid"/>
         <result column="release_id" property="releaseId"/>
+        <result column="ticket_ids_json" property="ticketIdsJson"/>
+        <result column="selection_hash" property="selectionHash"/>
         <result column="expire_at" property="expireAt"/>
         <result column="gmt_create" property="gmtCreate"/>
     </resultMap>
@@ -29,8 +31,15 @@
         VALUES (#{tokenHash}, #{puid}, #{releaseId}, #{tokenCipher}, DATE_ADD(NOW(), INTERVAL 3 DAY))
     </insert>
 
+    <insert id="insertSelection">
+        INSERT INTO dm_release_public_token
+            (token_hash, primary_uid, token_cipher, ticket_ids_json, selection_hash, expire_at)
+        VALUES
+            (#{tokenHash}, #{puid}, #{tokenCipher}, #{ticketIdsJson}, #{selectionHash}, DATE_ADD(NOW(), INTERVAL 3 DAY))
+    </insert>
+
     <select id="queryByReleaseId" resultMap="token">
-        SELECT token_hash, primary_uid, release_id, token_cipher, expire_at, gmt_create
+        SELECT token_hash, primary_uid, release_id, token_cipher, ticket_ids_json, selection_hash, expire_at, gmt_create
         FROM dm_release_public_token
         WHERE release_id = #{releaseId} AND token_cipher IS NOT NULL
         ORDER BY gmt_create, token_hash LIMIT 1
@@ -41,12 +50,31 @@
             token_hash,
             primary_uid,
             release_id,
+            token_cipher,
+            ticket_ids_json,
+            selection_hash,
             expire_at,
             gmt_create
         FROM
             dm_release_public_token
         WHERE
             token_hash = #{tokenHash}
+    </select>
+
+    <select id="queryBySelectionHash" resultMap="token">
+        SELECT
+            token_hash,
+            primary_uid,
+            release_id,
+            token_cipher,
+            ticket_ids_json,
+            selection_hash,
+            expire_at,
+            gmt_create
+        FROM
+            dm_release_public_token
+        WHERE
+            selection_hash = #{selectionHash}
     </select>
 
     <update id="bind">
@@ -68,4 +96,20 @@
         WHERE
             <![CDATA[ expire_at <= NOW() ]]>
     </delete>
+
+    <select id="selectExpired" resultMap="token">
+        SELECT token_hash, primary_uid, release_id, token_cipher, ticket_ids_json, selection_hash, expire_at, gmt_create
+        FROM dm_release_public_token
+        WHERE
+            <![CDATA[ expire_at <= NOW() ]]>
+    </select>
+
+    <select id="selectActiveBound" resultMap="token">
+        SELECT token_hash, primary_uid, release_id, token_cipher, expire_at, gmt_create
+        FROM dm_release_public_token
+        WHERE
+            release_id IS NOT NULL
+            AND token_cipher IS NOT NULL
+            <![CDATA[ AND expire_at > NOW() ]]>
+    </select>
 </mapper>

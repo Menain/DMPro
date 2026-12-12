@@ -785,12 +785,24 @@ public class SqlExecutionStateService {
 
     @Transactional(readOnly = true)
     public SqlExecutionViewVO view(DmSqlExecutionPlanDO plan) {
+        return view(plan, true);
+    }
+
+    /**
+     * Detail-page variant. {@code includeSql=false} omits the derived SQL aggregates
+     * ({@code fullSql}/{@code lockedSql}/{@code editableSql}) — polling only needs status and
+     * progress — while each unit's statement SQL stays available to the unit table renderer.
+     */
+    @Transactional(readOnly = true)
+    public SqlExecutionViewVO view(DmSqlExecutionPlanDO plan, boolean includeSql) {
         SqlExecutionViewVO view = new SqlExecutionViewVO();
         view.setPlanId(plan.getId());
         view.setRevision(plan.getRevision());
         view.setExecutionScope(plan.getExecutionScope());
         view.setStatus(plan.getStatus());
-        view.setFullSql(plan.getFullSql());
+        if (includeSql) {
+            view.setFullSql(plan.getFullSql());
+        }
         // Both a lost outcome and a reported failure may need the applicant's manual confirmation.
         view.setVerificationAllowed(Set.of("UNKNOWN", "FAILED").contains(plan.getStatus()));
         view.setActiveAttemptId(plan.getActiveAttemptId());
@@ -835,8 +847,10 @@ public class SqlExecutionStateService {
         view.setVerifiedUnits(verified);
         view.setTotalUnits(units.size());
         view.setExecutionUnitProgress(successful + "/" + units.size());
-        view.setLockedSql(sqlText(lockedUnits));
-        view.setEditableSql(sqlText(editableUnits));
+        if (includeSql) {
+            view.setLockedSql(sqlText(lockedUnits));
+            view.setEditableSql(sqlText(editableUnits));
+        }
         if (plan.getId() == null) {
             view.setAttempts(List.of());
             view.setVerifications(List.of());
@@ -928,6 +942,129 @@ public class SqlExecutionStateService {
                 .max(java.util.Comparator.comparing(DmSqlExecutionPlanDO::getId)).orElse(latestPre);
         }
         return latestPre;
+    }
+
+    /**
+     * Statement count of the locked prefix (SUCCESS / SKIPPED_VERIFIED units from the start).
+     * A segmented group's revision only re-runs the suffix, so the new segment plan is built from
+     * the replacement text and shifted by this count into the full-script exec_order domain.
+     */
+    @Transactional(readOnly = true)
+    public int lockedStatementCount(DmSqlExecutionPlanDO plan) {
+        Map<String, SqlUnitResultDTO> states = resultMap(plan);
+        int count = 0;
+        for (SqlExecutionUnit unit : readPlan(plan).getUnits()) {
+            if (!locked(states.get(unit.getUnitId()))) {
+                break;
+            }
+            count += unit.getStatements().size();
+        }
+        return count;
+    }
+
+    /**
+     * Read-model seed for a segmented group's DML_BATCH failure. Such a group normally has no
+     * execution plan (the segment chain executes it), which left the failure with no revision
+     * boundary at all. The seed writes exactly the facts the segment runtime already knows:
+     * units covering statements of already-SUCCESS segments are locked SUCCESS, the unit holding
+     * the failed statement is FAILED. Every later statement stays PENDING, so
+     * {@link #view} exposes the failed unit as {@code resumeFromUnitId} and
+     * {@link #revise} can replace the suffix.
+     *
+     * @param executedOrders statement exec_order positions covered by SUCCESS segments
+     * @param failedOrder    the failed batch statement's exec_order position
+     */
+    public void seedSegmentedBatchFailure(long planId, Set<Integer> executedOrders, int failedOrder, String message) {
+        DmSqlExecutionPlanDO plan = planMapper.queryForUpdate(planId);
+        require(plan != null && plan.getActiveAttemptId() == null && !"SUCCESS".equals(plan.getStatus()));
+        Map<String, SqlUnitResultDTO> states = resultMap(plan);
+        require(states.isEmpty()); // first failure only — a replay must not overwrite the boundary
+        List<SqlExecutionUnit> units = readPlan(plan).getUnits();
+        List<Integer> orders = units.stream()
+            .flatMap(u -> u.getStatements().stream())
+            .map(SqlExecutionStatement::getStatementOrder)
+            .sorted()
+            .collect(Collectors.toList());
+        int failedIndex = orders.indexOf(failedOrder);
+        require(failedIndex >= 0);
+        // the runtime must describe a clean prefix: everything before the failed statement ran,
+        // nothing after it did. A mismatch means the segment trail and the plan disagree — refuse
+        // to invent a revision boundary from it.
+        for (int i = 0; i < orders.size(); i++) {
+            boolean executed = executedOrders.contains(orders.get(i));
+            require(i < failedIndex ? executed : !executed);
+        }
+        long now = System.currentTimeMillis();
+        for (SqlExecutionUnit unit : units) {
+            boolean prefix = unit.getStatements().stream()
+                .allMatch(s -> executedOrders.contains(s.getStatementOrder()));
+            boolean failed = unit.getStatements().stream()
+                .anyMatch(s -> s.getStatementOrder() == failedOrder);
+            if (!prefix && !failed) {
+                continue;
+            }
+            SqlUnitResultDTO result = new SqlUnitResultDTO();
+            result.setUnitId(unit.getUnitId());
+            result.setUnitVersion(plan.getRevision());
+            result.setStatus(prefix ? "SUCCESS" : "FAILED");
+            result.setStartedAt(now);
+            result.setFinishedAt(now);
+            if (!prefix) {
+                // the failed statement's unit is the batch statement; a unit spanning it and
+                // later statements cannot exist (routed statements are single-statement units).
+                require(unit.getStatements().size() == 1);
+                result.setMessage(DbErrorSanitizer.sanitize(message));
+            }
+            states.put(unit.getUnitId(), result);
+        }
+        String stateJson = JsonUtils.toJson(new ArrayList<>(states.values()));
+        require(planMapper.seedState(planId, plan.getRevision(), stateJson, "FAILED") == 1);
+        plan.setStateJson(stateJson);
+        plan.setStatus("FAILED");
+    }
+
+    /**
+     * Advances a seeded boundary after successful segment progress: units whose statements are
+     * all covered by SUCCESS segments become SUCCESS; {@code finished} closes the whole plan
+     * (the group's segment chain completed). Without this a retried batch that later succeeded
+     * would leave a stale FAILED plan behind the group's SUCCESS status.
+     */
+    public void advanceSegmentedExecution(long planId, Set<Integer> executedOrders, boolean finished) {
+        DmSqlExecutionPlanDO plan = planMapper.queryForUpdate(planId);
+        if (plan == null || "SUCCESS".equals(plan.getStatus())) {
+            return;
+        }
+        Map<String, SqlUnitResultDTO> states = resultMap(plan);
+        if (states.isEmpty()) {
+            return; // never seeded — nothing to advance
+        }
+        long now = System.currentTimeMillis();
+        boolean anyFailed = false;
+        for (SqlExecutionUnit unit : readPlan(plan).getUnits()) {
+            SqlUnitResultDTO existing = states.get(unit.getUnitId());
+            boolean done = finished || unit.getStatements().stream()
+                .allMatch(s -> executedOrders.contains(s.getStatementOrder()));
+            if (done && (existing == null || !"SUCCESS".equals(existing.getStatus()))) {
+                SqlUnitResultDTO result = new SqlUnitResultDTO();
+                result.setUnitId(unit.getUnitId());
+                result.setUnitVersion(plan.getRevision());
+                result.setStatus("SUCCESS");
+                result.setStartedAt(now);
+                result.setFinishedAt(now);
+                states.put(unit.getUnitId(), result);
+                existing = result;
+            }
+            if (existing != null && "FAILED".equals(existing.getStatus())) {
+                anyFailed = true;
+            }
+        }
+        boolean allSuccess = readPlan(plan).getUnits().stream()
+            .allMatch(u -> locked(states.get(u.getUnitId())));
+        String status = allSuccess ? "SUCCESS" : (anyFailed ? "FAILED" : "PENDING");
+        String stateJson = JsonUtils.toJson(new ArrayList<>(states.values()));
+        require(planMapper.seedState(planId, plan.getRevision(), stateJson, status) == 1);
+        plan.setStateJson(stateJson);
+        plan.setStatus(status);
     }
 
     public DmSqlExecutionPlanDO forkPreValidation(DmSqlExecutionPlanDO production,

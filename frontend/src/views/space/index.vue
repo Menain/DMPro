@@ -321,10 +321,23 @@ export default {
       }
     }
   },
-  mounted() {
-    this.loadInstances();
+  async mounted() {
+    await this.loadInstances();
+    await this.applyOpsDefaults();
   },
   methods: {
+    async applyOpsDefaults() {
+      try {
+        const res = await this.$services.dmOpsDefaultsGet();
+        const defaults = res.data || {};
+        if (defaults.spaceDsId != null && this.instanceList.some((inst) => inst.dsId === defaults.spaceDsId)) {
+          this.selectedDsId = defaults.spaceDsId;
+          this.handleDsChange();
+        }
+      } catch (e) {
+        // Landing defaults are optional; keep the page's built-in behavior on failure.
+      }
+    },
     formatBytes,
     async loadInstances() {
       this.instanceLoading = true;

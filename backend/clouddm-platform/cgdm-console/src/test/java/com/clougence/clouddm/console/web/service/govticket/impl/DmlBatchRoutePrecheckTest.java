@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -102,6 +102,7 @@ import com.clougence.clouddm.sdk.sql.SqlEngineSpi;
 import com.clougence.clouddm.sdk.sql.SqlParserParameters;
 import com.clougence.clouddm.sdk.sql.editor.rewrite.DmlBatchRangeSpec;
 import com.clougence.clouddm.sdk.sql.editor.rewrite.DmlBatchShapeMO;
+import com.clougence.clouddm.sdk.sql.editor.rewrite.RewriteContext;
 import com.clougence.clouddm.sdk.sql.editor.rewrite.RewriteSpi;
 import com.clougence.clouddm.sdk.sql.parser.SplitQueryType;
 import com.clougence.clouddm.sdk.sql.parser.SplitScript;
@@ -139,6 +140,7 @@ public class DmlBatchRoutePrecheckTest {
     private com.clougence.clouddm.console.web.component.governance.TicketSegmentService ticketSegmentService;
     private AutoExecService         autoExecService;
     private ApprovalStateService    approvalStateService;
+    private DmDbPairDO             pair;
 
     private static final String PUID    = "puid-001";
     private static final String UID     = "uid-001";
@@ -210,7 +212,7 @@ public class DmlBatchRoutePrecheckTest {
         DbPairDal dbPairDal = mock(DbPairDal.class);
         DmDbPairMapper pairMapper = mock(DmDbPairMapper.class);
         when(dbPairDal.pairMapper()).thenReturn(pairMapper);
-        DmDbPairDO pair = new DmDbPairDO();
+        pair = new DmDbPairDO();
         pair.setId(PAIR_ID);
         pair.setProjectId(1L);
         pair.setProjectGroupId(11L);
@@ -288,6 +290,17 @@ public class DmlBatchRoutePrecheckTest {
         });
         when(dmlBatchService.isAutoRouteEnabled()).thenReturn(true);
         when(dmlBatchService.rowThreshold()).thenReturn(THRESHOLD);
+        // mirrors the real rule (pinned in DmlBatchServiceProbeTest): MySQL schema == database;
+        // PG uses the mapping schema, else its built-in default
+        when(dmlBatchService.shapeSchema(any(), anyString(), any())).thenAnswer(inv -> {
+            DmDsDO ds = inv.getArgument(0);
+            String db = inv.getArgument(1);
+            String mappingSchema = inv.getArgument(2);
+            if (ds.getDataSourceType() == DataSourceType.MySQL) {
+                return db;
+            }
+            return mappingSchema != null && !mappingSchema.trim().isEmpty() ? mappingSchema : "public";
+        });
         when(dmlBatchService.resolveEffectiveParams()).thenReturn(new DmlBatchEffectiveParams());
         probe = probe(DmlBatchKeyProbe.STATE_OK, "id", DmlBatchRangeSpec.KEY_TYPE_INT, 5_000_000L);
         when(dmlBatchService.probeForKey(anyString(), any(), any(), anyString(), any(), anyString()))
@@ -303,7 +316,7 @@ public class DmlBatchRoutePrecheckTest {
         when(namingDao.genApprovalBizId()).thenReturn("biz-test");
 
         sqlRowEstimator = mock(SqlRowEstimator.class);
-        when(sqlRowEstimator.estimate(any(), any(), any(), any(), anyLong()))
+        when(sqlRowEstimator.estimateScripts(any(), any(), any(), any(), anyLong(), any(), anyInt(), anyLong(), any()))
             .thenAnswer(inv -> estimation == null ? SqlRowEstimator.EstimationResult.unknown() : estimation);
 
         DmEnvParamService dmEnvParamService = mock(DmEnvParamService.class);
@@ -595,6 +608,42 @@ public class DmlBatchRoutePrecheckTest {
 
         assertEquals("PASS", gr.getCheckStatus());
         assertEquals(GovTicketV2CheckVO.DmlBatchRouteVO.ROUTE_DML_BATCH, gr.getDmlBatchRoutes().get(0).getRoute());
+    }
+
+    @Test
+    public void check_pgQualifiedUpdate_shapeGateSeesTheSchemaNotTheDatabase() {
+        dsDO.setDataSourceType(DataSourceType.PostgreSQL);
+        dsDO.setVersion("15.4");
+        pair.setProdSchemaName("public");
+        DataSourceConfig pgConfig = new DataSourceConfig();
+        pgConfig.setDataSourceType(DataSourceType.PostgreSQL);
+        when(dmDsConfigService.fetchDsConfigFromExists(anyLong())).thenReturn(pgConfig);
+
+        String sql = "UPDATE public.t_order SET status = 1 WHERE status = 0";
+        splitScripts = List.of(updateScript(0, sql));
+        DmlBatchShapeMO pgShape = shape(true, "t_order", SplitQueryType.UPDATE, false);
+        pgShape.setSchemaName("public"); // the real PgRewriteSpi output for a qualified name
+        defaultShape = pgShape;
+
+        GovTicketV2CheckVO.GroupResult gr = checkProdDml(sql);
+
+        assertEquals("PASS", gr.getCheckStatus());
+        assertEquals(GovTicketV2CheckVO.DmlBatchRouteVO.ROUTE_DML_BATCH, gr.getDmlBatchRoutes().get(0).getRoute());
+        // the shape gate compared the prefix with the SCHEMA (the mapping), never the catalog
+        ArgumentCaptor<RewriteContext> ctxCaptor = ArgumentCaptor.forClass(RewriteContext.class);
+        verify(rewriteSpi).analyzeDmlForBatch(eq("precheck-1"), eq(sql), ctxCaptor.capture());
+        assertEquals("public", ctxCaptor.getValue().getSchemaName());
+        // and the key probe rides the statement's schema prefix
+        verify(dmlBatchService).probeForKey(eq(UID), any(), any(), eq(DB), eq("public"), eq("t_order"));
+    }
+
+    @Test
+    public void check_mysqlShapeGate_usesTheDatabaseAsSchema() {
+        checkProdDml("UPDATE t_order SET status = 1 WHERE status = 0");
+
+        ArgumentCaptor<RewriteContext> ctxCaptor = ArgumentCaptor.forClass(RewriteContext.class);
+        verify(rewriteSpi).analyzeDmlForBatch(eq("precheck-1"), eq("UPDATE t_order SET status = 1 WHERE status = 0"), ctxCaptor.capture());
+        assertEquals(DB, ctxCaptor.getValue().getSchemaName());
     }
 
     @Test

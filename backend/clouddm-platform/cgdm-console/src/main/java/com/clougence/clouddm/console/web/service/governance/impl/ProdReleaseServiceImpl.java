@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -33,6 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.clougence.clouddm.api.common.exception.ErrorMessageException;
 import com.clougence.clouddm.api.console.autoexec.ErrorStrategy;
+import com.clougence.clouddm.base.metadata.ds.DataSourceType;
 import com.clougence.clouddm.console.web.component.approval.ApprovalFlowService;
 import com.clougence.clouddm.console.web.component.approval.ApprovalStateService;
 import com.clougence.clouddm.console.web.component.approval.model.ApprovalMO;
@@ -106,7 +107,6 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
     private static final String EXEC_STATUS_FAILED  = "FAILED";
     private static final String TICKET_TYPE_PRE_DDL  = "PRE_DDL";
     private static final String TICKET_TYPE_PROD_DML = "PROD_DML";
-    private static final String APPROVAL_MODE_VIA_RELEASE = "VIA_RELEASE";
     private static final String STATUS_ENABLED       = "ENABLED";
     private static final String SYSTEM_OPERATOR      = "SYSTEM";
     private static final int    MAX_RELEASE_NO_ATTEMPTS = 5;
@@ -142,6 +142,10 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
     private DmAuthServiceForBiz     dmAuthServiceForBiz;
     @Resource
     private AutoExecService         autoExecService;
+    // POC env sync capture hook (never throws); also fed by the stale-execution recovery path
+    // below, which can land a SUCCESS without a completion callback.
+    @Resource
+    private com.clougence.clouddm.console.web.component.pocsync.PocReleaseCaptureService pocReleaseCaptureService;
     @Resource
     private ApprovalStateService    approvalStateService;
     // @Lazy: ApprovalFlowService sits in the approval component layer; defensive proxy
@@ -332,6 +336,7 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
                 stmt.setReleaseId(release.getId());
                 stmt.setProdDsId(be.source.pair.getProdDsId());
                 stmt.setProdDbName(be.source.pair.getProdDbName());
+                stmt.setProdSchemaName(be.source.pair.getProdSchemaName());
                 stmt.setSeq(be.seq);
                 stmt.setSqlContent(be.source.stmt.getSqlContent());
                 stmt.setHash(be.hash);
@@ -784,6 +789,9 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
                 String status = sqlExecutionStates.view(plan).getStatus();
                 if ("SUCCESS".equals(status)) {
                     prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), EXEC_STATUS_SUCCESS, null);
+                    if (this.pocReleaseCaptureService != null) {
+                        this.pocReleaseCaptureService.captureQuietly(release, stmt);
+                    }
                     changed = true;
                 } else if ("FAILED".equals(status)) {
                     prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(), EXEC_STATUS_FAILED,
@@ -799,10 +807,13 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
                     com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FINISH).contains(job.getStatus())) {
                 continue;
             }
+            boolean recoveredSuccess = com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FINISH.equals(job.getStatus());
             prodReleaseDal.stmtMapper().updateExecStatus(stmt.getId(),
-                com.clougence.clouddm.platform.dal.model.execution.AutoExecJobStatus.FINISH.equals(job.getStatus())
-                    ? EXEC_STATUS_SUCCESS : EXEC_STATUS_FAILED,
+                recoveredSuccess ? EXEC_STATUS_SUCCESS : EXEC_STATUS_FAILED,
                 "Recovered stale execution job: " + job.getStatus());
+            if (recoveredSuccess && this.pocReleaseCaptureService != null) {
+                this.pocReleaseCaptureService.captureQuietly(release, stmt);
+            }
             changed = true;
         }
         if (changed) aggregateIfAllTerminal(releaseId);
@@ -1029,14 +1040,14 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             ProdReleaseStatus.EXECUTING.name(), target.name(), null, null);
         if (done) {
             // Deleting the last failed unit can complete a release without another worker callback.
-            // Preserve the VIA_RELEASE source-ticket completion contract in this path as well.
+            // Preserve the PROD_DML source-ticket completion contract in this path as well; both
+            // DIRECT (auto-created single-ticket release) and VIA_RELEASE routes end here.
             for (Long ticketId : allStmts.stream().map(DmProdReleaseStmtDO::getSourceTicketId)
                     .filter(java.util.Objects::nonNull).distinct().toList()) {
                 var source = approvalDal.approvalMapper().queryById(ticketId);
                 if (source == null || source.getTicketStatus() != ApprovalStatus.WAIT_RELEASE) continue;
                 var info = JsonUtils.toObj(source.getTicketInfo(), ApprovalMO.class);
-                if (info != null && TICKET_TYPE_PROD_DML.equals(info.getTicketType())
-                    && "VIA_RELEASE".equals(info.getApprovalMode())) {
+                if (info != null && TICKET_TYPE_PROD_DML.equals(info.getTicketType())) {
                     approvalStateService.updateApprovalStatus(ticketId, ApprovalStatus.FINISHED, null);
                     DmDbChangeEventDO event = new DmDbChangeEventDO();
                     event.setTicketId(ticketId); event.setEventType(GovEventType.TICKET_VIA_RELEASE_DONE.name());
@@ -1641,6 +1652,7 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
                 stmt.setReleaseId(releaseId);
                 stmt.setProdDsId(be.source.pair.getProdDsId());
                 stmt.setProdDbName(be.source.pair.getProdDbName());
+                stmt.setProdSchemaName(be.source.pair.getProdSchemaName());
                 stmt.setSeq(be.seq);
                 stmt.setSqlContent(be.source.stmt.getSqlContent());
                 stmt.setHash(be.hash);
@@ -1789,26 +1801,32 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
                 "approvalId", ticketResult.getTicketId())));
     }
 
-    // ==================== cancelRelease (R3: RETURNED → CANCELLED) ====================
+    // ==================== cancelRelease (console entry) ====================
 
     @Override
     @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
-    public void cancelRelease(String puid, String uid, boolean isMaintainer, long releaseId) {
+    public void cancelRelease(String puid, String uid, boolean isMaintainer, long releaseId, String reason) {
         DmProdReleaseDO release = prodReleaseDal.releaseMapper().selectByIdForUpdate(releaseId);
         if (release == null || !puid.equals(release.getPrimaryUid())) {
             throw new ErrorMessageException("Release not found: " + releaseId);
         }
+        if (ProdReleaseStatus.RETURNED.name().equals(release.getStatus())) {
+            cancelReturnedRelease(puid, uid, isMaintainer, release);
+            return;
+        }
+        // APPROVING / APPROVED: the same path as the open command — authority is
+        // creator / primary / maintainer and the DingTalk flow is revoked when DBMS started it.
+        cancelReleaseWithApproval(puid, uid, releaseId, reason);
+    }
 
-        // Applicants manage termination through DingTalk; keep this legacy endpoint for administrators.
+    private void cancelReturnedRelease(String puid, String uid, boolean isMaintainer, DmProdReleaseDO release) {
+        long releaseId = release.getId();
+        String currentStatus = release.getStatus();
+
+        // Applicants manage termination through DingTalk; keep this legacy branch for administrators.
         if (!uid.equals(puid) && !isMaintainer) {
             throw new ErrorMessageException("GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY", DmI18nUtils.getMessage(
                 com.clougence.clouddm.console.web.global.i18n.I18nRdpMsgKeys.GOV_RELEASE_CANCEL_EXTERNAL_AUTHORITY));
-        }
-
-        String currentStatus = release.getStatus();
-        if (!ProdReleaseStatus.RETURNED.name().equals(currentStatus)) {
-            throw new ErrorMessageException(DmI18nUtils.getMessage(
-                I18nDmMsgKeys.GOV_RELEASE_CANCEL_INVALID_STATUS.name(), currentStatus));
         }
 
         boolean ok = releaseStateMachine.transit(releaseId,
@@ -1832,6 +1850,74 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
                 com.clougence.clouddm.console.web.component.bridge.DingBridgeOutboundService.REASON_LOCAL_CANCELED);
         } catch (Throwable t) {
             log.warn("[DingBridge] cancelRelease cancel notify failed for release {}, degraded", releaseId, t);
+        }
+    }
+
+    // ==================== cancelReleaseWithApproval (user open-command path) ====================
+
+    /**
+     * User-facing cancellation for a release whose approval flow was started by DBMS itself
+     * ({@code /releases/create-with-approval}): local termination PLUS a best-effort DingTalk
+     * {@code flows/cancel}. The inbound {@code /tickets/cancel} command is deliberately not
+     * reused — it assumes the external engine already revoked the flow (echo isolation), which
+     * does not hold when the caller is the user who asked DBMS to start it.
+     * <p>
+     * Permission: release creator, primary account, or maintainer. Preconditions mirror the
+     * external release-termination guard: release APPROVING/APPROVED, approval
+     * WAIT_APPROVAL/WAIT_CONFIRM/WAIT_EXEC, and no execution history. The outbound cancel is
+     * best-effort: no flow identity → zero-call skip; bridge failure → alert only, the local
+     * transition never blocks or rolls back.
+     */
+    @Override
+    @Transactional(rollbackFor = Throwable.class, propagation = Propagation.REQUIRED)
+    public void cancelReleaseWithApproval(String puid, String uid, long releaseId, String reason) {
+        DmProdReleaseDO release = prodReleaseDal.releaseMapper().selectByIdForUpdate(releaseId);
+        if (release == null || !puid.equals(release.getPrimaryUid())) {
+            throw new ErrorMessageException("Release not found: " + releaseId);
+        }
+
+        boolean allowed = uid.equals(release.getCreatorUid()) || uid.equals(puid);
+        if (!allowed) {
+            var operator = authDal.userMapper().queryByUid(uid);
+            allowed = operator != null && operator.isMaintainer();
+        }
+        if (!allowed) {
+            throw new ErrorMessageException("GOV_OPEN_RELEASE_CANCEL_FORBIDDEN",
+                DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_CANCEL_FORBIDDEN.name()));
+        }
+
+        Long approvalId = release.getApprovalId();
+        if (approvalId == null || approvalId <= 0) {
+            throw new ErrorMessageException("GOV_OPEN_RELEASE_TERMINATION_INVALID",
+                DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_CANCEL_NOT_ALLOWED.name()));
+        }
+        DmApprovalDO approval = approvalDal.approvalMapper().selectByIdForUpdate(approvalId);
+        if (approval == null || approval.getApproBiz() != ApprovalBiz.DM_PROD_RELEASE
+            || !java.util.Objects.equals(approval.getPrimaryUid(), release.getPrimaryUid())) {
+            throw new ErrorMessageException("Release approval not found for release " + releaseId);
+        }
+
+        if (!Set.of(ProdReleaseStatus.APPROVING.name(), ProdReleaseStatus.APPROVED.name()).contains(release.getStatus())
+            || !Set.of(ApprovalStatus.WAIT_APPROVAL, ApprovalStatus.WAIT_CONFIRM, ApprovalStatus.WAIT_EXEC)
+                .contains(approval.getTicketStatus())
+            || dbChangeEventDal.eventMapper().hasReleaseExecutionHistory(releaseId)) {
+            throw new ErrorMessageException("GOV_OPEN_RELEASE_TERMINATION_INVALID",
+                DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_CANCEL_NOT_ALLOWED.name()));
+        }
+
+        String message = StringUtils.isNotBlank(reason) ? reason : "Cancelled by " + uid;
+        // Same three-step migration as the external TERMINATED branch, but recorded locally.
+        approvalStateService.updateProcessStatus(approvalId, ApprovalStage.APPROVAL,
+            ApprovalProcessStatus.CLOSED, null);
+        approvalStateService.updateApprovalStatus(approvalId, ApprovalStatus.CANCELED, message);
+        approvalDal.processMapper().updateNotEndProcessByTicketId(approvalId, ApprovalProcessStatus.CLOSED);
+        handleCancelled(releaseId);
+
+        try {
+            dingBridgeOutboundService.notifyCancelFlow(puid, approvalId,
+                com.clougence.clouddm.console.web.component.bridge.DingBridgeOutboundService.REASON_LOCAL_CANCELED);
+        } catch (Throwable t) {
+            log.warn("[DingBridge] cancelReleaseWithApproval notify failed for release {}, degraded", releaseId, t);
         }
     }
 
@@ -1949,6 +2035,11 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
 
     @Override
     public ProdReleaseDetailVO getDetail(String puid, long releaseId) {
+        return getDetail(puid, releaseId, true, true);
+    }
+
+    @Override
+    public ProdReleaseDetailVO getDetail(String puid, long releaseId, boolean includeSql, boolean includePreview) {
         DmProdReleaseDO release = prodReleaseDal.releaseMapper().queryById(releaseId);
         if (release == null || !puid.equals(release.getPrimaryUid())) {
             throw new ErrorMessageException("Release not found: " + releaseId);
@@ -1982,7 +2073,7 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         for (DmProdReleaseStmtDO stmt : stmts) {
             var unitPlan = sqlUnitJobAdapter.forRelease(stmt);
             if (unitPlan != null) {
-                var units = sqlExecutionStates.view(unitPlan);
+                var units = sqlExecutionStates.view(unitPlan, false);
                 unitSuccess += units.getSuccessfulUnits();
                 unitTotal += units.getTotalUnits();
             }
@@ -2012,7 +2103,7 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             ProdReleaseDetailVO.StmtEntry se = new ProdReleaseDetailVO.StmtEntry();
             se.setId(s.getId());
             se.setSeq(s.getSeq());
-            se.setSqlContent(s.getSqlContent());
+            se.setSqlContent(includeSql ? s.getSqlContent() : null);
             se.setHash(s.getHash());
             se.setSourceTicketId(s.getSourceTicketId());
             se.setSourceStmtId(s.getSourceStmtId());
@@ -2023,8 +2114,8 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             se.setExecDetail(s.getExecDetail());
             var unitPlan = sqlUnitJobAdapter.forRelease(s);
             if (unitPlan != null) {
-                se.setExecution(sqlExecutionStates.view(unitPlan));
-            } else if (!manifestByStmt.containsKey(s.getId()) && sqlUnitJobAdapter.isUnitRelease(s)) {
+                se.setExecution(sqlExecutionStates.view(unitPlan, includeSql));
+            } else if (includePreview && !manifestByStmt.containsKey(s.getId()) && sqlUnitJobAdapter.isUnitRelease(s)) {
                 se.setExecution(previewUnits(s));
             }
             se.setGmtCreate(DateFormatType.s_yyyyMMdd_HHmmss.format(s.getGmtCreate()));
@@ -2172,6 +2263,27 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         }
 
         return vo;
+    }
+
+    @Override
+    public com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionViewVO getStmtUnits(String puid, long releaseId,
+                                                                                                    long stmtId) {
+        DmProdReleaseDO release = prodReleaseDal.releaseMapper().queryById(releaseId);
+        if (release == null || !puid.equals(release.getPrimaryUid())) {
+            throw new ErrorMessageException("Release not found: " + releaseId);
+        }
+        DmProdReleaseStmtDO stmt = prodReleaseDal.stmtMapper().queryById(stmtId);
+        if (stmt == null || stmt.getReleaseId() == null || stmt.getReleaseId() != releaseId) {
+            return null;
+        }
+        var plan = sqlUnitJobAdapter.forRelease(stmt);
+        if (plan != null) {
+            return sqlExecutionStates.view(plan);
+        }
+        if (!sqlUnitJobAdapter.isUnitRelease(stmt)) {
+            return null;
+        }
+        return previewUnits(stmt);
     }
 
     // ==================== helpers ====================
@@ -2323,9 +2435,11 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
      * Two admission branches (union):
      * <ul>
      *   <li>Branch A (existing): PRE_DDL, FINISHED, all stmts SUCCESS</li>
-     *   <li>Branch B (new): PROD_DML, approvalMode=VIA_RELEASE, WAIT_RELEASE, all stmts PENDING</li>
+     *   <li>Branch B (new): PROD_DML, WAIT_RELEASE, all stmts PENDING — covers both approval
+     *   modes: DIRECT (the submit path calls createRelease for its single ticket) and
+     *   VIA_RELEASE (the release orchestrator selects it from the ledger)</li>
      * </ul>
-     * DIRECT PROD_DML (no VIA_RELEASE flag) matches neither branch and is rejected.
+     * A completed release writes its PROD_DML source tickets back to FINISHED either way.
      * <p>
      * R1: tenant check — every ticket must belong to the caller's puid. Cross-tenant
      * merge is rejected with a clear error (closes the hole opened by opening create to all).
@@ -2435,17 +2549,10 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
             // Determine admission branch from ticketInfo
             ApprovalMO mo = JsonUtils.toObj(ticket.getTicketInfo(), ApprovalMO.class);
             String ticketType = mo != null ? mo.getTicketType() : null;
-            String approvalMode = mo != null ? mo.getApprovalMode() : null;
             boolean branchA = TICKET_TYPE_PRE_DDL.equals(ticketType);
             boolean branchB = TICKET_TYPE_PROD_DML.equals(ticketType);
 
             if (!branchA && !branchB) {
-                if (TICKET_TYPE_PROD_DML.equals(ticketType)) {
-                    // PROD_DML but not VIA_RELEASE → DIRECT, not mergeable
-                    throw new ErrorMessageException(DmI18nUtils.getMessage(
-                        I18nDmMsgKeys.GOV_RELEASE_TICKET_NOT_WAIT_RELEASE.name(), ticketId,
-                        ticket.getTicketStatus() != null ? ticket.getTicketStatus().name() : "null"));
-                }
                 throw new ErrorMessageException(DmI18nUtils.getMessage(
                     I18nDmMsgKeys.GOV_RELEASE_TICKET_NOT_PRE_DDL.name(), ticketId));
             }
@@ -2577,16 +2684,28 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         if (be.unitExecution != null) return be.unitExecution;
         var source = be.source.stmt;
         boolean unit = Integer.valueOf(2).equals(source.getExecutionModelVersion());
-        if (!unit && TicketSegment.hasRoutedSegment(TicketSegment.parsePlan(source.getPrecheckResult()))) {
+        if (!unit) {
             long dsId = be.source.pair.getProdDsId();
-            try {
-                unit = sqlUnitJobAdapter.supports(dsId) && !sqlUnitJobAdapter.parse(dsId, source.getSqlContent()).getUnits().isEmpty();
-            } catch (RuntimeException e) {
-                log.info("[ProdRelease] stage=unit_model_skipped, sourceStmtId={}, reason={}", source.getId(), e.getMessage());
+            // PostgreSQL sources submitted before the unit model carry no version and no routed
+            // segment; their release still joins the unit chain when the production datasource can
+            // plan the SQL. MySQL keeps the original condition byte-identical: only routed legacy
+            // sources convert here, plain legacy statements stay on the whole-text chain.
+            boolean pgSource = isPostgresProductionDs(dsId);
+            if (pgSource || TicketSegment.hasRoutedSegment(TicketSegment.parsePlan(source.getPrecheckResult()))) {
+                try {
+                    unit = sqlUnitJobAdapter.supports(dsId) && !sqlUnitJobAdapter.parse(dsId, source.getSqlContent()).getUnits().isEmpty();
+                } catch (RuntimeException e) {
+                    log.info("[ProdRelease] stage=unit_model_skipped, sourceStmtId={}, reason={}", source.getId(), e.getMessage());
+                }
             }
         }
         be.unitExecution = unit;
         return unit;
+    }
+
+    private boolean isPostgresProductionDs(long dsId) {
+        DmDsDO ds = dsDal.dsMapper().queryDsIdentityById(dsId);
+        return ds != null && ds.getDataSourceType() == DataSourceType.PostgreSQL;
     }
 
     private List<DmProdReleaseStmtSegmentDO> buildSegmentRows(long releaseId, StmtBuildEntry be) {
@@ -2854,7 +2973,18 @@ public class ProdReleaseServiceImpl implements ProdReleaseService {
         event.setOperatorUid(StringUtils.isBlank(operatorUid) ? SYSTEM_OPERATOR : operatorUid);
         event.setEventData(eventData);
         dbChangeEventDal.eventMapper().insert(event);
+        // Rewrite the public static page only at the big states the approver cares about:
+        // approval, approval result, execution finish, and terminal/return transitions.
+        // Per-stmt progress and execution start do not touch the page.
+        if (releasePublicLinkService != null && SNAPSHOT_EVENTS.contains(type)) {
+            releasePublicLinkService.refreshSnapshotAfterCommit(releaseId);
+        }
     }
+
+    private static final Set<GovEventType> SNAPSHOT_EVENTS = Set.of(GovEventType.RELEASE_CREATED,
+        GovEventType.RELEASE_APPROVED, GovEventType.RELEASE_REJECTED, GovEventType.RELEASE_CANCELLED,
+        GovEventType.RELEASE_DONE, GovEventType.RELEASE_STMT_FAILED, GovEventType.RELEASE_RETURNED,
+        GovEventType.RELEASE_RESUBMITTED);
 
     @Resource
     private com.clougence.clouddm.platform.dal.access.ExecutionDal execDal;

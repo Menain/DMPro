@@ -194,15 +194,36 @@ export default {
       ];
     }
   },
-  mounted() {
+  async mounted() {
     this.setDefaultTimeRange();
-    this.loadInstances();
+    await this.loadInstances();
+    await this.applyOpsDefaults();
   },
   methods: {
     setDefaultTimeRange() {
       const end = new Date();
       const start = new Date(end.getTime() - 60 * 60 * 1000);
       this.dateRange = [start, end];
+    },
+    async applyOpsDefaults() {
+      try {
+        const res = await this.$services.dmOpsDefaultsGet();
+        const defaults = res.data || {};
+        let hasDefaultDs = false;
+        if (defaults.slowSqlDsId != null && this.instanceList.some((inst) => inst.dsId === defaults.slowSqlDsId)) {
+          this.selectedDsId = defaults.slowSqlDsId;
+          hasDefaultDs = true;
+        }
+        if (defaults.slowSqlTimeRangeMinutes) {
+          this.quickTime = defaults.slowSqlTimeRangeMinutes;
+          this.handleQuickTime(defaults.slowSqlTimeRangeMinutes);
+        }
+        if (hasDefaultDs) {
+          this.handleQuery();
+        }
+      } catch (e) {
+        // Landing defaults are optional; keep the page's built-in defaults on failure.
+      }
     },
     async loadInstances() {
       this.instanceLoading = true;

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,7 +15,6 @@
  */
 package com.clougence.rdp.controller;
 
-import static com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel.GOV_DB_PAIR_MANAGE;
 
 import java.util.HashMap;
 import java.util.List;
@@ -28,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.clougence.clouddm.api.common.rpc.ResWebData;
 import com.clougence.clouddm.api.common.rpc.ResWebDataUtils;
+import com.clougence.clouddm.console.web.component.auth.RdpAdminAuth;
 import com.clougence.clouddm.console.web.component.governance.SchemaPatrolService;
 import com.clougence.clouddm.console.web.constants.DmControllerUrlPrefix;
 import com.clougence.clouddm.console.web.global.jwtsession.RequestAuth;
@@ -40,6 +40,7 @@ import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolAlignSqlVO;
 import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolRunDetailVO;
 import com.clougence.clouddm.console.web.model.vo.govpatrol.GovPatrolRunVO;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
+import com.clougence.clouddm.sdk.security.auth.def.SecRoleAuthLabel;
 
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
@@ -50,8 +51,8 @@ import lombok.extern.slf4j.Slf4j;
  * Schema drift patrol controller (sub-task C).
  * <p>
  * Extends the db-pair management surface with read-only patrol reports.
- * All endpoints require {@link SecRoleAuthLabel#GOV_DB_PAIR_MANAGE} —
- * patrol is a dbpair management capability, no new permission point.
+ * Reports / detail / alignment SQL are readable by every console user; starting or stopping a
+ * manual patrol additionally requires the tenant primary account or a maintainer.
  */
 @RestController
 @RequestMapping(value = DmControllerUrlPrefix.CONSOLE_PREFIX)
@@ -66,15 +67,17 @@ public class GovSchemaPatrolController {
 
     @Resource
     private SchemaPatrolService patrolService;
+    @Resource
+    private RdpAdminAuth       rdpAdminAuth;
 
-    @RequestAuth(GOV_DB_PAIR_MANAGE)
+    @RequestAuth(SecRoleAuthLabel.DM_QUERY_CONSOLE)
     @RequestMapping(value = "/govPatrol/runs", method = RequestMethod.POST)
     public ResWebData<?> runs(@Valid @RequestBody GovPatrolRunListFO fo, HttpServletRequest request) {
         List<GovPatrolRunVO> data = patrolService.listRuns(fo.getPage(), fo.getSize());
         return ResWebDataUtils.buildSuccess(data);
     }
 
-    @RequestAuth(GOV_DB_PAIR_MANAGE)
+    @RequestAuth(SecRoleAuthLabel.DM_QUERY_CONSOLE)
     @RequestMapping(value = "/govPatrol/runDetail", method = RequestMethod.POST)
     public ResWebData<?> runDetail(@Valid @RequestBody GovPatrolRunDetailFO fo, HttpServletRequest request) {
         int size = Math.min(Math.max(fo.getSize(), 1), MAX_DETAIL_PAGE_SIZE);
@@ -83,17 +86,18 @@ public class GovSchemaPatrolController {
         return ResWebDataUtils.buildSuccess(data);
     }
 
-    @RequestAuth(GOV_DB_PAIR_MANAGE)
+    @RequestAuth(SecRoleAuthLabel.DM_QUERY_CONSOLE)
     @RequestMapping(value = "/govPatrol/alignSql", method = RequestMethod.POST)
     public ResWebData<?> alignSql(@Valid @RequestBody GovPatrolAlignSqlFO fo, HttpServletRequest request) {
         GovPatrolAlignSqlVO data = patrolService.buildAlignSql(fo.getRunId(), fo.getPairId());
         return ResWebDataUtils.buildSuccess(data);
     }
 
-    @RequestAuth(GOV_DB_PAIR_MANAGE)
+    @RequestAuth(SecRoleAuthLabel.DM_QUERY_CONSOLE)
     @RequestMapping(value = "/govPatrol/runNow", method = RequestMethod.POST)
     public ResWebData<?> runNow(@Valid @RequestBody GovPatrolRunNowFO fo, HttpServletRequest request) {
         String uid = (String) request.getAttribute(RdpUserService.UID);
+        this.rdpAdminAuth.requireAdmin(uid);
         Long pairId = fo != null ? fo.getPairId() : null;
         long runId = patrolService.startRun("MANUAL", uid, pairId);
         if (runId < 0) {
@@ -107,9 +111,10 @@ public class GovSchemaPatrolController {
         return ResWebDataUtils.buildSuccess(result);
     }
 
-    @RequestAuth(GOV_DB_PAIR_MANAGE)
+    @RequestAuth(SecRoleAuthLabel.DM_QUERY_CONSOLE)
     @RequestMapping(value = "/govPatrol/stop", method = RequestMethod.POST)
     public ResWebData<?> stop(@Valid @RequestBody GovPatrolStopFO fo, HttpServletRequest request) {
+        this.rdpAdminAuth.requireAdmin((String) request.getAttribute(RdpUserService.UID));
         String outcome = patrolService.stopRun(fo.getRunId());
         Map<String, Object> result = new HashMap<>();
         result.put("runId", fo.getRunId());

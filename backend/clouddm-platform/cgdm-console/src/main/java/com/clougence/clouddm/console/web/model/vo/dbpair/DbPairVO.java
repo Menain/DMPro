@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +29,7 @@ public class DbPairVO {
     private String preDsName;
     private String preEnvName;
     private String preDbName;
+    private String preSchemaName;
     private Long   prodDsId;
     private String prodDsName;
     private String prodEnvName;
@@ -37,6 +38,7 @@ public class DbPairVO {
     // backend submit-time resolution (first group's ds env → querySqlTicketInfoParam)
     private Long   prodEnvId;
     private String prodDbName;
+    private String prodSchemaName;
     private String status;
     private String remark;
     private Date   gmtCreate;

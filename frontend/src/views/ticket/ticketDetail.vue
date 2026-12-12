@@ -178,7 +178,11 @@
               {{ $t('submission.retry') }}
             </Button>
           </div>
-          <div v-if="ticketDetail.ticketStatus === 'FAILED' && ticketDetail.statusMessage" class="ticket-overview__error">
+          <div v-if="ticketDetail.precheckForced" class="ticket-overview__error">
+            <Icon type="ios-warning-outline" />
+            <span>{{ $t('gov-v2-precheck-forced-notice') }}</span>
+          </div>
+          <div v-else-if="ticketDetail.ticketStatus === 'FAILED' && ticketDetail.statusMessage" class="ticket-overview__error">
             <Icon type="ios-alert-outline" />
             <span>{{ ticketDetail.statusMessage }}</span>
           </div>
@@ -692,7 +696,10 @@
                 <p class="gov-v2-group-row__detail">{{ $t('submission.pendingHint') }}</p>
                 <read-only-editor :text="group.sqlContent" :ds-type="ticketDetail.dataSourceType" auto-height :max-height="240" />
               </div>
-              <div v-else-if="!group.execution" class="gov-v2-group-row__unavailable">
+              <!-- Segmented groups (GHOST / DML_BATCH) are deliberately NOT execution-model-2:
+                   their boundary carrier is the segment plan + segment runtime below, so the
+                   no-unit-plan fallback ("旧执行链"/"执行单位不可用") does not apply to them. -->
+              <div v-else-if="!groupExecutionView(group) && !isSegmentedGroup(group)" class="gov-v2-group-row__unavailable">
                 <p class="gov-v2-group-row__detail">
                   {{ $t(group.executionModelVersion === 2 ? 'sqlExecution.executionUnavailable' : 'sqlExecution.legacyExecutionUnavailable') }}
                 </p>
@@ -711,11 +718,12 @@
                 </section>
               </div>
               <SqlExecutionUnits
-                v-if="group.execution"
-                :execution="group.execution"
-                :editable="canReviseExecutionGroup(group)"
-                :verify-enabled="canVerifyExecutionGroup(group)"
-                :draft-rows="executionDraftRows(group)"
+                v-if="groupExecutionView(group)"
+                :execution="groupExecutionView(group)"
+                :editable="!!group.execution && canReviseExecutionGroup(group)"
+                :verify-enabled="!!group.execution && canVerifyExecutionGroup(group)"
+                :draft-rows="group.execution ? executionDraftRows(group) : []"
+                separate-failed
                 :ds-type="ticketDetail.dataSourceType"
                 @update:draftRows="updateExecutionDraftRows(group, $event)"
                 @verify="openVerifyUnitModal(group, $event)"
@@ -811,7 +819,11 @@
                 <span>{{ $t('gov-v2-exec-detail') }}:</span>
                 <span>{{ group.execDetail }}</span>
               </div>
-              <div v-for="failure in group.execution ? [] : group.sqlFailures || []" :key="failure.taskId" class="gov-v2-group-row__sql-failure">
+              <div
+                v-for="failure in groupExecutionView(group) ? [] : group.sqlFailures || []"
+                :key="failure.taskId"
+                class="gov-v2-group-row__sql-failure"
+              >
                 <div class="gov-v2-group-row__detail">
                   <span>{{ $t('xu-hao') }}: {{ failure.executeOrder }}</span>
                   <span>{{ $t('wu-suo-shi-bai-yuan-yin') }}: {{ failure.errorMessage || '-' }}</span>
@@ -831,10 +843,25 @@
                 <div v-if="precheckErrorText(group)" class="gov-v2-group-row__precheck-error">
                   {{ $t('wu-suo-shi-bai-yuan-yin') }}：{{ precheckErrorText(group) }}
                 </div>
+                <div v-if="precheckFailStmtSql(group)" class="gov-v2-group-row__precheck-fail">
+                  <span class="gov-v2-group-row__precheck-fail-stmt">{{ precheckFailStmtText(group) }}</span>
+                  <read-only-editor :text="precheckFailStmtSql(group)" :ds-type="ticketDetail.dataSourceType" :max-height="160" />
+                </div>
+                <div v-if="precheckSkippedText(group)" class="gov-v2-group-row__precheck-note">
+                  {{ precheckSkippedText(group) }}
+                </div>
+                <div v-if="precheckDeferredText(group)" class="gov-v2-group-row__precheck-note">
+                  {{ precheckDeferredText(group) }}
+                </div>
               </div>
 
               <p
-                v-if="group.execStatus === 'FAILED' && ticketDetail.ticketStatus === 'REVISION' && group.executionModelVersion !== 2"
+                v-if="
+                  group.execStatus === 'FAILED' &&
+                  ticketDetail.ticketStatus === 'REVISION' &&
+                  group.executionModelVersion !== 2 &&
+                  !isSegmentedGroup(group)
+                "
                 class="gov-v2-group-row__detail"
               >
                 {{ $t('sqlExecution.legacyRevisionUnavailable') }}
@@ -911,6 +938,23 @@
           </div>
         </div>
       </section>
+      <section v-if="canAdminPrecheck" class="page-section">
+        <div class="page-section__title">{{ $t('gov-v2-admin-precheck-title') }}</div>
+        <p class="ticket-admin-repair-hint">{{ adminPrecheckHint }}</p>
+        <div class="ticket-admin-repair-actions">
+          <template v-if="ticketDetail.ticketStatus === 'PRECHECK_FAILED'">
+            <Button type="primary" ghost :loading="retryChecksLoading" @click="adminRetrySubmissionChecks">
+              {{ $t('gov-v2-admin-retry-precheck') }}
+            </Button>
+            <Button type="warning" ghost :loading="forcePrecheckLoading" @click="openForcePrecheck('FORCE')">
+              {{ $t('gov-v2-admin-force-precheck') }}
+            </Button>
+          </template>
+          <Button v-else type="error" ghost :loading="forcePrecheckLoading" @click="openForcePrecheck('ABORT')">
+            {{ $t('gov-v2-admin-abort-precheck') }}
+          </Button>
+        </div>
+      </section>
       <section v-if="canAdminRepairTicket" class="page-section">
         <div class="page-section__title">{{ $t('ticketAdminRepair.title') }}</div>
         <p class="ticket-admin-repair-hint">{{ $t('ticketAdminRepair.hint') }}</p>
@@ -981,6 +1025,25 @@
       <template #footer>
         <Button :disabled="adminRepairing" @click="showAdminRepair = false">{{ $t('qu-xiao') }}</Button>
         <Button type="primary" :disabled="!adminRepairReason.trim()" :loading="adminRepairing" @click="submitAdminRepair">{{ $t('que-ren') }}</Button>
+      </template>
+    </CCModal>
+    <CCModal v-model="showForcePrecheck" :title="precheckActionTitle" :footer-hide="true">
+      <p class="ticket-admin-repair-hint">{{ precheckActionHint }}</p>
+      <label for="ticket-force-precheck-reason">{{ $t('ticketAdminRepair.reasonLabel') }}</label>
+      <Input
+        id="ticket-force-precheck-reason"
+        v-model="forcePrecheckReason"
+        type="textarea"
+        :rows="3"
+        :maxlength="500"
+        show-word-limit
+        :placeholder="$t('ticketAdminRepair.reasonPlaceholder')"
+      />
+      <template #footer>
+        <Button :disabled="forcePrecheckLoading" @click="showForcePrecheck = false">{{ $t('qu-xiao') }}</Button>
+        <Button type="primary" :disabled="!forcePrecheckReason.trim()" :loading="forcePrecheckLoading" @click="submitForcePrecheck">
+          {{ $t('que-ren') }}
+        </Button>
       </template>
     </CCModal>
     <CCModal v-model="showVerifyUnitModal" :title="$t('sqlExecution.verify')" :footer-hide="true">
@@ -1308,8 +1371,17 @@ import { SEGMENT_STATUS_I18N, segmentRangeI18n } from '@/const/ghost';
 import { segmentTypeBadgeI18n, mapDmlBatchSegmentError } from '@/const/dmlBatch';
 import { recoveryTagColor, recoveryLabelI18n, recoveryNoteI18n } from '@/const/recoveryType';
 
-const TICKET_AUTO_REFRESH_INTERVAL_MS = 5000;
+const TICKET_AUTO_REFRESH_INTERVAL_MS = 10000;
+const TICKET_SLOW_REFRESH_INTERVAL_MS = 30000;
 const TICKET_TERMINAL_STATUSES = new Set(['REJECTED', 'FINISHED', 'CLOSED', 'CANCELED', 'FAILED']);
+// 后台检查/执行中需要实时性；审批、等待、失败待处理等状态降到 30s；终态停止。
+const TICKET_ACTIVE_STATUSES = new Set(['PRECHECK_PENDING', 'PRE_INIT_WAIT', 'PRE_INIT_RUN', 'RUNNING', 'WAIT_EXEC']);
+
+function ticketRefreshDelay(status) {
+  if (TICKET_TERMINAL_STATUSES.has(status)) return null;
+  if (TICKET_ACTIVE_STATUSES.has(status)) return TICKET_AUTO_REFRESH_INTERVAL_MS;
+  return TICKET_SLOW_REFRESH_INTERVAL_MS;
+}
 const TICKET_ADMIN_REPAIRABLE_STATUSES = ['WAIT_EXEC', 'RUNNING', 'EXEC_FAIL', 'EXEC_PAUSE', 'REVISION'];
 
 // Responses belong to different detail endpoints. Patch only their own fields so a base-info
@@ -1320,6 +1392,27 @@ function patchTicketFields(target, source) {
       target[key] = value;
     }
   }
+}
+
+// 轮询裁剪响应省略 SQL；把上一行的 SQL 字段回填，避免编辑器/复制下载被清空
+function mergeGroupRowsForPoll(current, incoming) {
+  const previous = new Map(current.map((row) => [row.groupId, row]));
+  incoming.forEach((row) => {
+    const old = previous.get(row.groupId);
+    if (!old) return;
+    if (row.sqlContent == null) row.sqlContent = old.sqlContent;
+    if (row.acceptedSql == null) row.acceptedSql = old.acceptedSql;
+    if (row.acceptedUnits == null) row.acceptedUnits = old.acceptedUnits;
+    if (!row.execution) {
+      row.execution = old.execution;
+      return;
+    }
+    if (old.execution) {
+      ['fullSql', 'lockedSql', 'editableSql'].forEach((key) => {
+        if (row.execution[key] == null) row.execution[key] = old.execution[key];
+      });
+    }
+  });
 }
 
 function retainTicketRows(current, incoming, idKey) {
@@ -1611,6 +1704,10 @@ export default {
       adminRepairAction: '',
       adminRepairGroup: null,
       adminRepairReason: '',
+      showForcePrecheck: false,
+      forcePrecheckReason: '',
+      forcePrecheckLoading: false,
+      forcePrecheckAction: 'FORCE',
       // 执行结果异常（FAILED/UNKNOWN）时的申请人核实：只有他能确认语句是否已经生效
       showVerifyUnitModal: false,
       verifyUnitSubmitting: false,
@@ -1659,6 +1756,7 @@ export default {
   async mounted() {
     this.ticketId = this.$route.params.id;
     this.ticketAutoRefreshActive = true;
+    document.addEventListener('visibilitychange', this.handleTicketVisibilityChange);
     await this.getTicketDetail('init');
     this.scheduleTicketAutoRefresh();
     this.durationTimer = window.setInterval(() => {
@@ -1667,6 +1765,7 @@ export default {
   },
   beforeUnmount() {
     this.stopTicketAutoRefresh();
+    document.removeEventListener('visibilitychange', this.handleTicketVisibilityChange);
     if (this.durationTimer) {
       window.clearInterval(this.durationTimer);
     }
@@ -1915,6 +2014,21 @@ export default {
     // 镜像后端 GovTicketAdminRepairService.REPAIRABLE；已执行完毕(FINISHED)的工单状态锁定，不提供任何强制处理入口。
     canAdminRepairTicket() {
       return this.v2GroupList.length > 0 && this.isTicketAdministrator && TICKET_ADMIN_REPAIRABLE_STATUSES.includes(this.ticketDetail.ticketStatus);
+    },
+    // Admin precheck controls: FAILED shows retry + force-skip; PENDING (queued or running) shows
+    // abort. Both entries only requeue/terminate the background submission, never the SQL itself.
+    canAdminPrecheck() {
+      return this.isTicketAdministrator && ['PRECHECK_FAILED', 'PRECHECK_PENDING'].includes(this.ticketDetail.ticketStatus);
+    },
+    precheckActionTitle() {
+      return this.forcePrecheckAction === 'ABORT' ? this.$t('gov-v2-admin-abort-precheck') : this.$t('gov-v2-admin-force-precheck');
+    },
+    precheckActionHint() {
+      return this.forcePrecheckAction === 'ABORT' ? this.$t('gov-v2-admin-abort-precheck-hint') : this.$t('gov-v2-admin-force-precheck-hint');
+    },
+    adminPrecheckHint() {
+      if (this.ticketDetail.ticketStatus === 'PRECHECK_PENDING') return this.$t('gov-v2-admin-abort-precheck-section-hint');
+      return this.$t('gov-v2-admin-precheck-hint');
     },
     adminRepairKey() {
       if (this.adminRepairGroup) return `GROUP_${this.adminRepairAction}`;
@@ -2312,6 +2426,10 @@ export default {
       }
       return `${(size / 1024 / 1024).toFixed(1)} MB`;
     },
+    handleTicketVisibilityChange() {
+      if (document.hidden || !this.ticketAutoRefreshActive) return;
+      this.refreshTicketAutomatically();
+    },
     stopTicketAutoRefresh() {
       this.ticketAutoRefreshActive = false;
       if (this.ticketAutoRefreshTimer) {
@@ -2325,13 +2443,14 @@ export default {
         this.ticketAutoRefreshTimer = null;
       }
 
-      if (!this.ticketAutoRefreshActive || TICKET_TERMINAL_STATUSES.has(this.ticketDetail.ticketStatus)) {
+      const delay = ticketRefreshDelay(this.ticketDetail.ticketStatus);
+      if (!this.ticketAutoRefreshActive || delay == null) {
         return;
       }
 
       this.ticketAutoRefreshTimer = window.setTimeout(() => {
         this.refreshTicketAutomatically();
-      }, TICKET_AUTO_REFRESH_INTERVAL_MS);
+      }, delay);
     },
     async refreshTicketAutomatically() {
       this.ticketAutoRefreshTimer = null;
@@ -2341,7 +2460,7 @@ export default {
       }
 
       try {
-        await this.getTicketDetail('auto');
+        await this.getTicketDetail('auto', { slimGroupList: true });
       } catch (error) {
         appLogger.debug('Ticket auto refresh failed', error);
       } finally {
@@ -2647,7 +2766,7 @@ export default {
     handleShowCloseTicketModal() {
       this.showCloseTicketModal = true;
     },
-    async getTicketDetail(type) {
+    async getTicketDetail(type, options = {}) {
       const showLoading = type !== 'auto';
       if (showLoading) {
         this.loading = true;
@@ -2745,6 +2864,7 @@ export default {
               this.ticketDetail.riskLevel = resQuery.data?.riskLevel || '';
               this.ticketDetail.impactScopeText = resQuery.data?.impactScopeText || '';
               this.ticketDetail.rowsEstimated = resQuery.data?.rowsEstimated ?? null;
+              this.ticketDetail.precheckForced = resQuery.data?.precheckForced === true;
               this.ticketDetail.contentType = resQuery.data?.contentType || 'INLINE';
               this.ticketDetail.attachmentId = resQuery.data?.attachmentId;
               this.ticketDetail.attachmentFileName = resQuery.data?.attachmentFileName || '';
@@ -2759,27 +2879,32 @@ export default {
             break;
         }
         if (this.ticketDetail.ticketType) {
-          await this.loadV2GroupList(type === 'auto');
+          // 只有定时轮询走裁剪 + 合并；用户操作后的刷新必须拿全量 SQL，避免展示旧 SQL
+          await this.loadV2GroupList(type === 'auto', options.slimGroupList === true);
         }
         if (this.ticketType === 'DM_PROD_RELEASE') {
           await this.loadReleaseSummary();
         }
       }
     },
-    async loadV2GroupList(automatic = false) {
+    async loadV2GroupList(automatic = false, slimGroupList = false) {
       if (!this.ticketDetail.ticketType) {
         return;
       }
       const res = await this.$services.dbChangeV2GroupList({
-        data: { ticketId: this.ticketId },
+        data: { ticketId: this.ticketId, includeSql: !slimGroupList },
         modal: false
       });
       if (res.success) {
         const incomingGroups = res.data || [];
+        if (slimGroupList) {
+          mergeGroupRowsForPoll(this.v2GroupList, incomingGroups);
+        }
         // Seed drafts before publishing editable rows, including synchronous editor watchers.
         for (const group of incomingGroups) {
-          if (group.canEditInitialSql && !Object.prototype.hasOwnProperty.call(this.initialCheckSqlMap, group.groupId)) {
-            this.initialCheckSqlMap[group.groupId] = group.acceptedSql || group.sqlContent;
+          const seed = group.acceptedSql || group.sqlContent;
+          if (seed && group.canEditInitialSql && !Object.prototype.hasOwnProperty.call(this.initialCheckSqlMap, group.groupId)) {
+            this.initialCheckSqlMap[group.groupId] = seed;
           }
         }
         patchTicketFields(this, { v2GroupList: retainTicketRows(this.v2GroupList, incomingGroups, 'groupId') });
@@ -2815,6 +2940,8 @@ export default {
         !this.myAuth.includes('RDP_WORKER_ORDER_REQUEST') ||
         !execution ||
         execution.activeAttemptId ||
+        // 分段组（含 DML_BATCH 失败后补种的单位边界）由分段链续跑，单位级重试接口不适用
+        this.isSegmentedGroup(group) ||
         !['FAILED', 'ROLLED_BACK', 'USER_ROLLED_BACK'].includes(execution.status)
       )
         return false;
@@ -2995,6 +3122,40 @@ export default {
         this.retryChecksLoading = false;
       }
     },
+    async adminRetrySubmissionChecks() {
+      if (this.retryChecksLoading) return;
+      this.retryChecksLoading = true;
+      try {
+        const res = await this.$services.dbChangeV2AdminRetrySubmission({ data: { ticketId: this.ticketId } });
+        if (res.success) {
+          this.$Message.success(this.$t('submission.accepted'));
+          await this.getTicketDetail('auto');
+        }
+      } finally {
+        this.retryChecksLoading = false;
+      }
+    },
+    openForcePrecheck(action) {
+      this.forcePrecheckAction = action;
+      this.forcePrecheckReason = '';
+      this.showForcePrecheck = true;
+    },
+    async submitForcePrecheck() {
+      const reason = this.forcePrecheckReason.trim();
+      if (this.forcePrecheckLoading || !reason) return;
+      const isAbort = this.forcePrecheckAction === 'ABORT';
+      this.forcePrecheckLoading = true;
+      try {
+        const data = { ticketId: this.ticketId, reason };
+        const res = isAbort ? await this.$services.dbChangeV2AbortPrecheck({ data }) : await this.$services.dbChangeV2ForceSkipPrecheck({ data });
+        if (!res.success) return;
+        this.showForcePrecheck = false;
+        this.$Message.success(this.$t(isAbort ? 'gov-v2-admin-abort-done' : 'submission.accepted'));
+        await this.getTicketDetail('auto');
+      } finally {
+        this.forcePrecheckLoading = false;
+      }
+    },
     confirmDeleteInitialGroup(group) {
       if (this.v2ResubmitLoading || !group.canEditInitialSql) return;
       if (this.v2GroupList.length <= 1) {
@@ -3123,7 +3284,7 @@ export default {
       }
       // 单位模型以 replacementUnits 为准；草稿被全部删除时提交空数组，后端据此清空该组剩余单元
       const groupInput = { groupId, ...identity, replacementSql: sqlContent };
-      if (unitRows && !(group.acceptedSql && !group.acceptedUnits?.length)) {
+      if (unitRows) {
         const units = unitRows.map((row) => row.sql);
         if (units.some((sql) => !sql.trim())) {
           this.$Message.warning(this.$t('sqlExecution.emptyUnit'));
@@ -3161,7 +3322,6 @@ export default {
       if (group.acceptedUnits?.length) {
         return group.acceptedUnits.map((sql, index) => ({ key: `accepted-${index}`, sql }));
       }
-      if (group.acceptedSql) return [{ key: 'accepted-sql', sql: group.acceptedSql }];
       return group.execution.units
         .filter((row) => row.editable)
         .map((row) => ({
@@ -3251,6 +3411,168 @@ export default {
     isSegmentedGroup(group) {
       return this.groupSegments(group).length > 0;
     },
+    // 工单侧执行视图：模型 2 组直接用后端 execution；分段组按分段计划投影成只读执行单位，
+    // 让「已执行/未执行」仍然按 SQL 单位展示——分段只改变执行过程，不改变这条 SQL 的归属。
+    // 执行、修订与尝试语义仍由分段链承担，这里只做展示投影，不参与任何派发/修订判断。
+    groupExecutionView(group) {
+      if (group.execution) {
+        return group.execution;
+      }
+      if (this.isSegmentedGroup(group)) {
+        return this.segmentExecutionProjection(group);
+      }
+      return this.legacyUnitProjection(group);
+    },
+    // 旧执行链组（其他数据库，或升级前提交、模型为空的历史组，也未被分段路由）按预检语句回填只读单位，让不同数据库的
+    // 工单都以「最小执行单元」展示：
+    // - SUCCESS：整组跑完，全部单位已执行；
+    // - FAILED：旧链按 exec_order 顺序执行且首次失败即停，失败任务之前的语句已执行、失败任务
+    //   及之后的语句未执行；失败原因取 sqlFailures 的 task 级错误——这是保守推断，只把
+    //   “首个失败之前”的语句算已执行，不猜测失败之后可能被重试过的后缀；
+    // - PENDING：尚未派发，全部未执行；
+    // - EXECUTING：真实执行前缀只有 Worker 知道，保留原提示，不做推断。
+    legacyUnitProjection(group) {
+      const precheck = this.parsePrecheckResult(group.precheckResult);
+      if (!precheck || !Array.isArray(precheck.statements) || !precheck.statements.length) {
+        return null;
+      }
+      const failures = group.sqlFailures || [];
+      const failedByOrder = new Map();
+      let firstFailedOrder = Infinity;
+      failures.forEach((failure) => {
+        if (failure.executeOrder == null) {
+          return;
+        }
+        failedByOrder.set(failure.executeOrder, failure);
+        firstFailedOrder = Math.min(firstFailedOrder, failure.executeOrder);
+      });
+      if (group.execStatus === 'FAILED' && !failedByOrder.size) {
+        firstFailedOrder = -1;
+      }
+      const units = [];
+      for (let position = 0; position < precheck.statements.length; position++) {
+        const stmt = precheck.statements[position];
+        const order = (Number.isInteger(stmt.index) ? stmt.index : position) + 1;
+        const unitStatus = this.legacyUnitStatus(group, order, failedByOrder, firstFailedOrder);
+        if (!unitStatus) {
+          return null;
+        }
+        const unit = {
+          unit: {
+            unitId: `legacy-${order}`,
+            kind: 'STATEMENT',
+            statements: [{ sql: stmt.sql }]
+          },
+          status: unitStatus.status,
+          editable: false,
+          result: unitStatus.result
+        };
+        units.push(unit);
+      }
+      const applied = units.filter((row) => row.status === 'SUCCESS').length;
+      return {
+        status: group.execStatus,
+        executionUnitProgress: `${applied}/${units.length}`,
+        verificationAllowed: false,
+        units
+      };
+    },
+    legacyUnitStatus(group, order, failedByOrder, firstFailedOrder) {
+      if (group.execStatus === 'SUCCESS') {
+        return { status: 'SUCCESS' };
+      }
+      if (group.execStatus === 'PENDING') {
+        return { status: 'PENDING' };
+      }
+      if (group.execStatus !== 'FAILED') {
+        return null;
+      }
+      const failure = failedByOrder.get(order);
+      if (failure) {
+        return { status: 'FAILED', result: { message: failure.errorMessage } };
+      }
+      // 首个失败之前已按顺序执行；失败之后（含无任何失败任务的早失败）保守判为未执行
+      if (order < firstFailedOrder) {
+        return { status: 'SUCCESS' };
+      }
+      return { status: 'PENDING' };
+    },
+    segmentExecutionProjection(group) {
+      const units = [];
+      this.groupSegments(group).forEach((seg) => {
+        const statements = this.segmentUnitStatements(group, seg);
+        if (!statements.length) {
+          return;
+        }
+        const status = this.segmentUnitStatus(group, seg);
+        const row = {
+          unit: {
+            unitId: `seg-${seg.segIdx}`,
+            kind: 'STATEMENT',
+            statements
+          },
+          status,
+          editable: false,
+          result: this.segmentUnitResult(seg)
+        };
+        const routeProgress = this.segmentRouteProgress(group, seg);
+        if (routeProgress) {
+          row.routeProgress = routeProgress;
+        }
+        units.push(row);
+      });
+      if (!units.length) {
+        return null;
+      }
+      const applied = units.filter((row) => row.status === 'SUCCESS').length;
+      return {
+        status: group.execStatus,
+        executionUnitProgress: `${applied}/${units.length}`,
+        verificationAllowed: false,
+        units
+      };
+    },
+    segmentUnitStatements(group, seg) {
+      const statements = this.segmentStatements(group, seg);
+      if (statements.length) {
+        return statements.map((stmt) => ({ sql: stmt.sql }));
+      }
+      // 预检语句预览缺失时，GHOST/DML_BATCH 分段的自身 SQL 仍可单独成单位；
+      // AUTOEXEC 只有区间、拿不到语句，交给分段面板展示。
+      return seg.sql ? [{ sql: seg.sql }] : [];
+    },
+    segmentUnitStatus(group, seg) {
+      if (seg.status === 'EXECUTING') {
+        return 'RUNNING';
+      }
+      if (!seg.status && group.execStatus === 'SUCCESS') {
+        // 运行时分段缺失但整组已成功时，计划态分段视为已执行，避免完成后仍显示未执行
+        return 'SUCCESS';
+      }
+      return this.segmentStatusOf(seg);
+    },
+    segmentUnitResult(seg) {
+      const result = {};
+      if (seg.type === 'GHOST' || seg.type === 'DML_BATCH') {
+        result.route = { type: seg.type, rows: this.segmentRowsOf(seg) };
+      }
+      if (seg.error) {
+        result.message = this.segmentErrorText(seg);
+      }
+      return Object.keys(result).length ? result : null;
+    },
+    // 与发布单单位视图一致：DML_BATCH 的活跃进度来自 groupList 的 dmlBatchProgress 投影
+    // （零新增轮询）；GHOST 的实时进度仍由分段面板的 tailStatus 负责。
+    segmentRouteProgress(group, seg) {
+      if (seg.type !== 'DML_BATCH') {
+        return null;
+      }
+      const progress = group.dmlBatchProgress;
+      if (!progress || progress.segmentIndex !== seg.segIdx || progress.percentApprox == null) {
+        return null;
+      }
+      return { percent: progress.percentApprox, status: progress.taskStatus };
+    },
     // the user toggle wins; the default keeps in-flight/failed groups open (progress visibility,
     // R6) and finished groups collapsed (the segment list stays one click away)
     segmentsOpen(group) {
@@ -3303,6 +3625,38 @@ export default {
         return '';
       }
       return precheck.errorMessage || '';
+    },
+    // 预检失败可归因到某条语句时（GroupResult.failStmtIndex/failStmtSql，1-based），
+    // 详情页同样给出语句序号与该条 SQL，避免只看得到失败原因、找不到要改的语句。
+    precheckFailStmtText(group) {
+      const precheck = this.parsePrecheckResult(group.precheckResult);
+      if (!precheck || precheck.failStmtIndex == null) {
+        return '';
+      }
+      return this.$t('gov-v2-precheck-fail-stmt', [precheck.failStmtIndex]);
+    },
+    precheckFailStmtSql(group) {
+      const precheck = this.parsePrecheckResult(group.precheckResult);
+      return (precheck && precheck.failStmtSql) || '';
+    },
+    // Statements depending on a table created / column added earlier in the same ticket are not
+    // EXPLAIN-validated. Render them explicitly so a passing precheck is not read as "every
+    // statement was checked".
+    precheckSkippedText(group) {
+      const precheck = this.parsePrecheckResult(group.precheckResult);
+      if (!precheck || !Array.isArray(precheck.precheckSkippedStatements) || !precheck.precheckSkippedStatements.length) {
+        return '';
+      }
+      return this.$t('gov-v2-precheck-skipped-object', [precheck.precheckSkippedStatements.join(', ')]);
+    },
+    // Scale-capped statements were not analyzed/EXPLAINed at all (statement-count or size limit)
+    // — a different reason from the new-object skip above, so they get their own line.
+    precheckDeferredText(group) {
+      const precheck = this.parsePrecheckResult(group.precheckResult);
+      if (!precheck || !Array.isArray(precheck.precheckDeferredStatements) || !precheck.precheckDeferredStatements.length) {
+        return '';
+      }
+      return this.$t('gov-v2-precheck-deferred', [precheck.precheckDeferredStatements.join(', ')]);
     },
     changeTypeText(precheck) {
       const keyMap = { DDL: 'gov-v2-change-type-ddl', DML: 'gov-v2-change-type-dml', MIXED: 'gov-v2-change-type-mixed' };
@@ -5768,6 +6122,24 @@ export default {
       // 预检原因常常是一整段后端文案，独占一行并按内容换行，避免把状态和变更类型挤到窄列里
       .gov-v2-group-row__precheck-error {
         color: #d92d20;
+        line-height: 1.5;
+        word-break: break-word;
+      }
+
+      .gov-v2-group-row__precheck-fail {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+
+        .gov-v2-group-row__precheck-fail-stmt {
+          font-weight: 500;
+          color: #d92d20;
+        }
+      }
+
+      .gov-v2-group-row__precheck-note {
+        color: #8c8c8c;
+        font-size: 12px;
         line-height: 1.5;
         word-break: break-word;
       }

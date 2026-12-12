@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -36,6 +37,7 @@ import com.clougence.clouddm.console.web.component.approval.impl.ApprovalProvide
 import com.clougence.clouddm.console.web.component.approval.model.ApprovalMO;
 import com.clougence.clouddm.console.web.component.approval.model.ExternalCommandMeta;
 import com.clougence.clouddm.console.web.component.auth.DmResAuthService;
+import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseCancelFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseCreateFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseDetailFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeTicketCommandFO;
@@ -48,7 +50,9 @@ import com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeTicketStmt
 import com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeTicketVO;
 import com.clougence.clouddm.console.web.model.vo.prodrelease.ProdReleaseDetailVO;
 import com.clougence.clouddm.console.web.service.approval.ApprovalControlService;
+import com.clougence.clouddm.console.web.service.dbpair.DbPairService;
 import com.clougence.clouddm.console.web.service.governance.ProdReleaseService;
+import com.clougence.clouddm.console.web.service.governance.GovLedgerService;
 import com.clougence.clouddm.console.web.service.govticket.GovTicketV2Service;
 import com.clougence.clouddm.platform.dal.access.ApprovalDal;
 import com.clougence.clouddm.platform.dal.access.DbPairDal;
@@ -89,6 +93,7 @@ public class GovOpenApiServiceImplTest {
     private GovOpenApiServiceImpl   service;
 
     private DbPairDal              dbPairDal;
+    private DbPairService          dbPairService;
     private DmDbPairMapper          pairMapper;
     private DmDbServiceMapper       serviceMapper;
     private TicketDbStmtDal         ticketDbStmtDal;
@@ -103,6 +108,7 @@ public class GovOpenApiServiceImplTest {
     private ApprovalProviderServiceImpl approvalProviderService;
     private ApprovalControlService      approvalControlService;
     private GovTicketV2Service          govTicketV2Service;
+    private GovLedgerService            govLedgerService;
     private DbChangeEventDal            dbChangeEventDal;
     private DmDbChangeEventMapper       eventMapper;
 
@@ -116,6 +122,8 @@ public class GovOpenApiServiceImplTest {
         ReflectionTestUtils.setField(service, "ownershipService", new com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipService());
 
         dbPairDal = mock(DbPairDal.class);
+        dbPairService = mock(DbPairService.class);
+        when(dbPairService.prodDsIdsReachableThrough(any())).thenReturn(Collections.emptySet());
         pairMapper = mock(DmDbPairMapper.class);
         serviceMapper = mock(DmDbServiceMapper.class);
         when(dbPairDal.pairMapper()).thenReturn(pairMapper);
@@ -140,12 +148,14 @@ public class GovOpenApiServiceImplTest {
         approvalProviderService = mock(ApprovalProviderServiceImpl.class);
         approvalControlService = mock(ApprovalControlService.class);
         govTicketV2Service = mock(GovTicketV2Service.class);
+        govLedgerService = mock(GovLedgerService.class);
         dbChangeEventDal = mock(DbChangeEventDal.class);
         eventMapper = mock(DmDbChangeEventMapper.class);
         when(dbChangeEventDal.eventMapper()).thenReturn(eventMapper);
         when(eventMapper.insert(any(DmDbChangeEventDO.class))).thenReturn(1);
 
         ReflectionTestUtils.setField(service, "dbPairDal", dbPairDal);
+        ReflectionTestUtils.setField(service, "dbPairService", dbPairService);
         ReflectionTestUtils.setField(service, "ticketDbStmtDal", ticketDbStmtDal);
         ReflectionTestUtils.setField(service, "approvalDal", approvalDal);
         ReflectionTestUtils.setField(service, "prodReleaseDal", prodReleaseDal);
@@ -154,7 +164,21 @@ public class GovOpenApiServiceImplTest {
         ReflectionTestUtils.setField(service, "approvalProviderService", approvalProviderService);
         ReflectionTestUtils.setField(service, "approvalControlService", approvalControlService);
         ReflectionTestUtils.setField(service, "govTicketV2Service", govTicketV2Service);
+        ReflectionTestUtils.setField(service, "govLedgerService", govLedgerService);
         ReflectionTestUtils.setField(service, "dbChangeEventDal", dbChangeEventDal);
+    }
+
+    @Test
+    public void correctOwnership_delegatesActorAndAdministratorFlag() {
+        com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO fo =
+            new com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO();
+        fo.setTicketId(9L);
+        fo.setCurrentProjectGroupId(1L);
+        fo.setProjectGroupId(2L);
+
+        service.correctOwnership(PUID, UID, true, fo);
+
+        verify(govLedgerService).correctOwnership(PUID, UID, true, fo);
     }
 
     // ==================== Interface A: listTickets ====================
@@ -223,29 +247,40 @@ public class GovOpenApiServiceImplTest {
     }
 
     @Test
-    public void listTickets_dsAuthFilter_dropsUnauthorizedDs() {
-        // pair has both pre (dsId=10) and prod (dsId=20)
-        DmDbPairDO pair = new DmDbPairDO();
-        pair.setPreDsId(10L);
-        pair.setPreDbName("mydb");
-        pair.setProdDsId(20L);
-        pair.setProdDbName("mydb");
-        pair.setStatus("ENABLED");
-        when(pairMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(pair));
+    public void listTickets_dsAuthFilter_reachesProdThroughAuthorizedPair() {
+        // pair A: pre dsId=10 (authorized) + prod dsId=20 — the production side is readable through it
+        DmDbPairDO pairA = new DmDbPairDO();
+        pairA.setPreDsId(10L);
+        pairA.setPreDbName("mydb");
+        pairA.setProdDsId(20L);
+        pairA.setProdDbName("mydb");
+        pairA.setStatus("ENABLED");
+        // pair B: neither side authorized — both sides must stay hidden
+        DmDbPairDO pairB = new DmDbPairDO();
+        pairB.setPreDsId(30L);
+        pairB.setPreDbName("mydb");
+        pairB.setProdDsId(40L);
+        pairB.setProdDbName("mydb");
+        pairB.setStatus("ENABLED");
+        when(pairMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(pairA, pairB));
 
-        // user only has auth on dsId=10, NOT dsId=20
+        // user only has auth on dsId=10
         when(dmResAuthService.listResByUserContainAnyAuth(UID, AuthKind.DataSource)).thenReturn(List.of(10L));
+        when(dbPairService.prodDsIdsReachableThrough(any())).thenReturn(Set.of(20L));
 
         DmTicketDbStmtDO stmt1 = buildStmt(101L, 100L, 1L, 10L, "mydb", "CREATE TABLE t(id INT);", "SUCCESS");
         when(stmtMapper.queryByDsAndDb(10L, "mydb")).thenReturn(List.of(stmt1));
-        // dsId=20 stmts exist but should be filtered out
-        DmTicketDbStmtDO stmt2 = buildStmt(102L, 200L, 2L, 20L, "mydb", "CREATE TABLE u(id INT);", "SUCCESS");
+        // production statement of pair A: allowed through the authorized PRE side
+        DmTicketDbStmtDO stmt2 = buildStmt(102L, 200L, 2L, 20L, "mydb", "UPDATE t SET id=1;", "SUCCESS");
         when(stmtMapper.queryByDsAndDb(20L, "mydb")).thenReturn(List.of(stmt2));
+        // production statement of pair B: still filtered out
+        DmTicketDbStmtDO stmt3 = buildStmt(103L, 300L, 3L, 40L, "mydb", "UPDATE u SET id=1;", "SUCCESS");
+        when(stmtMapper.queryByDsAndDb(40L, "mydb")).thenReturn(List.of(stmt3));
 
-        DmApprovalDO ticket1 = buildTicket(100L, PUID, ApprovalStatus.FINISHED, "PRE_DDL", 55L);
-        when(approvalMapper.queryById(100L)).thenReturn(ticket1);
-
+        when(approvalMapper.queryById(100L)).thenReturn(buildTicket(100L, PUID, ApprovalStatus.FINISHED, "PRE_DDL", 55L));
+        when(approvalMapper.queryById(200L)).thenReturn(buildTicket(200L, PUID, ApprovalStatus.FINISHED, "PROD_DML", 55L));
         when(releaseStmtMapper.queryBySourceStmtId(101L)).thenReturn(null);
+        when(releaseStmtMapper.queryBySourceStmtId(102L)).thenReturn(null);
         DmDbServiceDO svc = new DmDbServiceDO();
         svc.setId(55L);
         svc.setServiceName("svc");
@@ -255,9 +290,10 @@ public class GovOpenApiServiceImplTest {
         fo.setDbName("mydb");
 
         List<OpenDbChangeTicketVO> result = service.listTickets(PUID, UID, fo);
-        // Only ticket 100 (dsId=10) should be returned; ticket 200 (dsId=20) filtered out
-        assertEquals(1, result.size());
-        assertEquals(100L, result.get(0).getTicketId());
+        // ticket 100 (PRE side) and ticket 200 (PROD side via pair A); ticket 300 stays hidden
+        assertEquals(2, result.size());
+        assertEquals(Set.of(100L, 200L),
+            result.stream().map(OpenDbChangeTicketVO::getTicketId).collect(java.util.stream.Collectors.toSet()));
     }
 
     @Test
@@ -824,6 +860,39 @@ public class GovOpenApiServiceImplTest {
             .createRelease(eq(PUID), eq(UID), any(ProdReleaseCreateFO.class), eq(true));
         verify(prodReleaseService, never())
             .createRelease(anyString(), anyString(), any(ProdReleaseCreateFO.class), eq(false));
+    }
+
+    // ==================== Command: releases/create-with-approval fires outbound ====================
+
+    @Test
+    public void createReleaseWithApproval_firesOutboundHook() {
+        // User-facing entry: the approval flow does NOT exist yet, so the outbound hook must
+        // fire — skipOutbound=false reaches the service regardless of what the request contains.
+        when(prodReleaseService.createRelease(eq(PUID), eq(UID), any(ProdReleaseCreateFO.class), eq(false)))
+            .thenReturn(700L);
+
+        DbChangeReleaseCreateFO fo = new DbChangeReleaseCreateFO();
+        fo.setTicketIds(List.of(100L));
+        fo.setSkipOutbound(true); // ignored on this entry
+
+        OpenDbChangeReleaseCreateVO vo = service.createReleaseWithApproval(PUID, UID, fo);
+
+        assertEquals(Long.valueOf(700L), vo.getReleaseId());
+        verify(prodReleaseService).createRelease(eq(PUID), eq(UID), any(ProdReleaseCreateFO.class), eq(false));
+        verify(prodReleaseService, never()).createRelease(anyString(), anyString(), any(ProdReleaseCreateFO.class), eq(true));
+    }
+
+    // ==================== Command: releases/cancel-with-approval ====================
+
+    @Test
+    public void cancelReleaseWithApproval_delegatesToService() {
+        DbChangeReleaseCancelFO fo = new DbChangeReleaseCancelFO();
+        fo.setReleaseId(48L);
+        fo.setReason("user cancelled");
+
+        service.cancelReleaseWithApproval(PUID, UID, fo);
+
+        verify(prodReleaseService).cancelReleaseWithApproval(PUID, UID, 48L, "user cancelled");
     }
 
     // ==================== Helpers ====================

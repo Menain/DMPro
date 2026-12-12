@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -92,6 +92,16 @@ public class DmDsConfigServiceImpl implements DmDsConfigService, UnifiedPostCons
     private final Map<DataSourceType, DsConfig> dsSettingsCache = new HashMap<>();
     private final Map<String, DsLevelLeaf>      dsLeafCache     = new HashMap<>();
     private final AtomicBoolean                 inited          = new AtomicBoolean();
+
+    // Short-lived parser-parameter cache. Every analysis stream call (split / rules / behavior)
+    // resolves these, and resolving them opens a NEW sidecar session on the target datasource
+    // (MetaRService.getSqlParserParameters), plus three console DB reads. A multi-statement
+    // precheck used to pay that per statement. The values are session/server facts (version,
+    // sql_mode, ...) that change rarely — a 60s TTL both removes the per-statement remote cost
+    // and bounds staleness after a datasource/server change. Keyed by (dsId, levels).
+    private static final long               PARSER_PARAMS_TTL_MS = 60_000L;
+    private static final int                PARSER_PARAMS_MAX    = 512;
+    private final Map<String, ParserParamsCacheEntry> parserParamsCache = new java.util.concurrent.ConcurrentHashMap<>();
 
     @Override
     public void init() throws Exception {
@@ -354,6 +364,13 @@ public class DmDsConfigServiceImpl implements DmDsConfigService, UnifiedPostCons
 
     @Override
     public SqlParserParameters fetchSqlParserParameters(long dsId, Map<UmiTypes, Object> levelsParam) {
+        String cacheKey = parserParamsCacheKey(dsId, levelsParam);
+        long now = System.currentTimeMillis();
+        ParserParamsCacheEntry cached = this.parserParamsCache.get(cacheKey);
+        if (cached != null && now - cached.atMillis < PARSER_PARAMS_TTL_MS) {
+            return cached.parameters;
+        }
+
         DsCacheEntry cacheEntry = this.cacheDao.queryByDsId(dsId);
         RSocketSendDTO sendDTO = new RSocketSendDTO();
         sendDTO.setClusterId(cacheEntry.getClusterId());
@@ -362,7 +379,35 @@ public class DmDsConfigServiceImpl implements DmDsConfigService, UnifiedPostCons
 
         DataSourceConfig dsConfig = this.fetchDsConfigFromExists(dsId);
         Map<String, String> parameters = this.metaRService.getSqlParserParameters(sendDTO, dsConfig, levelsParam);
-        return new SqlParserParameters(parameters);
+        SqlParserParameters parsed = new SqlParserParameters(parameters);
+        if (this.parserParamsCache.size() >= PARSER_PARAMS_MAX) {
+            this.parserParamsCache.entrySet().removeIf(e -> now - e.getValue().atMillis >= PARSER_PARAMS_TTL_MS);
+            if (this.parserParamsCache.size() >= PARSER_PARAMS_MAX) {
+                this.parserParamsCache.clear(); // hard bound: the map holds only short-lived parse facts
+            }
+        }
+        this.parserParamsCache.put(cacheKey, new ParserParamsCacheEntry(parsed, now));
+        return parsed;
+    }
+
+    /**
+     * Stable key for the parser-parameter cache: datasource + the levels that shape the resolved
+     * session (a catalog/schema switch may change the server-reported parameters). Entries are
+     * sorted by level name so callers passing different map orders share one entry.
+     */
+    private static String parserParamsCacheKey(long dsId, Map<UmiTypes, Object> levelsParam) {
+        if (levelsParam == null || levelsParam.isEmpty()) {
+            return dsId + "|";
+        }
+        List<String> parts = new ArrayList<>(levelsParam.size());
+        for (Map.Entry<UmiTypes, Object> entry : levelsParam.entrySet()) {
+            parts.add(entry.getKey().name() + "=" + entry.getValue());
+        }
+        Collections.sort(parts);
+        return dsId + "|" + String.join(";", parts);
+    }
+
+    private record ParserParamsCacheEntry(SqlParserParameters parameters, long atMillis) {
     }
 
     @Override

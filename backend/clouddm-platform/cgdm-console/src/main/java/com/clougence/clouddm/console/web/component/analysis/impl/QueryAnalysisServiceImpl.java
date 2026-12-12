@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -272,7 +272,7 @@ public class QueryAnalysisServiceImpl implements QueryAnalysisService {
 
             this.rewrite(request);
             this.analysisResources(script, request);
-            this.lineageColumns(request);
+            this.lineageColumns(request, returnsResultSet(script.getType()));
             this.configMasking(request);
             return request;
         }
@@ -321,7 +321,7 @@ public class QueryAnalysisServiceImpl implements QueryAnalysisService {
             request.setRelations(relations);
         }
 
-        private void lineageColumns(QueryRequest request) {
+        private void lineageColumns(QueryRequest request, boolean returnsResultSet) {
             if (this.lineageSpi == null) {
                 return;
             }
@@ -329,9 +329,15 @@ public class QueryAnalysisServiceImpl implements QueryAnalysisService {
             if (request.hasQueryType(SplitQueryType.SELECT)) {
                 List<LineageColumn> lineageCols = this.lineageSpi.analyze(request.getQueryBody(), this.lineageContext);
 
-                Set<String> columnNames = new HashSet<>();
-                if (lineageCols.stream().anyMatch(c -> !columnNames.add(c.column()))) {
-                    throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_FORBID_SELECT_COLUMN_SAME_NAME.name()));
+                // 只有结果集会返回给客户端（顶层纯查询）时才要求列名唯一。DML/导出语句里内嵌的
+                // SELECT（INSERT ... SELECT、REPLACE ... SELECT、UPDATE ... (SELECT)、
+                // SELECT ... INTO OUTFILE）不产出结果集，MySQL 允许其表达式列重名，不能套用
+                // 结果列名的唯一性约束。
+                if (returnsResultSet) {
+                    Set<String> columnNames = new HashSet<>();
+                    if (lineageCols.stream().anyMatch(c -> !columnNames.add(c.column()))) {
+                        throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.CONSOLE_QUERY_FORBID_SELECT_COLUMN_SAME_NAME.name()));
+                    }
                 }
 
                 Map<String, ColumnConfig> columnList = new LinkedHashMap<>();
@@ -346,6 +352,21 @@ public class QueryAnalysisServiceImpl implements QueryAnalysisService {
 
                 request.setColumnList(columnList);
             }
+        }
+
+        /** 这些语句类型即使携带 SELECT 子句，也不会把查询结果作为结果集返回给客户端。 */
+        private static final Set<SplitQueryType> NON_RESULT_SET_TYPES = Set.of(//
+                SplitQueryType.INSERT, //
+                SplitQueryType.UPDATE, //
+                SplitQueryType.DELETE, //
+                SplitQueryType.MERGE, //
+                SplitQueryType.DATA_EXPORT);
+
+        private static boolean returnsResultSet(Set<SplitQueryType> types) {
+            if (types == null || !types.contains(SplitQueryType.SELECT)) {
+                return false;
+            }
+            return types.stream().noneMatch(NON_RESULT_SET_TYPES::contains);
         }
 
         private void configMasking(QueryRequest request) {

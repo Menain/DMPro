@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +29,7 @@ import org.mockito.Mockito;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.clougence.adapter.mysql.MyUmiAttributeNames;
+import com.clougence.clouddm.base.metadata.ds.DataSourceType;
 import com.clougence.clouddm.console.web.component.dsconfig.DmDsConfigService;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.component.schema.DsSchemaService;
@@ -169,6 +170,23 @@ public class SchemaSnapshotServiceImplTest {
     }
 
     // ==================== capture tests ====================
+
+    @Test
+    public void capture_postgresWithoutSchema_writesFailedRows() {
+        DmDsDO pg = mock(DmDsDO.class);
+        when(pg.getId()).thenReturn(PRE_DS_ID);
+        when(pg.getDsEnvId()).thenReturn(DS_ENV_ID);
+        when(pg.getDataSourceType()).thenReturn(DataSourceType.PostgreSQL);
+        when(dsMapper.queryDsIdentityById(PRE_DS_ID)).thenReturn(pg);
+
+        service.captureIfMissing(buildStmt("ALTER TABLE app.foo ADD COLUMN x int"), TICKET_ID);
+
+        verify(schemaMapper).insertSnapshot(argThat(row ->
+            "FAILED".equals(row.getCaptureStatus())
+            && row.getCaptureError() != null
+            && row.getCaptureError().contains("not configured")
+        ));
+    }
 
     @Test
     public void capture_tableExists_capturedWithFingerprint() {

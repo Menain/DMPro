@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -393,7 +393,10 @@ public class MyMetaProviderUtils {
                         column.setAttribute(AUTO_INCREMENT, "false");
                     }
 
-                    if (extra.contains("GENERATED")) {
+                    // MySQL 8 reports DEFAULT_GENERATED in EXTRA for expression defaults such as
+                    // CURRENT_TIMESTAMP; that is not a generated column. Only VIRTUAL/STORED
+                    // GENERATED carry an expression that the snapshot does not reproduce.
+                    if (extra.contains("VIRTUAL GENERATED") || extra.contains("STORED GENERATED")) {
                         column.setAttribute(GENERATED, "true");
                     } else {
                         column.setAttribute(GENERATED, "false");

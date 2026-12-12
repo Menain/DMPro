@@ -130,6 +130,7 @@ export default {
         return this.$t('quan-xian-zu');
       }
       if (path.indexOf('/manager/projectOwnership') === 0) return this.$t('ownership-title');
+      if (path.indexOf('/manager/monitor') === 0) return this.$t('platform-monitor-title');
       if (path === '/manager/dbPair' || path === '/manager/dbPair/') {
         return this.$t('ku-ying-she-lie-biao');
       }
@@ -138,6 +139,9 @@ export default {
       }
       if (path.indexOf('/manager/schemaPatrol') === 0) {
         return this.$t('xun-jian-bao-gao');
+      }
+      if (path.indexOf('/manager/pocSync') === 0) {
+        return this.$t('poc-sync-title');
       }
       if (path === '/manager/account' || path === '/manager/account/') {
         return this.$t('zhang-hu-lie-biao');
@@ -173,6 +177,9 @@ export default {
       }
       if (path.indexOf('/integrations/approval') === 0) {
         return this.$t('nav-shen-pi-yin-qing');
+      }
+      if (path.indexOf('/system/opsDefaults') === 0) {
+        return this.$t('yun-wei-zhen-duan-mo-ren-xiang');
       }
       if (path.indexOf('/system/ghost') === 0) {
         return this.$t('wu-suo-jie-gou-bian-geng');

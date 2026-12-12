@@ -256,6 +256,73 @@
     3. 无控件遮挡或溢出。
 - 恢复/清理：恢复窗口宽度。
 
+### GOV-MAIN-05 新建表 DML 跳过预检 + 管理员重试/强制跳过/强制停止
+
+- 风险/目的：P1，确认「CREATE TABLE + 后续 INSERT」不再因表尚不存在被判预检失败，且跳过范围仅限库内不存在的新表；管理员在预检失败时有重试与强制跳过入口。
+- 初始路由与状态：`/#/ticket/create`，工单类型 PRE_DDL，任选一个测试库映射。
+- 测试数据：表名使用 `codex_skip_<ts>`，保证库内不存在。
+- Chrome 操作：
+    1. 在 SQL 编辑器写入 `CREATE TABLE codex_skip_<ts> (id INT PRIMARY KEY, v VARCHAR(32)); INSERT INTO codex_skip_<ts>(id, v) SELECT 1, 'a';`，点击「预检」。
+    2. 观察该库分组的预检结果。
+    3. 将 SQL 改为先对一张**已存在**的表 `CREATE TABLE IF NOT EXISTS <已有表> (...)` 后再 `INSERT INTO <已有表> ...`，再次预检。
+    4. 提交失败预检的工单，由管理员打开详情页，分别点击「重试预检/提交」「强制跳过预检」（填写原因确认）。
+    5. 另建一张工单并提交，在工单处于 `PRECHECK_PENDING` 时由管理员点击「强制停止预检」（填写原因确认）。
+    6. 将 SQL 改为带**显式索引**的建表：`CREATE TABLE codex_skip_idx_<ts> (id BIGINT NOT NULL AUTO_INCREMENT, v VARCHAR(32), PRIMARY KEY (id), UNIQUE KEY uk_v (v), KEY idx_id (id)); INSERT INTO codex_skip_idx_<ts>(id, v) SELECT 1, 'a';`，再次预检。
+- 预期结果：
+    1. 步骤 1 预检 PASS，且 PASS 标签下方显示「第 N 条语句依赖本工单先创建的表或新增的列，已跳过 EXPLAIN 可执行性校验」；不出现 `Table ... doesn't exist`。
+    2. 步骤 3 对已存在表不跳过，预检结果不显示跳过提示（表结构不匹配时按原逻辑报错）。
+    3. 详情页在 `PRECHECK_FAILED` 且当前账号为主账号/维护人时显示「预检处理（管理员）」区，两个按钮均可见；非管理员不可见。
+    4. 重试后工单回到 `PRECHECK_PENDING`；强制跳过后工单直接进入审批状态（不再出现逐条 EXPLAIN 的预检日志，长脚本也应秒级完成；若上一次预检被强制停止、没有可复用结论，同样只做本地结构校验，日志中不应出现任何针对业务语句的 EXPLAIN），概要区显示强制提示，分组预检仍展示原 FAIL 结论（无历史结论时分组显示 PASS），事件 Timeline 出现 `TICKET_ADMIN_REPAIR / FORCE_SKIP_PRECHECK` 及原因，随后自动审批、自动执行按既有链路推进。
+    5. `PRECHECK_PENDING` 时管理员区只显示「强制停止预检」；确认后工单变为 `PRECHECK_FAILED`，状态说明显示「已停止本次预检」，Timeline 出现 `TICKET_ADMIN_REPAIR / ABORT_PRECHECK` 及原因，且可继续使用「重试预检/提交」。
+    6. 步骤 6 预检 PASS，INSERT 语句同样显示跳过提示——带 `UNIQUE KEY`/`KEY` 等显式索引的建表语句现在也能被识别为「本工单新建表」（此前这类写法会因表引用被索引关系消费而漏判，导致第 3 条语句报 `Table ... doesn't exist`）。
+- 恢复/清理：删除 `codex_skip_<ts>`、`codex_skip_idx_<ts>` 测试表；取消或完成测试工单。
+
+### GOV-MAIN-06 预检首条失败即短路
+
+- 风险/目的：P2，确认长脚本里只要有一条语句被数据库拒绝，预检立即判定失败，不会继续逐条等待后续 EXPLAIN。
+- 初始路由与状态：`/#/ticket/create`，任选一个测试库映射，SQL 至少包含 3 条语句。
+- 测试数据：使用库内已存在的表（如 `codex_gov_<ts>` 创建后保留）和一张不存在的表名 `codex_missing_<ts>`。
+- Chrome 操作：在 SQL 编辑器写入 `UPDATE <已有表> SET id=id WHERE 1=0; UPDATE codex_missing_<ts> SET id=1; UPDATE <已有表> SET id=id WHERE 1=0;`，点击「预检」。
+- 预期结果：
+    1. 该分组显示 FAIL，错误文案形如「第 2 条语句无法执行：…doesn't exist…」，指向不存在的表。
+    2. 不出现后面的语句单独报错；整次预检耗时不随脚本剩余语句数量增长（可对比同长度全可执行脚本的响应时间）。
+    3. 修正第 2 条语句后重新预检，若第 3 条也有问题，此时才报告第 3 条。
+- 恢复/清理：数据准备用的 `<已有表>` 按建表方式删除；取消或完成测试工单。
+
+### GOV-MAIN-07 ALTER 新增列后引用该列的 DML 跳过预检
+
+- 风险/目的：P1，确认「先 `ALTER TABLE ... ADD COLUMN`、后写入该列」不会再因列尚未生效被判预检失败；同时确认真正不存在的列仍被拦截。
+- 初始路由与状态：`/#/ticket/create`，工单类型 PRE_DDL，任选一个测试库映射；测试表 `codex_col_<ts>` 已通过 SQL 工作台提前建好（`id INT PRIMARY KEY, v VARCHAR(32)`）。
+- 测试数据：`codex_col_<ts>`，列名 `note` 在预检时不存在；负数用例使用 `no_such_col`。
+- Chrome 操作：
+    1. 在 SQL 编辑器写入 `ALTER TABLE codex_col_<ts> ADD COLUMN note VARCHAR(64); UPDATE codex_col_<ts> SET note = 'x' WHERE id = 1; UPDATE codex_col_<ts> SET note = 'y' WHERE id = 2;`，点击「预检」。
+    2. 观察该库分组的预检结果与跳过提示。
+    3. 将 SQL 改为只保留 `UPDATE codex_col_<ts> SET no_such_col = 1 WHERE id = 1;`（无前置 ALTER），再次预检。
+    4. 使用 `INSERT ... SELECT` 读取新增列的写法（`INSERT INTO codex_col_<ts>(id, v, note) SELECT 3, 'c', 'z' WHERE NOT EXISTS (SELECT 1 FROM codex_col_<ts> WHERE id = 3);`）重复步骤 1。
+- 预期结果：
+    1. 步骤 1 预检 PASS，不出现 `Unknown column 'note'`；PASS 标签下方显示「第 N 条语句依赖本工单先创建的表或新增的列，已跳过 EXPLAIN 可执行性校验」，序号指向引用 `note` 的语句。
+    2. 步骤 3 预检 FAIL，错误形如「第 1 条语句无法执行：Unknown column 'no_such_col' ...」——本工单未新增该列，不被放行。
+    3. 步骤 4 同样 PASS 并显示跳过提示；提交后若 worker 在线，执行顺序为先 ALTER 再 UPDATE/INSERT，全部成功。
+- 恢复/清理：`DROP TABLE IF EXISTS codex_col_<ts>`；取消或完成测试工单。
+
+### GOV-MAIN-08 预检失败定位到具体语句
+
+- 风险/目的：P1，确认预检失败时能指出**哪条语句**失败并显示该条 SQL 原文，而不是只给一句失败原因；创建页语句列表带序号且失败行高亮，详情页保留同样信息。
+- 初始路由与状态：`/#/ticket/create`，工单类型 PRE_DDL，任选一个可用测试库映射；`<已有表>` 使用已存在的表（如 `codex_gov_<ts>`）。
+- 测试数据：第 2 条语句写不存在的表 `codex_missing_<ts>`；第 1 条为可执行的 `UPDATE <已有表> SET id = id WHERE 1 = 0`。
+- 数据准备方法：无。
+- Chrome 操作：
+    1. 在 SQL 编辑器写入 `UPDATE <已有表> SET id = id WHERE 1 = 0; UPDATE codex_missing_<ts> SET id = 1;`，点击「预检」。
+    2. 观察该库分组的失败展示与下方语句列表。
+    3. 用管理员强制跳过预检让该失败结论持久化后，打开工单详情，观察预检结论区。
+    4. 追加一条被安全规则明确拦截的语句（如命中当前策略的 DDL/DML 规则），再次点击「预检」，观察规则拦截同样定位到对应语句。
+- 预期结果：
+    1. 分组显示「未通过」，错误文案前显示「第 2 条语句」，其下以代码块展示第 2 条语句原文。
+    2. 语句列表显示 `#1`、`#2` 序号，第 2 条整行红色左边框 + 浅红底高亮，第 1 条不高亮。
+    3. 详情页预检结论区显示「失败原因：第 2 条语句 …」并渲染该条 SQL 的只读代码块，刷新页面后仍在（结论来自持久化的 `precheck_result`）。
+    4. 规则拦截场景同样显示「第 N 条语句」与该条 SQL；规则没有可定位行号时只显示原失败文案，不出现错误序号。
+- 恢复/清理：删除测试工单；如创建了 `codex_missing_<ts>` 则删除。
+
 ## Cleanup
 
 1. 在测试数据库执行 `DROP TABLE IF EXISTS codex_gov_<ts>` 删除治理流程创建的测试表。

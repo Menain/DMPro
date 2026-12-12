@@ -67,6 +67,8 @@ External(外部编排)审批通道类型:提交时不**直连**建外部实例(�
 | 16 | `POST /api/open/dbchange/execution/recover` | 失联恢复 | 对应单元可恢复 |
 | 17 | `POST /api/open/dbchange/releases/public-link/register` | 预注册发布单临时只读链接 | — |
 
+> 用户 / skill 场景另有 `releases/create-with-approval`（建单并发起审批流程）和 `releases/cancel-with-approval`（撤销由 DBMS 发起的审批流程）；它们不面向外部编排引擎，见接口参考 §4.12.2 / §4.12.3。本清单中的 `tickets/cancel` 保持端到端隔离语义：假定外部流程已撤销，不做出站通知。
+
 ## 3. 签名规则(7 参数·硬切)
 
 > **硬切声明**:本签名规则为破坏性变更,不兼容旧 3 参数签名。因无存量调用方,无迁移分支——旧签名一律拒绝。待签集合在线上 5 参数之外还包含服务端从真实请求推导的 `HttpMethod` 与 `Path`,签名不能换方法或路径重放。
@@ -310,7 +312,7 @@ POST /api/open/dbchange/tickets/submit
 
 **响应:** `OpenDbChangeTicketSubmitVO` — `{ticketId, bizId, ticketStatus, ticketType}`
 
-> `ownerAccount` 必填:平台账号 → 解析 uid + 租户内校验(解析用户 puid 必须 == 调用方 puid)→ ticket.ownerUid = 该用户(退回/IM 通知收件人)。
+> `ownerAccount` 可选:省略时 ticket.ownerUid = 调用方 AK 绑定账号的 uid;显式传入表示代他人提交,平台账号 → 解析 uid + 租户内校验(解析用户 puid 必须 == 调用方 puid)→ ticket.ownerUid = 该用户(退回/IM 通知收件人)。
 >
 > `projectGroupId` 必填（`@NotNull`），组必须启用且其主项目与组归属完整；`description` 对 `PROD_DML` 必填且不超过 2048 字符；`submissionKey` 可选（≤64），用于网络重试时的幂等去重。
 
@@ -665,7 +667,7 @@ tickets/approve {ticketId=approvalId, approver, comment, externalFlowId}
 - **台账已被合并**(并发竞争/选择过期):`releases/create` 撞 `uk_source_stmt` 报错(§5.8 既有语义),桥接传导回钉钉侧提示重选(§5.10 实时性口径);
 - **身份映射（途径 1 入站）**:`creatorAccount` 必须是调用方租户内的平台账号(解析用户 puid 一致性校验,跨租户 = not-found);钉钉用户 → 账号映射表由桥接侧维护。途径 2 的出站申请人身份由 OpenCDM 的 OIDC 账号字段提供。
 
-autoOps 可预生成 16 位大小写字母数字 token，将 `https://<公网域名>/#/public/release?token=<token>` 放入钉钉表单；后续 `releases/create` 同时传 `ticketIds`（多个来源工单）与 `publicLinkToken` 绑定单个发布单，无需预注册。平台出站也使用同一固定 URL 格式，并复用已有 token；匿名刷新查询最新详情。绑定与过期规则见[Open API 只读链接](../reference/openapi-reference.cn.md#415a-生产发布单临时只读链接)。
+autoOps 可预生成 16 位大小写字母数字 token，将 `https://<公网域名>/public/release/<token>.html` 放入钉钉表单；后续 `releases/create` 同时传 `ticketIds`（多个来源工单）与 `publicLinkToken` 绑定单个发布单，无需预注册。钉钉先选单的场景更简单：`ledger/preview` 直接签发同一个 16 位 token 并渲染选单页，`create-by-token` 传这个 token 建单绑定，URL 全程不变。平台出站也使用同一固定路径并复用已有 token；创建响应新增 `releaseLink`，供已存在钉钉流程的调用方回填。公网页面是平台在大状态节点生成的静态 HTML 快照，不调用任何后端接口。绑定与过期规则见[Open API 只读链接](../reference/openapi-reference.cn.md#415a-生产发布单临时只读链接)。
 
 ### 11.2 途径 2:本项目页面建发布单 → 出站发起钉钉审批
 
@@ -724,8 +726,8 @@ autoOps 可预生成 16 位大小写字母数字 token，将 `https://<公网域
 
 先调 `POST /api/open/dbchange/ownership/list` 获取两级稳定 ID；工单提交必传 `projectGroupId`。台账 `/ledger/list` 支持 `projectId`、`projectGroupId`、`unassignedOnly`，先归属筛选，再沿用租户、类型、合并状态和分页规则。具体字段见 [接口参考](../reference/openapi-reference.cn.md#416-项目归属字典--post-apiopendbchangeownershiplist)。
 
-发布单只能合并同一组 ID 的工单；已有未归属工单先由申请人或同租户管理员在台账补录。退回释放关联后可纠正归属，再重提冻结新的归属快照。字典停用项不能新提交或纠正，但同组历史台账仍可合并。项目归属不授予任何数据源或执行权限。
+发布单只能合并同一组 ID 的工单；已有未归属工单先由申请人或同租户管理员在台账补录，或调用 `POST /api/open/dbchange/ownership/correct` 纠正（与台账相同的准入状态、未合并校验和发起人/管理员权限）。退回释放关联后可纠正归属，再重提冻结新的归属快照。字典停用项不能新提交或纠正，但同组历史台账仍可合并。项目归属不授予任何数据源或执行权限。
 
-## MySQL 执行单位与生产失败修订（2026-11-05）
+## MySQL / PostgreSQL 执行单位与生产失败修订（2026-11-05）
 
-新提交的 MySQL 普通治理组适用[执行单位契约](sql-execution-unit-implementation.md)。历史 External 直接重执行规则不能用于新生产 SQL 修订：成功单位保留，修订后缀走新发布审批；PRE 来源先验证修订后缀。结果 UNKNOWN 必须核实，禁止直接重放全文。对接方需升级 resubmit 的 expectedRevision/resumeFromUnitId/replacementSql 字段，并按需调用 execution/verify、execution/recover。approve 与 execute 仍须按业务需要分别调用。
+新提交的 MySQL、PostgreSQL 普通治理组适用[执行单位契约](sql-execution-unit-implementation.md)。历史 External 直接重执行规则不能用于新生产 SQL 修订：成功单位保留，修订后缀走新发布审批；PRE 来源先验证修订后缀。结果 UNKNOWN 必须核实，禁止直接重放全文。对接方需升级 resubmit 的 expectedRevision/resumeFromUnitId/replacementSql 字段，并按需调用 execution/verify、execution/recover。approve 与 execute 仍须按业务需要分别调用。

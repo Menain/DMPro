@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -232,7 +232,10 @@ public class PgRewriteSpi implements RewriteSpi {
             return DmlBatchShapeMO.reject(DmlBatchShapeMO.REJECT_UNSUPPORTED_SHAPE);
         }
         if (isSchemaMismatch(tableRef.schema, expectedSchema)) {
-            return DmlBatchShapeMO.reject(DmlBatchShapeMO.REJECT_SCHEMA_MISMATCH);
+            // keep the parsed identity on the reject: a bare reject MO (all-null statementType/
+            // tableName/hasWhere) reads like a parse failure in the precheck display
+            return schemaMismatchReject(SplitQueryType.UPDATE, tableRef,
+                injectableWhereExpr(update.where_or_current_clause()) != null);
         }
         if (update.set_clause_list() == null || update.set_clause_list().set_clause().isEmpty()) {
             return DmlBatchShapeMO.reject(DmlBatchShapeMO.REJECT_UNSUPPORTED_SHAPE);
@@ -297,7 +300,8 @@ public class PgRewriteSpi implements RewriteSpi {
             return DmlBatchShapeMO.reject(DmlBatchShapeMO.REJECT_UNSUPPORTED_SHAPE);
         }
         if (isSchemaMismatch(tableRef.schema, expectedSchema)) {
-            return DmlBatchShapeMO.reject(DmlBatchShapeMO.REJECT_SCHEMA_MISMATCH);
+            return schemaMismatchReject(SplitQueryType.DELETE, tableRef,
+                injectableWhereExpr(delete.where_or_current_clause()) != null);
         }
         PgSqlParser.A_exprContext whereExpr = injectableWhereExpr(delete.where_or_current_clause());
         if (whereExpr == null) {
@@ -312,6 +316,16 @@ public class PgRewriteSpi implements RewriteSpi {
         mo.setAlias(aliasOf(delete.relation_expr_opt_alias()));
         mo.setHasWhere(true);
         // DELETE is naturally idempotent (re-deleting an already-deleted row is a no-op)
+        return mo;
+    }
+
+    /** reject MO that still carries what the parser DID understand (diagnosis only — never routed). */
+    private static DmlBatchShapeMO schemaMismatchReject(SplitQueryType type, PgTableRef tableRef, boolean hasWhere) {
+        DmlBatchShapeMO mo = DmlBatchShapeMO.reject(DmlBatchShapeMO.REJECT_SCHEMA_MISMATCH);
+        mo.setStatementType(type);
+        mo.setSchemaName(tableRef.schema);
+        mo.setTableName(tableRef.table);
+        mo.setHasWhere(hasWhere);
         return mo;
     }
 

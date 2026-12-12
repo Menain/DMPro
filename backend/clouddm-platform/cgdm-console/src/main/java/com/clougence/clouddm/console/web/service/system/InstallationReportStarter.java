@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -74,10 +74,10 @@ public class InstallationReportStarter implements UnifiedPostConstruct {
         try {
             String type = this.installationReportState.reportIfNecessary(version, pendingType -> report(version, pendingType));
             if (type != null) {
-                log.info("CloudDM installation reported, version={}, type={}", version, type);
+                log.info("DBMS installation reported, version={}, type={}", version, type);
             }
         } catch (Exception e) {
-            log.warn("CloudDM installation report failed. msg:{}", ExceptionUtils.getRootCauseMessage(e));
+            log.warn("DBMS installation report failed. msg:{}", ExceptionUtils.getRootCauseMessage(e));
         }
     }
 
@@ -98,10 +98,10 @@ public class InstallationReportStarter implements UnifiedPostConstruct {
             return true;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            log.warn("CloudDM installation report interrupted.");
+            log.warn("DBMS installation report interrupted.");
             return false;
         } catch (Exception e) {
-            log.warn("CloudDM installation report failed. msg:{}", ExceptionUtils.getRootCauseMessage(e));
+            log.warn("DBMS installation report failed. msg:{}", ExceptionUtils.getRootCauseMessage(e));
             return false;
         }
     }

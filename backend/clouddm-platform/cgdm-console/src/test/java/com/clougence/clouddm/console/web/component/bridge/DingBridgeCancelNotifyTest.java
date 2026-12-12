@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -324,7 +324,7 @@ public class DingBridgeCancelNotifyTest {
         when(releaseMapperOf(releaseService).selectByIdForUpdate(500L)).thenReturn(release);
         when(stateMachineOf(releaseService).transit(eq(500L), anySet(), eq(ProdReleaseStatus.CANCELLED))).thenReturn(true);
 
-        releaseService.cancelRelease(PUID, UID, true, 500L);
+        releaseService.cancelRelease(PUID, UID, true, 500L, null);
 
         verify(bridge).notifyCancelFlow(PUID, 700L, DingBridgeOutboundService.REASON_LOCAL_CANCELED);
     }

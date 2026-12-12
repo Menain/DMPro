@@ -154,7 +154,10 @@ export default {
     draftRows: { type: Array, default: () => [] },
     dsType: { type: String, default: 'MySQL' },
     // 修订弹窗只展示可改的分区：只读内容在同一弹窗里重复出现没有意义
-    revisableOnly: { type: Boolean, default: false }
+    revisableOnly: { type: Boolean, default: false },
+    // 只读工单视图把失败/未知单位单独成区（与发布单一致）；可编辑的修订视图不分，
+    // 失败单位必须留在待编辑区才能被退回修改
+    separateFailed: { type: Boolean, default: false }
   },
   emits: ['update:draftRows', 'verify'],
   data() {
@@ -196,13 +199,32 @@ export default {
         }
         return sections;
       }
+      const applied = {
+        key: 'applied',
+        title: 'sqlExecution.appliedTitle',
+        empty: 'sqlExecution.appliedEmpty',
+        rows: this.unitRows.filter((row) => this.isLocked(row.status))
+      };
+      const warningRows = this.unitRows.filter((row) => WARNING_STATUSES.includes(row.status));
+      if (this.separateFailed && !this.editable && warningRows.length) {
+        return [
+          applied,
+          {
+            key: 'failed',
+            title: 'sqlExecution.failedTitle',
+            empty: 'sqlExecution.failedEmpty',
+            rows: warningRows
+          },
+          {
+            key: 'pending',
+            title: 'sqlExecution.pendingTitle',
+            empty: 'sqlExecution.pendingEmpty',
+            rows: this.unitRows.filter((row) => !this.isLocked(row.status) && !WARNING_STATUSES.includes(row.status))
+          }
+        ];
+      }
       return [
-        {
-          key: 'applied',
-          title: 'sqlExecution.appliedTitle',
-          empty: 'sqlExecution.appliedEmpty',
-          rows: this.unitRows.filter((row) => this.isLocked(row.status))
-        },
+        applied,
         {
           key: 'pending',
           title: 'sqlExecution.pendingTitle',

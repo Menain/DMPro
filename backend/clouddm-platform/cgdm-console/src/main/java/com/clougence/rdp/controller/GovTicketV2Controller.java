@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +29,7 @@ import com.clougence.clouddm.api.common.rpc.ResWebDataUtils;
 import com.clougence.clouddm.console.web.constants.DmControllerUrlPrefix;
 import com.clougence.clouddm.console.web.global.jwtsession.RequestAuth;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovPairSideFO;
+import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketForcePrecheckFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2CheckFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2GroupIdFO;
 import com.clougence.clouddm.console.web.model.fo.govticket.GovTicketV2PrepareSqlFO;
@@ -157,6 +158,30 @@ public class GovTicketV2Controller {
     }
 
     @RequestAuth(strategy = RequestAuth.AuthStrategy.RefPrimaryOrMaintainer)
+    @RequestMapping(value = "/dbChangeV2/adminRetrySubmission", method = RequestMethod.POST)
+    public ResWebData<?> adminRetrySubmission(@Valid @RequestBody GovTicketV2TicketIdFO fo, HttpServletRequest request) {
+        submissions.adminRetrySubmission((String) request.getAttribute(RdpUserService.PUID),
+            (String) request.getAttribute(RdpUserService.UID), fo.getTicketId());
+        return ResWebDataUtils.buildSuccess();
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefPrimaryOrMaintainer)
+    @RequestMapping(value = "/dbChangeV2/forceSkipPrecheck", method = RequestMethod.POST)
+    public ResWebData<?> forceSkipPrecheck(@Valid @RequestBody GovTicketForcePrecheckFO fo, HttpServletRequest request) {
+        submissions.forceSkipPrecheck((String) request.getAttribute(RdpUserService.PUID),
+            (String) request.getAttribute(RdpUserService.UID), fo.getTicketId(), fo.getReason());
+        return ResWebDataUtils.buildSuccess();
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefPrimaryOrMaintainer)
+    @RequestMapping(value = "/dbChangeV2/abortPrecheck", method = RequestMethod.POST)
+    public ResWebData<?> abortPrecheck(@Valid @RequestBody GovTicketForcePrecheckFO fo, HttpServletRequest request) {
+        submissions.abortPrecheck((String) request.getAttribute(RdpUserService.PUID),
+            (String) request.getAttribute(RdpUserService.UID), fo.getTicketId(), fo.getReason());
+        return ResWebDataUtils.buildSuccess();
+    }
+
+    @RequestAuth(strategy = RequestAuth.AuthStrategy.RefPrimaryOrMaintainer)
     @RequestMapping(value = "/dbChangeV2/adminRepair", method = RequestMethod.POST)
     public ResWebData<?> adminRepair(@Valid @RequestBody com.clougence.clouddm.console.web.model.fo.govticket.GovTicketAdminRepairFO fo,
                                      HttpServletRequest request) {
@@ -178,7 +203,8 @@ public class GovTicketV2Controller {
     public ResWebData<?> groupList(@Valid @RequestBody GovTicketV2TicketIdFO fo, HttpServletRequest request) {
         String puid = (String) request.getAttribute(RdpUserService.PUID);
         String uid = (String) request.getAttribute(RdpUserService.UID);
-        List<GovTicketV2GroupVO> data = govTicketV2Service.groupList(puid, uid, fo.getTicketId());
+        boolean includeSql = fo.getIncludeSql() == null || fo.getIncludeSql();
+        List<GovTicketV2GroupVO> data = govTicketV2Service.groupList(puid, uid, fo.getTicketId(), includeSql);
         return ResWebDataUtils.buildSuccess(data);
     }
 

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
  */
 package com.clougence.clouddm.console.web.component.config;
 
+import java.net.URI;
 import java.util.List;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -45,9 +46,14 @@ public class ConsoleConfig {
     @Value("${clouddm.consolejob.engine.async.dock_size:40}")
     protected int          asyncTaskDockSize;
 
-    @Value("${clouddm.upgrade.server:sql.redbearai-inc.com}")
+    /** Fallback public host when clougence.rdp.deploy.context-path is not configured. */
+    private static final String DEFAULT_PUBLIC_HOST = "dbms.redbearai-inc.com";
+
+    /** Optional override; when blank it is derived from clougence.rdp.deploy.context-path. */
+    @Value("${clouddm.upgrade.server:}")
     private String         upgradeServer;
-    @Value("${clouddm.report.server:sql.redbearai-inc.com}")
+    /** Optional override; when blank it is derived from clougence.rdp.deploy.context-path. */
+    @Value("${clouddm.report.server:}")
     private String         reportServer;
     @Value("${clouddm.report.enabled:true}")
     private boolean        reportEnabled;
@@ -97,6 +103,9 @@ public class ConsoleConfig {
     private int            loginExpireTimeSec;
     @Value("${clougence.rdp.login.cookie.domain:#{NULL}}")
     private String         loginCookieDomain;
+    /** Directory for anonymous read-only HTML snapshots served by the public static host. */
+    @Value("${clouddm.release.public.snapshot-dir:data/public-release}")
+    private String         releasePublicSnapshotDir;
     @Value("${clougence.rdp.crypt.publicKey:0443a779e887425e2fa3bcc92ed70e0fd17647c82191ef9b82e4ecc98cb83cd74b7e40b3334bfff818504f21e583a3846d236782bb12f36fb6663d7c391d232699}")
     private String         publicKey;
     @Value("${clougence.rdp.crypt.privateKey:48d75671c9f650e3f0d689b1ef213eecb3cfb7c9a3d41044aef6b71cc84b0880}")
@@ -111,5 +120,52 @@ public class ConsoleConfig {
         if (mfaLoginDisabled) {
             log.warn("MFA login protection is globally disabled. Users with MFA enabled can log in without MFA verification.");
         }
+        this.applyPublicHostDefaults();
+    }
+
+    /**
+     * clougence.rdp.deploy.context-path is the single source of truth for the public address.
+     * clouddm.upgrade.server / clouddm.report.server keep working as explicit overrides, but in a
+     * normal deployment only the context-path needs to be configured.
+     */
+    private void applyPublicHostDefaults() {
+        boolean upgradeMissing = isBlank(this.upgradeServer);
+        boolean reportMissing = isBlank(this.reportServer);
+        if (!upgradeMissing && !reportMissing) {
+            return;
+        }
+
+        String publicHost = resolvePublicHost();
+        if (upgradeMissing) {
+            this.upgradeServer = publicHost;
+        }
+        if (reportMissing) {
+            this.reportServer = publicHost;
+        }
+        log.info("[ConsoleConfig] public host is '{}' (from clougence.rdp.deploy.context-path)", publicHost);
+    }
+
+    private String resolvePublicHost() {
+        String contextPath = this.deployContextPath;
+        if (isBlank(contextPath)) {
+            return DEFAULT_PUBLIC_HOST;
+        }
+        try {
+            String value = contextPath.trim();
+            URI uri = URI.create(value.contains("://") ? value : "https://" + value);
+            String authority = uri.getAuthority();
+            if (isBlank(authority)) {
+                log.warn("[ConsoleConfig] cannot resolve host from clougence.rdp.deploy.context-path: {}", contextPath);
+                return DEFAULT_PUBLIC_HOST;
+            }
+            return authority;
+        } catch (IllegalArgumentException e) {
+            log.warn("[ConsoleConfig] invalid clougence.rdp.deploy.context-path: {}", contextPath);
+            return DEFAULT_PUBLIC_HOST;
+        }
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.trim().isEmpty();
     }
 }

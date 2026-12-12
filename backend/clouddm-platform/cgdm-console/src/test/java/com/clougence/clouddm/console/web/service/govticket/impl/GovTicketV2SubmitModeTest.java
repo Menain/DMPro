@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -271,7 +271,7 @@ public class GovTicketV2SubmitModeTest {
         // SqlRowEstimator: mock to avoid DB connections; returns unknown (degradation)
         com.clougence.clouddm.console.web.component.governance.SqlRowEstimator sqlRowEstimator
             = mock(com.clougence.clouddm.console.web.component.governance.SqlRowEstimator.class);
-        when(sqlRowEstimator.estimate(any(), any(), any(), any(), anyLong()))
+        when(sqlRowEstimator.estimateScripts(any(), any(), any(), any(), anyLong(), any(), anyInt(), anyLong(), any()))
             .thenReturn(com.clougence.clouddm.console.web.component.governance.SqlRowEstimator.EstimationResult.unknown());
         ReflectionTestUtils.setField(service, "sqlRowEstimator", sqlRowEstimator);
     }
@@ -756,6 +756,78 @@ public class GovTicketV2SubmitModeTest {
         exerciseWorker(true, true);
     }
 
+    @Test
+    public void asyncForceReusesStoredVerdictsAndSkipsRemoteCheck() {
+        var tasks = mock(com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper.class);
+        var task = acceptedTask(); task.setKind("SUBMIT_FORCE");
+        when(tasks.lockById(8L)).thenReturn(task);
+        when(tasks.queryById(8L)).thenReturn(task);
+        when(tasks.latestForTicket(999L)).thenReturn(task);
+        when(tasks.claim(eq(8L), anyString())).thenAnswer(i -> {
+            task.setStatus("RUNNING"); task.setClaimToken(i.getArgument(1)); return 1;
+        });
+        var ticket = new DmApprovalDO(); ticket.setId(999L); ticket.setPrimaryUid(PUID); ticket.setOwnerUid(UID);
+        ticket.setTicketStatus(ApprovalStatus.PRECHECK_PENDING);
+        when(approvalMapper.selectByIdForUpdate(999L)).thenReturn(ticket);
+        when(approvalMapper.queryById(999L)).thenReturn(ticket);
+        var group = new DmTicketDbStmtDO(); group.setId(3L); group.setTicketId(999L); group.setPairId(300L);
+        group.setDsId(10L); group.setDbName("prod_db");
+        group.setSqlContent("original"); group.setExecStatus("PENDING");
+        var stored = new com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2CheckVO.GroupResult();
+        stored.setPairId(300L); stored.setCheckStatus("FAIL"); stored.setChangeType("DML");
+        stored.setErrorMessage("rule denied");
+        group.setPrecheckResult(JsonUtils.toJson(stored));
+        when(stmtMapper.queryByTicketId(999L)).thenReturn(List.of(group));
+        var engine = mock(GovTicketV2ServiceImpl.class);
+        var admission = admission(tasks, engine);
+
+        ReflectionTestUtils.invokeMethod(admission, "process", 8L);
+
+        verify(engine, never()).check(anyString(), anyString(), any());
+        verify(engine).completeAcceptedSubmit(eq(PUID), eq(UID), any(), eq(999L),
+            argThat(groups -> groups.size() == 1 && "FAIL".equals(groups.get(0).getCheckStatus())), eq(true));
+        verify(tasks).finish(eq(8L), anyString(), eq("DONE"), isNull());
+        admission.stop();
+    }
+
+    @Test
+    public void asyncForceWithoutStoredVerdictsFallsBackToLocalStructureOnly() {
+        var tasks = mock(com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper.class);
+        var task = acceptedTask(); task.setKind("SUBMIT_FORCE");
+        when(tasks.lockById(8L)).thenReturn(task);
+        when(tasks.queryById(8L)).thenReturn(task);
+        when(tasks.latestForTicket(999L)).thenReturn(task);
+        when(tasks.claim(eq(8L), anyString())).thenAnswer(i -> {
+            task.setStatus("RUNNING"); task.setClaimToken(i.getArgument(1)); return 1;
+        });
+        var ticket = new DmApprovalDO(); ticket.setId(999L); ticket.setPrimaryUid(PUID); ticket.setOwnerUid(UID);
+        ticket.setTicketStatus(ApprovalStatus.PRECHECK_PENDING);
+        when(approvalMapper.selectByIdForUpdate(999L)).thenReturn(ticket);
+        when(approvalMapper.queryById(999L)).thenReturn(ticket);
+        // An aborted/crashed attempt left the group row without any persisted verdict.
+        var group = new DmTicketDbStmtDO(); group.setId(3L); group.setTicketId(999L); group.setPairId(300L);
+        group.setDsId(10L); group.setDbName("prod_db");
+        group.setSqlContent("original"); group.setExecStatus("PENDING");
+        when(stmtMapper.queryByTicketId(999L)).thenReturn(List.of(group));
+        var engine = mock(GovTicketV2ServiceImpl.class);
+        var forced = new com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2CheckVO();
+        var local = new com.clougence.clouddm.console.web.model.vo.govticket.GovTicketV2CheckVO.GroupResult();
+        local.setPairId(300L); local.setCheckStatus("PASS"); local.setChangeType("DML");
+        forced.setGroups(List.of(local));
+        when(engine.checkForced(eq(PUID), eq(UID), any())).thenReturn(forced);
+        var admission = admission(tasks, engine);
+
+        ReflectionTestUtils.invokeMethod(admission, "process", 8L);
+
+        // The whole point of force-skip: no remote precheck, ever.
+        verify(engine, never()).check(anyString(), anyString(), any());
+        verify(engine).checkForced(eq(PUID), eq(UID), any());
+        verify(engine).completeAcceptedSubmit(eq(PUID), eq(UID), any(), eq(999L),
+            argThat(groups -> groups.size() == 1 && "PASS".equals(groups.get(0).getCheckStatus())), eq(true));
+        verify(tasks).finish(eq(8L), anyString(), eq("DONE"), isNull());
+        admission.stop();
+    }
+
     private void exerciseWorker(boolean pass, boolean stale) {
         var tasks = mock(com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper.class);
         var task = acceptedTask();
@@ -785,18 +857,18 @@ public class GovTicketV2SubmitModeTest {
         var admission = admission(tasks, engine);
         ReflectionTestUtils.invokeMethod(admission, "process", 8L);
         if (stale) {
-            verify(engine, never()).completeAcceptedSubmit(anyString(), anyString(), any(), anyLong(), any());
+            verify(engine, never()).completeAcceptedSubmit(anyString(), anyString(), any(), anyLong(), any(), anyBoolean());
             verify(approvalMapper, never()).updateById(any(DmApprovalDO.class));
             verify(tasks, never()).finish(anyLong(), anyString(), anyString(), any());
         } else if (pass) {
-            verify(engine).completeAcceptedSubmit(eq(PUID), eq(UID), any(), eq(999L), eq(checks.getGroups()));
+            verify(engine).completeAcceptedSubmit(eq(PUID), eq(UID), any(), eq(999L), eq(checks.getGroups()), eq(false));
             verify(tasks).finish(eq(8L), anyString(), eq("DONE"), isNull());
         } else {
             assertEquals(ApprovalStatus.PRECHECK_FAILED, ticket.getTicketStatus());
             assertEquals("original", group.getSqlContent());
             assertEquals("PENDING", group.getExecStatus());
             assertEquals("rule denied", group.getExecDetail());
-            verify(engine, never()).completeAcceptedSubmit(anyString(), anyString(), any(), anyLong(), any());
+            verify(engine, never()).completeAcceptedSubmit(anyString(), anyString(), any(), anyLong(), any(), anyBoolean());
             verify(tasks).finish(eq(8L), anyString(), eq("FAILED"), anyString());
         }
         verifyNoInteractions(prodReleaseService, sqlUnitJobAdapter, approvalFlowService);

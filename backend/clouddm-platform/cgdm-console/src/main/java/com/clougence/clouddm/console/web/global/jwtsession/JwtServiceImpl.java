@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -35,6 +35,7 @@ import com.auth0.jwt.interfaces.DecodedJWT;
 import com.clougence.clouddm.console.web.component.config.ConsoleConfig;
 import com.clougence.clouddm.console.web.constants.LoginAuthType;
 import com.clougence.clouddm.console.web.service.auth.RdpUserService;
+import com.clougence.clouddm.console.web.util.RdpWebUtils;
 import com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO;
 import com.clougence.utils.StringUtils;
 
@@ -52,7 +53,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class JwtServiceImpl implements JwtService {
 
-    private final String  issuer = "CloudDM";
+    private final String  issuer = "DBMS";
     /** default use hmacsha256 */
     @Value("${jwt.secret}")
     private String        secret;
@@ -93,14 +94,10 @@ public class JwtServiceImpl implements JwtService {
     public void refreshCookiePeriodOfValidity(HttpServletRequest request, HttpServletResponse response) {
         Cookie cookie = WebUtils.getCookie(request, jwtTokenName);
         if (cookie != null) {
-            cookie.setMaxAge(config.getLoginExpireTimeSec());
-            cookie.setPath("/");
-
-            if (StringUtils.isNotBlank(config.getLoginCookieDomain())) {
-                cookie.setDomain(config.getLoginCookieDomain());
-            }
-
-            response.addCookie(cookie);
+            // Rebuild through newCookie so Domain/Path match the login cookie. Mutating the request
+            // cookie directly would emit a host-only Set-Cookie, which browsers store as a separate
+            // cookie that logout (domain-scoped delete) cannot remove.
+            response.addCookie(RdpWebUtils.newCookie(jwtTokenName, cookie.getValue(), false, config.getLoginExpireTimeSec()));
         }
     }
 
@@ -110,9 +107,8 @@ public class JwtServiceImpl implements JwtService {
         if (cookie != null) {
             DecodedJWT jwt = verifyJwtToken(cookie.getValue());
             LoginAuthType loginType = jwt == null ? null : LoginAuthType.valueOfCode(jwt.getClaim(LOGIN_TYPE).asString());
-            cookie.setValue(genJwtToken(user, loginType));
-            // same name(path and domain) cookie merge/overwrite
-            response.addCookie(cookie);
+            // Same Domain/Path as login, otherwise this write leaves an extra cookie behind.
+            response.addCookie(RdpWebUtils.newCookie(jwtTokenName, genJwtToken(user, loginType), false, config.getLoginExpireTimeSec()));
         }
     }
 

@@ -21,9 +21,12 @@ import com.clougence.clouddm.console.web.service.ownership.ProjectOwnershipServi
 import com.clougence.clouddm.platform.dal.access.*;
 import com.clougence.clouddm.platform.dal.mapper.govticket.DmGovSubmissionTaskMapper;
 import com.clougence.clouddm.platform.dal.model.approval.*;
+import com.clougence.clouddm.platform.dal.model.dbchange.DmDbChangeEventDO;
+import com.clougence.clouddm.platform.dal.model.dbchange.GovEventType;
 import com.clougence.clouddm.platform.dal.model.govticket.*;
 import com.clougence.clouddm.platform.dal.model.dbpair.DmDbPairDO;
 import com.clougence.clouddm.console.web.component.execute.unit.SqlExecutionStateService;
+import com.clougence.clouddm.console.web.component.governance.TicketSegment;
 import com.clougence.clouddm.platform.dal.access.NamingDao;
 import com.clougence.utils.JsonUtils;
 import com.clougence.utils.StringUtils;
@@ -49,6 +52,7 @@ public class GovSubmissionService {
     @Resource private com.clougence.clouddm.console.web.service.dmlbatch.DmlBatchRejectTrailService rejectionTrail;
     @Resource private SqlExecutionStateService states;
     @Resource private GovSqlExpandService sqlExpander;
+    @Resource private DbChangeEventDal events;
     @Resource private PlatformTransactionManager txManager;
     @org.springframework.context.annotation.Lazy
     @Resource private GovTicketV2ServiceImpl engine;
@@ -119,12 +123,29 @@ public class GovSubmissionService {
             ownership.requireMapping(pair, project);
             Long targetId = pair.getPreDsId();
             String dbName = pair.getPreDbName();
-            if ("PROD_DML".equals(fo.getTicketType())) { targetId = pair.getProdDsId(); dbName = pair.getProdDbName(); }
+            if ("PROD_DML".equals(fo.getTicketType())) {
+                // Every production change is authorized through the pair's PRE side, and a mapping
+                // without one leaves the applicant with nothing to prove access on. Such mappings
+                // have no legitimate production DML applicant, so the submission is rejected rather
+                // than silently skipping the check.
+                if (pair.getPreDsId() == null || StringUtils.isBlank(pair.getPreDbName())) {
+                    throw new ErrorMessageException(DmI18nUtils.getMessage(
+                        I18nDmMsgKeys.GOV_TICKET_V2_PROD_DML_REQUIRES_PRE_SIDE.name(),
+                        StringUtils.defaultString(pair.getProdDbName())));
+                }
+                targetId = pair.getProdDsId();
+                dbName = pair.getProdDbName();
+            }
             require(targetId != null && StringUtils.isNotBlank(dbName));
             long dsId = targetId;
             var ds = datasources.dsMapper().queryDsIdentityById(dsId);
             require(ds != null && puid.equals(ds.getUid()));
-            checkDsAccess(uid, dsId);
+            // Production datasources grant nobody direct access by design: production changes are
+            // applied by the approval pipeline, not by the applicant. Authorization is therefore
+            // proven on the pair's PRE side — an applicant may only file production DML for a pair
+            // whose pre-release database they can already reach.
+            Long accessDsId = "PROD_DML".equals(fo.getTicketType()) ? pair.getPreDsId() : dsId;
+            checkDsAccess(uid, accessDsId);
             // Applying for a change does not require the resource's approval/execution permission.
             // The controller checks the submission role; processing endpoints keep their own guards.
             if ("PROD_DML".equals(fo.getTicketType()) && "DIRECT".equals(mode)) {
@@ -165,7 +186,7 @@ public class GovSubmissionService {
     private GovTicketV2SubmitFO expandSessionDeclarations(GovTicketV2SubmitFO submitted) {
         GovTicketV2SubmitFO copy = JsonUtils.toObj(JsonUtils.toJson(submitted), GovTicketV2SubmitFO.class);
         for (var group : copy.getGroups()) {
-            if (group == null || group.getSqlContent() == null || group.getSqlContent().indexOf('@') < 0) continue;
+            if (group == null || !GovSqlExpandService.mayCarrySessionVariable(group.getSqlContent())) continue;
             var expanded = sqlExpander.expandGroup(copy.getTicketType(), group.getPairId(), group.getSqlContent());
             if (expanded.isChanged()) group.setSqlContent(expanded.getExpandedSql());
         }
@@ -188,6 +209,10 @@ public class GovSubmissionService {
             require(!input.isDeleted() && input.getGroupId() != null && seen.add(input.getGroupId()));
             var group = groups.stmtMapper().queryById(input.getGroupId());
             require(group != null && ticket.getId().equals(group.getTicketId()) && "FAILED".equals(group.getExecStatus()));
+            // A DML_BATCH that already committed rows (or left an unknown outcome) must fail HERE,
+            // synchronously, with its typed reason — the version-2 guard below would otherwise
+            // collapse every unsafe-batch revision into the anonymous state-invalid error.
+            requireBatchRevisionSafe(group);
             // Only an existing failed model-2 boundary may be revised. No full-library legacy edits.
             require(Integer.valueOf(2).equals(group.getExecutionModelVersion()));
             var plan = states.findRevisionPlanForGroup(group.getId());
@@ -198,8 +223,14 @@ public class GovSubmissionService {
             // non-blank here rejected exactly that request before it reached the revision.
             require(view.getResumeFromUnitId() != null && Objects.equals(view.getResumeFromUnitId(), input.getResumeFromUnitId())
                 && input.getReplacementSql() != null);
+            // An omitted replacementUnits is not the same as an explicit empty list: the latter means
+            // "drop the remaining statements", the former is almost always a caller bug that would
+            // silently clear the whole group. Reject it synchronously with the actionable reason.
+            if (input.getReplacementUnits() == null && StringUtils.isNotBlank(input.getReplacementSql())) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_REVISION_UNITS_REQUIRED.name()));
+            }
             // Declarations live in the immutable success prefix; a revision cannot introduce session state.
-            if (input.getReplacementSql().indexOf('@') >= 0
+            if (GovSqlExpandService.mayCarrySessionVariable(input.getReplacementSql())
                 && expandOrPersist(ticketTypeOf(ticket), group, input.getReplacementSql()).isChanged()) {
                 String residual = DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_SESSION_EXPANSION_RESIDUAL.name());
                 persistReject(group, residual);
@@ -218,11 +249,115 @@ public class GovSubmissionService {
         require(ticket != null && puid.equals(ticket.getPrimaryUid()) && (open || uid.equals(ticket.getOwnerUid()))
             && ticket.getTicketStatus() == ApprovalStatus.PRECHECK_FAILED);
         var previous = tasks.latestForTicket(ticketId);
-        require(previous != null && "FAILED".equals(previous.getStatus()));
+        require(previous != null && "FAILED".equals(previous.getStatus())
+            && !"SUBMIT_FORCE".equals(previous.getKind()));
         ticket.setTicketStatus(ApprovalStatus.PRECHECK_PENDING);
         ticket.setStatusMessage(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_SUBMISSION_ACCEPTED.name()));
         approvals.approvalMapper().updateById(ticket);
         enqueue(previous.getKind(), ticketId, puid, previous.getOperatorUid(), previous.getPayload(), UUID.randomUUID().toString());
+    }
+
+    /**
+     * Administrator retry of a stuck submission: same re-enqueue as the applicant entry, but the
+     * operator only needs to be the tenant primary account or a maintainer, and an alive task is
+     * still rejected. A FAILED attempt is retryable, and so is a SUPERSEDED one: that task lost
+     * ownership before it could finalize and can never make progress again, so re-enqueueing its
+     * payload is exactly the repair for a ticket left behind in PRECHECK_PENDING.
+     */
+    @Transactional(rollbackFor = Throwable.class)
+    public void adminRetrySubmission(String puid, String uid, long ticketId) {
+        var ticket = approvals.approvalMapper().selectByIdForUpdate(ticketId);
+        requireAdminTicket(puid, uid, ticket);
+        require(ticket.getTicketStatus() == ApprovalStatus.PRECHECK_FAILED
+            || ticket.getTicketStatus() == ApprovalStatus.PRECHECK_PENDING);
+        var previous = tasks.latestForTicket(ticketId);
+        require(previous != null && ("FAILED".equals(previous.getStatus()) || "SUPERSEDED".equals(previous.getStatus())));
+        String from = ticket.getTicketStatus().name();
+        ticket.setTicketStatus(ApprovalStatus.PRECHECK_PENDING);
+        ticket.setStatusMessage(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_SUBMISSION_ACCEPTED.name()));
+        approvals.approvalMapper().updateById(ticket);
+        enqueue(previous.getKind(), ticketId, puid, previous.getOperatorUid(), previous.getPayload(), UUID.randomUUID().toString());
+        appendAdminEvent(ticketId, uid, from, ApprovalStatus.PRECHECK_PENDING.name(), "RETRY_PRECHECK", null);
+    }
+
+    /**
+     * Administrator force-skip of a failing precheck: the failed SUBMIT attempt is re-run with the
+     * force marker, so the prepared FAIL verdicts are still persisted (reviewers see what was
+     * overridden) but no longer reject the ticket. Only the initial SUBMIT can be forced — a
+     * resubmission keeps the normal gate so a revision cannot bypass validation by accident.
+     */
+    @Transactional(rollbackFor = Throwable.class)
+    public void forceSkipPrecheck(String puid, String uid, long ticketId, String reason) {
+        var ticket = approvals.approvalMapper().selectByIdForUpdate(ticketId);
+        requireAdminTicket(puid, uid, ticket);
+        if (StringUtils.isBlank(reason)) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_ADMIN_REASON_REQUIRED.name()));
+        }
+        require(ticket.getTicketStatus() == ApprovalStatus.PRECHECK_FAILED);
+        var previous = tasks.latestForTicket(ticketId);
+        // SUPERSEDED is accepted for the same reason as in the retry entry: the attempt is terminal
+        // and can never finalize, so a forced re-run is the only way to move such a ticket.
+        require(previous != null && ("FAILED".equals(previous.getStatus()) || "SUPERSEDED".equals(previous.getStatus()))
+            && ("SUBMIT".equals(previous.getKind()) || "SUBMIT_FORCE".equals(previous.getKind())));
+        String from = ticket.getTicketStatus().name();
+        ticket.setTicketStatus(ApprovalStatus.PRECHECK_PENDING);
+        ticket.setStatusMessage(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_SUBMISSION_FORCED.name()));
+        approvals.approvalMapper().updateById(ticket);
+        enqueue("SUBMIT_FORCE", ticketId, puid, previous.getOperatorUid(), previous.getPayload(), UUID.randomUUID().toString());
+        appendAdminEvent(ticketId, uid, from, ApprovalStatus.PRECHECK_PENDING.name(), "FORCE_SKIP_PRECHECK", reason);
+    }
+
+    /**
+     * Administrator abort of an in-flight precheck (PRECHECK_PENDING). A running worker cannot be
+     * interrupted mid-EXPLAIN, but the task row is made terminal and the worker's finalization is
+     * fenced by the ticket status check, so its result can never land. The ticket lands on
+     * PRECHECK_FAILED, where the existing retry / force-skip / revision entries take over.
+     */
+    @Transactional(rollbackFor = Throwable.class)
+    public void abortPrecheck(String puid, String uid, long ticketId, String reason) {
+        var ticket = approvals.approvalMapper().selectByIdForUpdate(ticketId);
+        requireAdminTicket(puid, uid, ticket);
+        if (StringUtils.isBlank(reason)) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_ADMIN_REASON_REQUIRED.name()));
+        }
+        require(ticket.getTicketStatus() == ApprovalStatus.PRECHECK_PENDING);
+        var previous = tasks.latestForTicket(ticketId);
+        // A SUPERSEDED task already lost ownership and can never finalize, so aborting it is the
+        // way out of a ticket that was left in PRECHECK_PENDING by such a task.
+        require(previous != null && ("PENDING".equals(previous.getStatus()) || "RUNNING".equals(previous.getStatus())
+            || "SUPERSEDED".equals(previous.getStatus())));
+        ticket.setTicketStatus(ApprovalStatus.PRECHECK_FAILED);
+        ticket.setStatusMessage(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_SUBMISSION_ABORTED.name()));
+        approvals.approvalMapper().updateById(ticket);
+        tasks.cancel(previous.getId(), reason);
+        appendAdminEvent(ticketId, uid, ApprovalStatus.PRECHECK_PENDING.name(),
+            ApprovalStatus.PRECHECK_FAILED.name(), "ABORT_PRECHECK", reason);
+    }
+
+    private void requireAdminTicket(String puid, String uid, DmApprovalDO ticket) {
+        if (ticket == null || !puid.equals(ticket.getPrimaryUid()) || ticket.getApproBiz() != ApprovalBiz.DM_CHANGE) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_TICKET_V2_TICKET_NOT_FOUND.name(), ticket == null ? null : ticket.getId()));
+        }
+        var operator = auth.userMapper().queryByUid(uid);
+        if (!uid.equals(puid) && (operator == null || !operator.isMaintainer())) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_RELEASE_ADMIN_ONLY.name()));
+        }
+    }
+
+    private void appendAdminEvent(long ticketId, String uid, String from, String to, String action, String reason) {
+        DmDbChangeEventDO event = new DmDbChangeEventDO();
+        event.setTicketId(ticketId);
+        event.setEventType(GovEventType.TICKET_ADMIN_REPAIR.name());
+        event.setFromStatus(from);
+        event.setToStatus(to);
+        event.setOperatorUid(uid);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("action", action);
+        if (StringUtils.isNotBlank(reason)) {
+            data.put("reason", reason);
+        }
+        event.setEventData(JsonUtils.toJson(data));
+        events.eventMapper().insert(event);
     }
 
     /**
@@ -278,7 +413,7 @@ public class GovSubmissionService {
                 deletedPairs.add(group.getPairId());
             } else {
                 require(StringUtils.isNotBlank(input.getSqlContent()));
-                String amended = input.getSqlContent().indexOf('@') < 0 ? input.getSqlContent()
+                String amended = !GovSqlExpandService.mayCarrySessionVariable(input.getSqlContent()) ? input.getSqlContent()
                     : expandOrPersist(original.getTicketType(), group, input.getSqlContent()).getExpandedSql();
                 amendedSql.put(group.getId(), amended);
                 originalGroups.get(group.getId()).setSqlContent(amended);
@@ -353,7 +488,8 @@ public class GovSubmissionService {
                 return;
             }
             List<GovTicketV2CheckVO.GroupResult> results;
-            if ("SUBMIT".equals(task.getKind())) {
+            boolean force = "SUBMIT_FORCE".equals(task.getKind());
+            if (task.getKind().startsWith("SUBMIT")) {
                 var input = JsonUtils.toObj(task.getPayload(), GovTicketV2SubmitFO.class);
                 GovTicketV2CheckFO check = new GovTicketV2CheckFO();
                 check.setTicketType(input.getTicketType());
@@ -363,14 +499,29 @@ public class GovSubmissionService {
                     checkGroups.add(g);
                 }
                 check.setGroups(checkGroups);
-                results = engine.check(task.getPrimaryUid(), task.getOperatorUid(), check).getGroups();
+                if (force) {
+                    // A forced submission is a SKIP, not a re-run: the failed attempt's verdicts are
+                    // already persisted per group (saveFailure), and re-EXPLAINing a long script would
+                    // defeat the administrator's action and keep the ticket stuck in PRECHECK_PENDING.
+                    // Reuse them; when none were persisted (aborted attempt / crashed worker), fall back
+                    // to the LOCAL structural preparation — never to a remote precheck.
+                    results = storedPrecheckResults(task.getTicketId(), input);
+                    if (results == null) {
+                        log.info("[GovPrecheck] ticket {} has no stored verdicts to reuse, forcing with local-only structure",
+                            task.getTicketId());
+                        results = engine.checkForced(task.getPrimaryUid(), task.getOperatorUid(), check).getGroups();
+                    }
+                } else {
+                    results = engine.check(task.getPrimaryUid(), task.getOperatorUid(), check).getGroups();
+                }
             } else {
                 results = engine.prepareRevision(task.getPrimaryUid(), task.getOperatorUid(),
                     JsonUtils.toObj(task.getPayload(), GovTicketV2ResubmitFO.class));
             }
             require(results != null && !results.isEmpty());
-            boolean failed = results.stream().anyMatch(r -> !"PASS".equals(r.getCheckStatus()));
-            for (var result : results) {
+            final List<GovTicketV2CheckVO.GroupResult> preparedResults = results;
+            boolean failed = !force && preparedResults.stream().anyMatch(r -> !"PASS".equals(r.getCheckStatus()));
+            for (var result : preparedResults) {
                 if (GovTicketV2CheckVO.FAIL_CODE_DML_NO_KEY.equals(result.getFailCode())) {
                     rejectionTrail.trailNoKeyReject(task.getPrimaryUid(), task.getOperatorUid(),
                         "/background/governance/precheck", null,
@@ -383,11 +534,11 @@ public class GovSubmissionService {
                 DmApprovalDO ticket = approvals.approvalMapper().selectByIdForUpdate(task.getTicketId());
                 require(ticket != null && ticket.getTicketStatus() == ApprovalStatus.PRECHECK_PENDING);
                 if (failed) {
-                    saveFailure(task, results);
+                    saveFailure(task, preparedResults);
                     tasks.finish(id, token, "FAILED", DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_SUBMISSION_CHECK_FAILED.name()));
                     return;
                 }
-                if ("SUBMIT".equals(task.getKind())) {
+                if (task.getKind().startsWith("SUBMIT")) {
                     var input = JsonUtils.toObj(task.getPayload(), GovTicketV2SubmitFO.class);
                     for (var group : groups.stmtMapper().queryByTicketId(task.getTicketId())) {
                         var pair = pairs.pairMapper().selectById(group.getPairId());
@@ -399,12 +550,12 @@ public class GovSubmissionService {
                         }
                     }
                     engine.completeAcceptedSubmit(task.getPrimaryUid(), task.getOperatorUid(),
-                        JsonUtils.toObj(task.getPayload(), GovTicketV2SubmitFO.class), task.getTicketId(), results);
+                        JsonUtils.toObj(task.getPayload(), GovTicketV2SubmitFO.class), task.getTicketId(), preparedResults, force);
                 } else {
                     ticket.setTicketStatus(ApprovalStatus.REVISION);
                     approvals.approvalMapper().updateById(ticket);
                     engine.completeAcceptedRevision(task.getPrimaryUid(), task.getOperatorUid(),
-                        JsonUtils.toObj(task.getPayload(), GovTicketV2ResubmitFO.class), "RESUBMIT_OPEN".equals(task.getKind()), results);
+                        JsonUtils.toObj(task.getPayload(), GovTicketV2ResubmitFO.class), "RESUBMIT_OPEN".equals(task.getKind()), preparedResults);
                 }
                 tasks.finish(id, token, "DONE", null);
             });
@@ -430,6 +581,44 @@ public class GovSubmissionService {
                 tasks.finish(id, token, "FAILED", message);
             });
         }
+    }
+
+    /**
+     * Verdicts persisted by the failed attempt (dm_ticket_db_stmt.precheck_result, written by
+     * {@link #saveFailure}), in payload order. Returns null unless every payload group has a
+     * stored, parsable verdict for the same pair — the caller then re-runs the check.
+     */
+    private List<GovTicketV2CheckVO.GroupResult> storedPrecheckResults(long ticketId, GovTicketV2SubmitFO input) {
+        if (input == null || input.getGroups() == null || input.getGroups().isEmpty()) {
+            return null;
+        }
+        var rows = groups.stmtMapper().queryByTicketId(ticketId);
+        if (rows == null || rows.size() != input.getGroups().size()) {
+            return null;
+        }
+        List<GovTicketV2CheckVO.GroupResult> results = new ArrayList<>(rows.size());
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.get(i);
+            var group = input.getGroups().get(i);
+            if (group == null || !Objects.equals(row.getPairId(), group.getPairId())
+                || StringUtils.isBlank(row.getPrecheckResult())) {
+                return null;
+            }
+            GovTicketV2CheckVO.GroupResult result;
+            try {
+                result = JsonUtils.toObj(row.getPrecheckResult(), GovTicketV2CheckVO.GroupResult.class);
+            } catch (RuntimeException e) {
+                log.warn("[GovPrecheck] Stored verdict unreadable for ticket {} group {}, re-running precheck",
+                    ticketId, row.getId(), e);
+                return null;
+            }
+            if (result == null || !Objects.equals(result.getPairId(), row.getPairId())
+                || StringUtils.isBlank(result.getCheckStatus())) {
+                return null;
+            }
+            results.add(result);
+        }
+        return results;
     }
 
     private boolean owns(DmGovSubmissionTaskDO task, String token) {
@@ -511,6 +700,36 @@ public class GovSubmissionService {
     }
     private ErrorMessageException invalid() {
         return new ErrorMessageException(DmI18nUtils.getMessage(I18nDmMsgKeys.GOV_EXECUTION_STATE_INVALID.name()));
+    }
+
+    /**
+     * The failed batch's committed rows are the physical resume contract: a statement-wide
+     * revision restarts the frozen statement from cursor zero and would silently re-apply every
+     * committed batch, while an UNKNOWN outcome has no automatic verdict at all. Admission is the
+     * first refusal point so the caller receives the actionable code instead of the generic
+     * execution-state error; the revision engine re-checks the same runtime facts as defense.
+     */
+    private void requireBatchRevisionSafe(DmTicketDbStmtDO group) {
+        List<TicketSegment> runtime = TicketSegment.parseRuntime(group.getExecSegments());
+        if (runtime == null) {
+            return;
+        }
+        for (TicketSegment segment : runtime) {
+            if (segment == null || !TicketSegment.TYPE_DML_BATCH.equals(segment.getType())
+                || !TicketSegment.STATUS_FAILED.equals(segment.getStatus()) || segment.getSummary() == null) {
+                continue;
+            }
+            Map<String, Object> summary = segment.getSummary();
+            if (Boolean.TRUE.equals(summary.get("unresolvedIntent"))) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(
+                    I18nDmMsgKeys.GOV_TICKET_V2_DML_BATCH_RESOLUTION_REQUIRED.name()));
+            }
+            Object batchesDone = summary.get("batchesDone");
+            if (batchesDone instanceof Number && ((Number) batchesDone).longValue() > 0) {
+                throw new ErrorMessageException(DmI18nUtils.getMessage(
+                    I18nDmMsgKeys.GOV_TICKET_V2_DML_BATCH_REVISION_UNSAFE.name(), batchesDone));
+            }
+        }
     }
 
     /**

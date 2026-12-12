@@ -75,7 +75,9 @@ export default {
     ...mapState(['myCatLog', 'userInfo', 'sidebarMenu', 'defaultRedirectUrl']),
     activeKey() {
       const path = this.$route.path;
-      if (path.indexOf('/sql') > -1) {
+      // 只匹配 SQL 工作台本身；不要用 indexOf('/sql')，否则 /system/sqlExecution、
+      // /system/*sql_log 等管理页会被误判为工作台，导致对应子菜单没有选中着色。
+      if (path === '/sql' || path.indexOf('/sql/') === 0) {
         return 'sql';
       }
       if (path === '/cicd' || path === '/cicd/') {
@@ -147,6 +149,9 @@ export default {
       if (path.indexOf('/system/permission') > -1) {
         return this.$route.query.type === 'apply' ? '/system/permission/apply' : '/system/permission';
       }
+      if (path.indexOf('/system/opsDefaults') === 0) {
+        return '/system/opsDefaults';
+      }
       if (path.indexOf('/system/ghost') === 0) {
         return '/system/ghost';
       }
@@ -160,11 +165,15 @@ export default {
         return '/manager/permGroup';
       }
       if (path.indexOf('/manager/projectOwnership') === 0) return '/manager/projectOwnership';
+      if (path.indexOf('/manager/monitor') === 0) return '/manager/monitor';
       if (path.indexOf('/manager/dbPair') === 0) {
         return '/manager/dbPair';
       }
       if (path.indexOf('/manager/schemaPatrol') === 0) {
         return '/manager/schemaPatrol';
+      }
+      if (path.indexOf('/manager/pocSync') === 0) {
+        return '/manager/pocSync';
       }
       if (path.indexOf('/manager/account') === 0 || path.indexOf('/system/account') > -1) {
         return '/manager/account';

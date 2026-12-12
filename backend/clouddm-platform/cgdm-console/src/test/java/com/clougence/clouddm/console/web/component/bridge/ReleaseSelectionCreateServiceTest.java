@@ -31,7 +31,7 @@ public class ReleaseSelectionCreateServiceTest {
     private PlatformTransactionManager transactions;
     private TransactionStatus tx;
     private final Map<String, DmReleaseSelectionCreateDO> receipts = new HashMap<>();
-    private static final String TOKEN = "a".repeat(43);
+    private static final String TOKEN = "aB1234567890cDef";
 
     @Before
     public void setup() {
@@ -73,7 +73,7 @@ public class ReleaseSelectionCreateServiceTest {
     }
 
     @Test
-    public void resolvesExactSelectionWithoutOutboundOrMisusingPreviewToken() {
+    public void resolvesExactSelectionAndBindsTheSamePublicLinkWithoutOutbound() {
         var result = service.create("tenant", "bot", form());
         assertEquals("CREATED", result.creationResult());
         assertEquals(Long.valueOf(500), result.releaseId()); assertEquals(Long.valueOf(300), result.ticketId());
@@ -84,7 +84,7 @@ public class ReleaseSelectionCreateServiceTest {
         assertEquals(Boolean.TRUE, captured.getValue().getSkipOutbound());
         assertEquals(ReleaseExecutionMode.PER_TICKET_CONFIRM, captured.getValue().getExecutionMode());
         assertEquals("zhangsan", captured.getValue().getCreatorAccount());
-        assertNull(captured.getValue().getPublicLinkToken()); verify(transactions).commit(tx);
+        assertEquals(TOKEN, captured.getValue().getPublicLinkToken()); verify(transactions).commit(tx);
         assertFalse(receipts.values().iterator().next().getTokenHash().contains(TOKEN));
     }
 
@@ -149,7 +149,7 @@ public class ReleaseSelectionCreateServiceTest {
     @Test
     public void sameFlowCannotChangeTokenExecutionModeOrPayload() {
         service.create("tenant", "bot", form());
-        var token = form(); token.setSelectionToken("b".repeat(43));
+        var token = form(); token.setSelectionToken("bB1234567890cDef");
         assertThrows(ErrorMessageException.class, () -> service.create("tenant", "bot", token));
         var mode = form(); mode.setExecutionMode(ReleaseExecutionMode.AUTO);
         assertThrows(ErrorMessageException.class, () -> service.create("tenant", "bot", mode));

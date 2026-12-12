@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -34,6 +34,7 @@ import com.clougence.clouddm.console.web.component.approval.model.ExternalComman
 import com.clougence.clouddm.console.web.component.auth.DmResAuthService;
 import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
 import com.clougence.clouddm.console.web.global.i18n.I18nDmMsgKeys;
+import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseCancelFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseDetailFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeReleaseReturnFO;
 import com.clougence.clouddm.console.web.model.fo.openapi.DbChangeTicketCommandFO;
@@ -62,6 +63,7 @@ import com.clougence.clouddm.console.web.model.vo.ticket.RdpTicketBaseInfoVO;
 import com.clougence.clouddm.console.web.model.vo.ticket.RdpTicketProcessVO;
 import com.clougence.clouddm.console.web.model.vo.ticket.RdpTicketActivityVO;
 import com.clougence.clouddm.console.web.service.approval.ApprovalControlService;
+import com.clougence.clouddm.console.web.service.dbpair.DbPairService;
 import com.clougence.clouddm.console.web.service.governance.GovLedgerService;
 import com.clougence.clouddm.console.web.service.governance.GovOpenApiService;
 import com.clougence.clouddm.console.web.service.governance.ProdReleaseService;
@@ -132,6 +134,8 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
     @Resource
     private DbPairDal           dbPairDal;
     @Resource
+    private DbPairService       dbPairService;
+    @Resource
     private TicketDbStmtDal      ticketDbStmtDal;
     @Resource
     private ApprovalDal          approvalDal;
@@ -139,6 +143,8 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
     private ProdReleaseDal       prodReleaseDal;
     @Resource
     private ProdReleaseService   prodReleaseService;
+    @Resource
+    private com.clougence.clouddm.console.web.component.bridge.ReleasePublicLinkService releasePublicLinkService;
     // ding-bridge R5: console ledger projection = single source of truth for the two admission
     // branches; the open surface layers tenant isolation on top (ledgerListOpen) — the console
     // list itself is deliberately tenant-agnostic (D6) and must never gain filtering.
@@ -181,12 +187,15 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
             return Collections.emptyList();
         }
 
-        // 2. DS authorization filter — caller must have any auth on the DS (DataSourceApi.listDs precedent)
+        // 2. DS authorization filter — caller must have any auth on the DS (DataSourceApi.listDs precedent);
+        //    production datasources grant nobody direct access, so a production-side datasource is
+        //    reachable through the pair whose PRE side the caller can already see.
         List<Long> authedDsIds = dmResAuthService.listResByUserContainAnyAuth(uid, AuthKind.DataSource);
         if (authedDsIds.isEmpty()) {
             return Collections.emptyList();
         }
         Set<Long> authedDsSet = new HashSet<>(authedDsIds);
+        authedDsSet.addAll(dbPairService.prodDsIdsReachableThrough(authedDsSet));
 
         // 3. Query stmts for each authorized (dsId, dbName) combo and aggregate by ticketId
         Map<Long, List<DmTicketDbStmtDO>> byTicket = new LinkedHashMap<>();
@@ -784,8 +793,12 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
 
     @Override
     public OpenDbChangeTicketSubmitVO submitTicket(String puid, String uid, DbChangeTicketSubmitFO fo) {
-        // Resolve ownerAccount → uid (tenant-internal check; not-found semantics)
-        String ownerUid = resolveAccountUid(puid, fo.getOwnerAccount());
+        // Owner defaults to the AK's own account; an explicit ownerAccount means "submit on someone
+        // else's behalf" and passes the tenant-internal check (resolved user's puid == caller puid).
+        String ownerUid = uid;
+        if (StringUtils.isNotBlank(fo.getOwnerAccount())) {
+            ownerUid = resolveAccountUid(puid, fo.getOwnerAccount());
+        }
 
         // Build GovTicketV2SubmitFO from the open FO subset
         GovTicketV2SubmitFO submitFO = new GovTicketV2SubmitFO();
@@ -881,6 +894,22 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
 
     @Override
     public OpenDbChangeReleaseCreateVO createRelease(String puid, String uid, DbChangeReleaseCreateFO fo) {
+        // Bridge/autoOps entry (path 1): the DingTalk approval already exists before this
+        // endpoint is called. Never start a second flow; the release service marks its
+        // approval ticket outbound_status=STARTED in the same transaction.
+        return createReleaseInternal(puid, uid, fo, true);
+    }
+
+    @Override
+    public OpenDbChangeReleaseCreateVO createReleaseWithApproval(String puid, String uid, DbChangeReleaseCreateFO fo) {
+        // User/skill entry: the caller has NOT created the approval flow yet, so behave like
+        // the console 转发布单 button — External-channel releases validate the applicant and
+        // changeDesc, then fire the DingTalk bridge outbound flows/create hook.
+        return createReleaseInternal(puid, uid, fo, false);
+    }
+
+    private OpenDbChangeReleaseCreateVO createReleaseInternal(String puid, String uid, DbChangeReleaseCreateFO fo,
+                                                              boolean skipOutbound) {
         // Resolve creatorAccount (optional — defaults to service account uid)
         String creatorUid = uid;
         if (StringUtils.isNotBlank(fo.getCreatorAccount())) {
@@ -896,10 +925,7 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
         createFO.setPublicLinkToken(fo.getPublicLinkToken());
         createFO.setExecutionMode(fo.getExecutionMode());
 
-        // OpenAPI is the post-DingTalk path: the approval flow already exists before this
-        // endpoint is called. Never start a second flow; the release service marks its
-        // approval ticket outbound_status=STARTED in the same transaction.
-        long releaseId = prodReleaseService.createRelease(puid, creatorUid, createFO, true);
+        long releaseId = prodReleaseService.createRelease(puid, creatorUid, createFO, skipOutbound);
 
         // Build response VO — releaseId + releaseNo + approval ticketId
         DmProdReleaseDO release = prodReleaseDal.releaseMapper().queryById(releaseId);
@@ -909,7 +935,19 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
             vo.setReleaseNo(release.getReleaseNo());
             vo.setTicketId(release.getApprovalId()); // release's dm_approval id (Q9 command routing key)
         }
+        // The caller's DingTalk flow already exists on this path; return the public read-only
+        // link so it can be written into that flow. Best-effort: no base URL config -> null.
+        try {
+            vo.setReleaseLink(releasePublicLinkService.ensureLink(releaseId));
+        } catch (Exception e) {
+            log.warn("[ReleaseLink] ensure link failed for release {}", releaseId, e);
+        }
         return vo;
+    }
+
+    @Override
+    public void cancelReleaseWithApproval(String puid, String uid, DbChangeReleaseCancelFO fo) {
+        prodReleaseService.cancelReleaseWithApproval(puid, uid, fo.getReleaseId(), fo.getReason());
     }
 
     @Override
@@ -1059,6 +1097,14 @@ public class GovOpenApiServiceImpl implements GovOpenApiService {
             values.add(row.getTicketTitle());
         }
         return new com.clougence.clouddm.console.web.model.vo.openapi.OpenDbChangeLedgerOptionsVO(keys, values);
+    }
+
+    // ==================== Command: ownership correction ====================
+
+    @Override
+    public void correctOwnership(String puid, String uid, boolean administrator,
+                                 com.clougence.clouddm.console.web.model.fo.ownership.OwnershipCorrectFO fo) {
+        govLedgerService.correctOwnership(puid, uid, administrator, fo);
     }
 
     private List<OpenDbChangeLedgerTicketVO> ledgerRowsOpen(String puid, DbChangeLedgerListFO fo) {

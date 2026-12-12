@@ -123,7 +123,7 @@ public class SqlExecutionFlowIntegrationTest {
         SystemDal system = mock(SystemDal.class);
         when(system.fetchSystemConf(anyString(), eq(Boolean.class))).thenReturn(false);
         SqlRowEstimator estimator = mock(SqlRowEstimator.class);
-        when(estimator.estimate(any(), any(), any(), any(), anyLong())).thenReturn(SqlRowEstimator.EstimationResult.unknown());
+        when(estimator.estimateScripts(any(), any(), any(), any(), anyLong(), any(), anyInt(), anyLong(), any())).thenReturn(SqlRowEstimator.EstimationResult.unknown());
         put("sqlExecutionStates", states); put("sqlUnitJobAdapter", adapter);
         put("ticketDbStmtDal", groups); put("approvalDal", approvals); put("approvalStateService", approvalStates);
         put("dbPairDal", pairs); put("dsDal", sources); put("dmDsConfigService", config);
@@ -160,6 +160,7 @@ public class SqlExecutionFlowIntegrationTest {
         GovTicketV2ResubmitFO.GroupInput input = new GovTicketV2ResubmitFO.GroupInput();
         input.setGroupId(200L); input.setExpectedRevision(2); input.setResumeFromUnitId("failed-unit");
         input.setReplacementSql("ALTER TABLE b ADD COLUMN y int;");
+        input.setReplacementUnits(List.of("ALTER TABLE b ADD COLUMN y int;"));
         request.setGroups(List.of(input));
     }
 
@@ -172,6 +173,18 @@ public class SqlExecutionFlowIntegrationTest {
         verifyNoInteractions(analysis);
         verify(states).revise(eq(500L), eq(2), anyString(), any(), eq("fixed"), eq("owner"));
         verify(groups.stmtMapper()).updateSqlForRevision(eq(200L), eq(revised.getFullSql()), anyString());
+    }
+
+    @Test
+    public void executionFailureRevisionWithoutReplacementUnitsIsRejectedBeforeRevise() {
+        request.getGroups().get(0).setReplacementUnits(null);
+        try {
+            tickets.resubmit("tenant", "owner", request);
+            fail("A revision that omits replacementUnits must be rejected");
+        } catch (ErrorMessageException expected) {
+            verify(states, never()).revise(anyLong(), anyInt(), anyString(), any(), anyString(), anyString());
+            verify(states, never()).forkPreValidation(any(), any(), anyString(), anyString());
+        }
     }
 
     @Test
@@ -273,6 +286,7 @@ public class SqlExecutionFlowIntegrationTest {
         GovTicketV2ResubmitFO.GroupInput input = new GovTicketV2ResubmitFO.GroupInput();
         input.setGroupId(201L); input.setExpectedRevision(1); input.setResumeFromUnitId("second-failed");
         input.setReplacementSql("ALTER TABLE c ADD COLUMN x int;");
+        input.setReplacementUnits(List.of("ALTER TABLE c ADD COLUMN x int;"));
         request.setGroups(List.of(input));
         tickets.resubmit("tenant", "owner", request);
         verify(approvalStates).updateApprovalStatus(100L, ApprovalStatus.WAIT_APPROVAL, "Resubmitted after revision");
@@ -307,7 +321,9 @@ public class SqlExecutionFlowIntegrationTest {
         }).when(analysis).analysisSplitStream(any(), any(), any(), anyInt(), anyInt());
         GovTicketV2ResubmitFO.GroupInput input = new GovTicketV2ResubmitFO.GroupInput();
         input.setGroupId(201L); input.setExpectedRevision(1); input.setResumeFromUnitId("second-failed");
-        input.setReplacementSql("UPDATE c SET x=1 WHERE id=1;"); request.setGroups(List.of(input));
+        input.setReplacementSql("UPDATE c SET x=1 WHERE id=1;");
+        input.setReplacementUnits(List.of("UPDATE c SET x=1 WHERE id=1;"));
+        request.setGroups(List.of(input));
         tickets.resubmit("tenant", "owner", request);
         verify(approvalStates).updateApprovalStatus(100L, ApprovalStatus.WAIT_RELEASE, "Resubmitted after revision");
         verify(approvalStates, never()).updateProcessStatus(anyLong(), any(), any(), anyString());

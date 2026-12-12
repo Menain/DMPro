@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -311,6 +311,7 @@ public class DmDsWebServiceImpl implements DmDsWebService {
     @Override
     public ResWebData<Long> addDs(String uid, DsConfigSubmitFO fo) {
         Map<String, String> configMap = resolveConfigMap(uid, fo);
+        fillMissingVersion(fo, configMap, configMap);
         ResWebData<Long> result = this.inTransaction(() -> {
             return this.persistAddDs(uid, fo, configMap);
         });
@@ -364,6 +365,7 @@ public class DmDsWebServiceImpl implements DmDsWebService {
         }
 
         Map<String, String> configMap = resolveConfigMap(uid, fo);
+        fillMissingVersion(fo, mergeExistingConfig(fo.getDsId(), configMap), configMap);
         ResWebData<Long> result = this.inTransaction(() -> {
             return this.persistUpdateDs(fo, configMap);
         });
@@ -444,6 +446,30 @@ public class DmDsWebServiceImpl implements DmDsWebService {
                 return result;
             }
             result = stripped;
+        }
+    }
+
+    private void fillMissingVersion(DsConfigSubmitFO fo, Map<String, String> runtimeConfigMap, Map<String, String> targetConfigMap) {
+        if (StringUtils.isNotBlank(runtimeConfigMap.get(DataSourceConfig.Fields.version))) {
+            return;
+        }
+        if (StringUtils.isBlank(runtimeConfigMap.get(DataSourceConfig.Fields.host))
+            || StringUtils.isBlank(runtimeConfigMap.get(DataSourceConfig.Fields.securityType))) {
+            return;
+        }
+        try {
+            String version = this.dmDsService.testConnect(buildConnectDsFO(fo, fo.getDsType(), runtimeConfigMap));
+            if (StringUtils.isNotBlank(version)) {
+                targetConfigMap.put(DataSourceConfig.Fields.version, version);
+            } else {
+                log.warn("data source version not detected on save, dsType={}, host={}", fo.getDsType(),
+                    runtimeConfigMap.get(DataSourceConfig.Fields.host));
+            }
+        } catch (Exception e) {
+            // Version detection is best-effort; the data source still saves as before and the
+            // precheck/release gate retries the detection on first use.
+            log.warn("data source version detection failed on save, dsType={}, host={}: {}", fo.getDsType(),
+                runtimeConfigMap.get(DataSourceConfig.Fields.host), e.getMessage());
         }
     }
 

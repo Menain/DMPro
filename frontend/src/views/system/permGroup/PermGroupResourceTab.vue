@@ -59,15 +59,56 @@
       </div>
     </div>
 
+    <div class="resource-toolbar">
+      <span class="resource-toolbar__summary">
+        {{ $t('shou-quan-gai-lan', [summary.dsCount, summary.libCount, summary.permCount]) }}
+      </span>
+      <div class="resource-toolbar__filters">
+        <Input v-model="searchKeyword" class="resource-filter resource-filter--search" clearable :placeholder="$t('sou-suo-shu-ju-yuan-huo-ku')" />
+        <Select v-model="filterLabel" class="resource-filter" clearable :placeholder="$t('quan-xian-biao-qian')">
+          <Option v-for="label in allLabels" :key="label" :value="label">{{ label }}</Option>
+        </Select>
+        <Select v-model="filterEnv" class="resource-filter" clearable :placeholder="$t('huan-jing')">
+          <Option v-for="env in envOptions" :key="env" :value="env">{{ env }}</Option>
+        </Select>
+      </div>
+    </div>
+
     <div class="table-container">
-      <Table :columns="resourceColumns" :data="resourceList" size="small" :loading="resourceLoading" border stripe>
-        <template #authKind="{ row }">{{ row.authKind }}</template>
-        <template #resId="{ row }">{{ dsNameMap[row.resId] || row.resId }}</template>
-        <template #authLabels="{ row }">
-          <div v-if="row.authLabels && row.authLabels.length" class="auth-labels">
-            <Tag v-for="label in row.authLabels" :key="label" size="small">{{ label }}</Tag>
+      <Table
+        :columns="resourceColumns"
+        :data="displayRows"
+        size="small"
+        :loading="resourceLoading"
+        :span-method="handleSpan"
+        :row-class-name="groupRowClassName"
+        :no-data-text="$t('zan-wu-shou-quan-zi-yuan')"
+        border
+      >
+        <template #resources="{ row }">
+          <div v-if="row.__group" class="ds-group-header" @click="toggleGroup(row.resId)">
+            <span class="ds-group-header__arrow" :class="{ 'is-expanded': !collapsedGroups[row.resId] }"></span>
+            <Tag v-if="row.envName" size="small" :color="envTagColor(row.envName)">{{ row.envName }}</Tag>
+            <span class="ds-group-header__name">{{ row.dsName }}</span>
+            <span v-if="row.dsType" class="ds-group-header__type">{{ row.dsType }}</span>
+            <span class="ds-group-header__meta">
+              {{ $t('shu-ju-yuan-shou-quan-gai-yao', [row.libraries.length, row.rows.length]) }}
+            </span>
           </div>
-          <span v-else class="auth-labels__all">{{ $t('quan-bu-shu-ju-quan-xian') }}</span>
+          <div v-else class="lib-tags">
+            <Tag v-for="lib in row.libraries.slice(0, 8)" :key="lib" size="small">{{ lib }}</Tag>
+            <Tooltip v-if="row.libraries.length > 8" transfer :content="row.libraries.slice(8).join('、')" :max-width="420">
+              <Tag size="small">{{ '+' + (row.libraries.length - 8) }}</Tag>
+            </Tooltip>
+          </div>
+        </template>
+        <template #authLabels="{ row }">
+          <div class="auth-labels">
+            <Tag v-for="label in row.authLabels" :key="label" size="small">{{ label }}</Tag>
+            <span v-if="!row.authLabels || !row.authLabels.length" class="auth-labels__all">
+              {{ $t('quan-bu-shu-ju-quan-xian') }}
+            </span>
+          </div>
         </template>
         <template #timeRange="{ row }">
           <span v-if="!row.startTime && !row.endTime">{{ $t('yong-jiu') }}</span>
@@ -143,14 +184,118 @@ export default {
     },
     resourceColumns() {
       return [
-        { title: this.$t('shou-quan-lei-xing'), slot: 'authKind', width: 120 },
-        { title: this.$t('shu-ju-yuan-shi-li'), slot: 'resId', minWidth: 160 },
-        { title: this.$t('zi-yuan-lu-jing'), key: 'resPath', minWidth: 200, ellipsis: true, tooltip: true },
-        { title: this.$t('quan-xian-biao-qian'), slot: 'authLabels', minWidth: 180 },
-        { title: this.$t('shou-quan-shi-jian'), slot: 'timeRange', minWidth: 200 },
+        { title: this.$t('zi-yuan-fan-wei'), slot: 'resources', minWidth: 320 },
+        { title: this.$t('quan-xian-biao-qian'), slot: 'authLabels', minWidth: 200 },
+        { title: this.$t('shou-quan-shi-jian'), slot: 'timeRange', width: 190 },
         { title: this.$t('chuang-jian-shi-jian'), key: 'gmtCreate', width: 170 },
-        { title: this.$t('cao-zuo'), slot: 'action', width: 130, fixed: 'right' }
+        { title: this.$t('cao-zuo'), slot: 'action', width: 110 }
       ];
+    },
+    allLabels() {
+      const labels = new Set();
+      this.resourceList.forEach((row) => {
+        (row.authLabels || []).forEach((label) => labels.add(label));
+      });
+      return [...labels].sort();
+    },
+    envOptions() {
+      const envs = new Set();
+      this.resourceList.forEach((row) => {
+        const ds = this.dsMap[row.resId];
+        if (ds && ds.envName) {
+          envs.add(ds.envName);
+        }
+      });
+      return [...envs].sort();
+    },
+    // 原始授权是「一条路径一行」，这里按数据源分组，再按「权限标签 + 时间范围」合并库名。
+    resourceGroups() {
+      const groups = new Map();
+      this.resourceList.forEach((row) => {
+        const ds = this.dsMap[row.resId] || {};
+        if (!groups.has(row.resId)) {
+          groups.set(row.resId, {
+            resId: row.resId,
+            dsName: ds.name || `#${row.resId}`,
+            envName: ds.envName || '',
+            dsType: ds.type || '',
+            rows: new Map()
+          });
+        }
+        const group = groups.get(row.resId);
+        const labels = [...(row.authLabels || [])].sort();
+        const permKey = JSON.stringify([row.authKind, labels, row.startTime || '', row.endTime || '']);
+        if (!group.rows.has(permKey)) {
+          group.rows.set(permKey, {
+            key: `${row.resId}-${permKey}`,
+            authKind: row.authKind,
+            authLabels: labels,
+            startTime: row.startTime,
+            endTime: row.endTime,
+            gmtCreate: row.gmtCreate,
+            libraries: new Set(),
+            ids: []
+          });
+        }
+        const perm = group.rows.get(permKey);
+        perm.libraries.add(this.displayLibrary(row.resPath));
+        perm.ids.push(row.id);
+        if (row.gmtCreate && (!perm.gmtCreate || row.gmtCreate < perm.gmtCreate)) {
+          perm.gmtCreate = row.gmtCreate;
+        }
+      });
+      return [...groups.values()]
+        .map((group) => {
+          const rows = [...group.rows.values()]
+            .map((row) => ({ ...row, libraries: this.sortLibraries([...row.libraries]) }))
+            .sort((a, b) => b.libraries.length - a.libraries.length);
+          const libraries = this.sortLibraries([...new Set(rows.flatMap((row) => row.libraries))]);
+          return { ...group, rows, libraries };
+        })
+        .sort((a, b) => this.envRank(a.envName) - this.envRank(b.envName) || a.dsName.localeCompare(b.dsName));
+    },
+    visibleGroups() {
+      const keyword = this.searchKeyword.trim().toLowerCase();
+      return this.resourceGroups
+        .map((group) => {
+          const rows = this.filterLabel ? group.rows.filter((row) => row.authLabels.includes(this.filterLabel)) : group.rows;
+          const libraries = this.sortLibraries([...new Set(rows.flatMap((row) => row.libraries))]);
+          return { ...group, rows, libraries };
+        })
+        .filter((group) => {
+          if (this.filterEnv && group.envName !== this.filterEnv) {
+            return false;
+          }
+          if (!group.rows.length) {
+            return false;
+          }
+          if (!keyword) {
+            return true;
+          }
+          const dsHit = group.dsName.toLowerCase().includes(keyword) || group.envName.toLowerCase().includes(keyword);
+          return dsHit || group.libraries.some((lib) => lib.toLowerCase().includes(keyword));
+        });
+    },
+    summary() {
+      const libraries = new Set();
+      let permCount = 0;
+      this.visibleGroups.forEach((group) => {
+        group.rows.forEach((row) => {
+          permCount += 1;
+          row.libraries.forEach((lib) => libraries.add(`${group.resId}::${lib}`));
+        });
+      });
+      return { dsCount: this.visibleGroups.length, libCount: libraries.size, permCount };
+    },
+    displayRows() {
+      const rows = [];
+      this.visibleGroups.forEach((group) => {
+        rows.push({ ...group, __group: true });
+        if (!this.collapsedGroups[group.resId]) {
+          group.rows.forEach((row) => rows.push({ ...row, __group: false }));
+        }
+      });
+      return rows;
     },
     timeRanges() {
       return [
@@ -170,8 +315,11 @@ export default {
     return {
       resourceLoading: false,
       resourceList: [],
-      dsList: [],
-      dsNameMap: {},
+      dsMap: {},
+      searchKeyword: '',
+      filterLabel: '',
+      filterEnv: '',
+      collapsedGroups: {},
       treeLoading: false,
       originTree: [],
       expandedKeys: [],
@@ -197,6 +345,57 @@ export default {
     formatDate(date) {
       if (!date) return '-';
       return dayjs(date).format('YYYY-MM-DD HH:mm:ss');
+    },
+    // 资源路径形如 /库/ 或 /库/schema/表/，列表按「库」维度展示，只取第一段。
+    displayLibrary(resPath) {
+      if (!resPath || resPath === '/') {
+        return this.$t('quan-bu-ku');
+      }
+      const segments = resPath.split('/').filter(Boolean);
+      return segments[0] || this.$t('quan-bu-ku');
+    },
+    sortLibraries(libraries) {
+      const allLabel = this.$t('quan-bu-ku');
+      return libraries.sort((a, b) => {
+        if (a === allLabel) return -1;
+        if (b === allLabel) return 1;
+        return a.localeCompare(b);
+      });
+    },
+    envRank(envName) {
+      const ranks = [
+        ['生产', 0],
+        ['预发', 1],
+        ['测试', 2],
+        ['开发', 3]
+      ];
+      const hit = ranks.find(([key]) => envName.includes(key));
+      return hit ? hit[1] : 9;
+    },
+    envTagColor(envName) {
+      const colors = {
+        生产: 'red',
+        预发: 'orange',
+        测试: 'blue',
+        开发: 'green'
+      };
+      const key = Object.keys(colors).find((name) => envName.includes(name));
+      return key ? colors[key] : 'default';
+    },
+    toggleGroup(resId) {
+      this.collapsedGroups = { ...this.collapsedGroups, [resId]: !this.collapsedGroups[resId] };
+    },
+    handleSpan({ row, columnIndex }) {
+      if (row.__group) {
+        if (columnIndex === 0) {
+          return { rowspan: 1, colspan: this.resourceColumns.length };
+        }
+        return { rowspan: 0, colspan: 0 };
+      }
+      return { rowspan: 1, colspan: 1 };
+    },
+    groupRowClassName(row) {
+      return row.__group ? 'perm-group-ds-row' : '';
     },
     genUniqueId() {
       return `${Date.now()}-${Math.floor(Math.random() * 100000000)}`;
@@ -287,6 +486,14 @@ export default {
         return;
       }
       const idx = this.expandedKeys.indexOf(node.key);
+      // 折叠时必须同步移除：树组件每次 setData 都会按 expandedKeys 重新展开，
+      // 遗留的历史 key 会在下一次懒加载刷新时把已折叠的兄弟节点一起展开。
+      if (!node.expand) {
+        if (idx !== -1) {
+          this.expandedKeys.splice(idx, 1);
+        }
+        return;
+      }
       if (idx === -1) {
         this.expandedKeys.push(node.key);
       }
@@ -504,7 +711,7 @@ export default {
     },
     async handleRevoke(row) {
       const res = await this.$services.permGroupResourceRevoke({
-        data: { groupId: this.groupId, groupResourceIds: [row.id] },
+        data: { groupId: this.groupId, groupResourceIds: row.ids },
         msg: this.$t('cao-zuo-cheng-gong')
       });
       if (res.success) {
@@ -522,12 +729,15 @@ export default {
     async loadDsList() {
       const res = await this.$services.dmDataSourceListByCondition({ data: { useVisibility: true } });
       if (res.success && Array.isArray(res.data)) {
-        this.dsList = res.data;
         const map = {};
         res.data.forEach((ds) => {
-          map[ds.objId] = ds.objName;
+          map[ds.id] = {
+            name: ds.instanceDesc || ds.instanceId || `#${ds.id}`,
+            envName: ds.dsEnvName || '',
+            type: ds.dataSourceType || ''
+          };
         });
-        this.dsNameMap = map;
+        this.dsMap = map;
       }
     }
   },
@@ -611,6 +821,82 @@ export default {
 
 .table-container {
   overflow-x: auto;
+}
+
+.resource-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+
+  &__summary {
+    font-size: 13px;
+    color: #41454d;
+  }
+
+  &__filters {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+
+.resource-filter {
+  width: 150px;
+
+  &--search {
+    width: 220px;
+  }
+}
+
+.ds-group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+
+  &__arrow {
+    width: 0;
+    height: 0;
+    border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent;
+    border-left: 5px solid #41454d;
+    transition: transform 0.15s ease;
+
+    &.is-expanded {
+      transform: rotate(90deg);
+    }
+  }
+
+  &__name {
+    font-weight: 500;
+    color: #181d26;
+  }
+
+  &__type {
+    font-size: 12px;
+    color: #8a9099;
+  }
+
+  &__meta {
+    margin-left: auto;
+    font-size: 12px;
+    color: #41454d;
+  }
+}
+
+.lib-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+:deep(.perm-group-ds-row td) {
+  background: #f5f7fa;
 }
 
 .auth-labels {

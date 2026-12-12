@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -70,3 +70,12 @@ dependencies {
 }
 
 description = 'cgdm-console'
+
+// The dbms-ai-sql skill is hosted and distributed by the console itself (/api/skill).
+// Copy it into the runtime classpath so SkillApi can serve the exact files in the repository.
+tasks.named('processResources') {
+    from("${rootProject.projectDir.parentFile}/skills/dbms-ai-sql") {
+        into 'skills/dbms-ai-sql'
+        exclude '**/__pycache__/**', '**/*.pyc'
+    }
+}

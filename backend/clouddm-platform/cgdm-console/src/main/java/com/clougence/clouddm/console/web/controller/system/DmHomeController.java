@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -184,20 +184,30 @@ public class DmHomeController {
     public Object logout(HttpServletRequest request, HttpServletResponse response) throws IOException {
         String uid = (String) request.getAttribute(RdpUserService.UID);
         String puid = (String) request.getAttribute(RdpUserService.PUID);
-        response.addCookie(RdpWebUtils.newCookie(JwtService.jwtTokenName, StringUtils.EMPTY, true, 0));
+        RdpWebUtils.clearCookie(response, JwtService.jwtTokenName);
         auditService.logAndAddOperationAudit(//
                 puid, uid, request.getRequestURI(), request.getRemoteAddr(), uid, "", SecurityLevel.NORMAL, AuditType.LOGOUT, ResourceType.ACCOUNT);
 
         String redirectUrl;
         if (this.loginService.isLogoutUsingJump(uid)) {
             redirectUrl = this.loginService.logoutJumpUrl(puid, uid);
-        } else if (StringUtils.isNotBlank(this.config.getDeployContextPath())) {
-            redirectUrl = this.config.getDeployContextPath();
         } else {
-            redirectUrl = "/";
+            // #/login is the only public login entry; #/dologin is internal and not exposed.
+            redirectUrl = loginPageUrl();
         }
 
         return this.redirectOrDone(request, response, redirectUrl);
+    }
+
+    private String loginPageUrl() {
+        String context = this.config.getDeployContextPath();
+        if (StringUtils.isBlank(context)) {
+            return "/#/login";
+        }
+        if (!context.endsWith("/")) {
+            context += "/";
+        }
+        return context + "#/login";
     }
 
     private Object redirectOrDone(HttpServletRequest request, HttpServletResponse response, String redirectUrl) throws IOException {

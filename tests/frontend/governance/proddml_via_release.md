@@ -2,7 +2,7 @@
 
 ## Purpose
 
-验证 PROD_DML 工单提交时的「提交后处理方式」选择（直接创建审批流 DIRECT / 仅进入变更台账 VIA_RELEASE，两项均无默认选中）、台账待发布池展示与筛选、混合发布单创建与执行回写、退回/作废回池、returnStmt 修订重提回 WAIT_RELEASE、工单详情页 WAIT_RELEASE 容错。重点防止：VIA_RELEASE 工单存在单独审批入口（双执行窗口）、DIRECT 工单被发布单合并（资格互斥破坏）、台账不显示待发布行、发布单 DONE 后源工单悬挂中间态、退回后源工单不回池、详情页无 process 行时报错。
+验证 PROD_DML 工单提交时的「提交后处理方式」选择（直接创建审批流 DIRECT / 仅进入变更台账 VIA_RELEASE，两项均无默认选中）、台账待发布池展示与筛选、混合发布单创建与执行回写、退回/作废回池、returnStmt 修订重提回 WAIT_RELEASE、工单详情页 WAIT_RELEASE 容错。重点防止：VIA_RELEASE 工单存在单独审批入口（双执行窗口）、DIRECT 工单未自动创建单工单发布单、发布单 DONE 后源工单（DIRECT 与 VIA_RELEASE 两种模式）悬挂在 WAIT_RELEASE、退回后源工单不回池、详情页无 process 行时报错。
 
 ## Scope
 
@@ -25,7 +25,7 @@
 | 编号 | 数据说明 | 构造方式 | 唯一标识 | 清理方式 |
 |------|---------|---------|---------|---------|
 | D01 | VIA_RELEASE DML 工单 | 提交 PROD_DML 工单，approvalMode=VIA_RELEASE，SQL `UPDATE codex_via_<ts> SET v=1 WHERE id=1;`（需先建表），预检通过 | `codex_via_<ts>` | 发布单执行后或回池后 `DROP TABLE codex_via_<ts>` |
-| D02 | DIRECT DML 工单（回归 pin） | 提交 PROD_DML 工单，approvalMode=DIRECT，SQL `UPDATE codex_dir_<ts> SET v=1 WHERE id=1;` | `codex_dir_<ts>` | 审批执行后 `DROP TABLE codex_dir_<ts>` |
+| D02 | DIRECT DML 工单（回归 pin） | 提交 PROD_DML 工单，approvalMode=DIRECT，SQL `UPDATE codex_dir_<ts> SET v=1 WHERE id=1;`；提交后自动创建单工单发布单 | `codex_dir_<ts>` | 发布单执行后 `DROP TABLE codex_dir_<ts>` |
 | D03 | PRE_DDL 已执行工单 | 提交 PRE_DDL `CREATE TABLE codex_pre_<ts> (id INT PRIMARY KEY);` 至 FINISHED | `codex_pre_<ts>` | PROD 执行后 `DROP TABLE codex_pre_<ts>` |
 | D04 | 发布单标题 | `测试发布-<ts>` | `<ts>` | 无残留 |
 | D05 | 退回原因 | `测试退回-<ts>` | `<ts>` | 无残留 |
@@ -79,24 +79,24 @@
     7. 详情页标题为「输入内容-创建时刻」，后缀是 14 位 `yyyyMMddHHmmss`（= 首次点击提交的时刻）；`dbChangeV2/submit` 请求体不含 `rollBackSql` 字段（提交页已无回滚SQL输入框），回滚材料完全由服务端按既有规则生成。
 - 恢复/清理：无（工单待发布，后续场景消费或退回）。
 
-### PVR-MAIN-02 DIRECT 提交回归 pin
+### PVR-MAIN-02 DIRECT 提交自动创建单工单发布单
 
-- 风险/目的：P0，确认 DIRECT 路径与现状逐位一致：建审批流、状态 WAIT_APPROVAL、可被审批。
+- 风险/目的：P0，确认 DIRECT 提交后进入 WAIT_RELEASE，并由系统自动创建仅含该工单的单工单发布单；发布单执行成功后源工单回写 FINISHED。
 - 初始路由与状态：`/#/ticket_create`。
 - 测试数据：D02。
 - 准备方法：预先建表 `codex_dir_<ts>`。
 - Chrome 操作：
     1. 工单类型选「生产库 DML」、提交后处理方式选「直接创建审批流」，填入 D02 SQL、项目归属、工单标题与需求描述，预检通过后提交。
-    2. 确认跳转详情页，状态为 WAIT_APPROVAL（非 WAIT_RELEASE）。
-    3. 确认进度区有审批/确认/执行步骤（process 行存在）。
-    4. 确认「审批」按钮可见（canApproval=true）。
-    5. 切到台账页，确认 D02 不出现在台账（DIRECT 不入池）。
+    2. 确认跳转详情页，状态为 WAIT_RELEASE，显示「工单处于待发布态…」提示；工单自身无本地审批/确认/执行 process 行。
+    3. 在台账页确认 D02 不被其他发布单重复勾选（已被自动发布单占用）。
+    4. 打开自动创建的发布单详情页，完成审批并执行至 DONE。
+    5. 刷新 D02 工单详情页。
 - 预期结果：
-    1. DIRECT 提交后状态 WAIT_APPROVAL。
-    2. 进度区含审批/确认/执行步骤。
-    3. 审批按钮可见。
-    4. 台账无 D02 行。
-- 恢复/清理：审批拒绝或关闭 D02 工单释放。
+    1. DIRECT 提交后工单状态为 WAIT_RELEASE，且该目标环境要求 `SQL_TICKET_INFO type=External`，否则提交被拒。
+    2. 系统自动创建单工单发布单，台账中该工单不可再次被其他发布单合并。
+    3. 发布单执行成功后 D02 工单由 WAIT_RELEASE 写回 FINISHED，详情页不再显示「待发布」提示。
+    4. 写回事件为 `TICKET_VIA_RELEASE_DONE`（operator=SYSTEM）。
+- 恢复/清理：`DROP TABLE codex_dir_<ts>`。
 
 ### PVR-MAIN-03 PRE_DDL + VIA_RELEASE 被拒（入口校验）
 
@@ -204,7 +204,7 @@
 ### PVR-STATE-01 WAIT_RELEASE 状态徽章与事件标签
 
 - 风险/目的：P0，确认 WAIT_RELEASE 有提示文案，TICKET_VIA_RELEASE_DONE 事件有中英文标签。
-- 初始路由与状态：VIA_RELEASE 工单详情页（WAIT_RELEASE）；执行完成的发布单事件流。
+- 初始路由与状态：待发布中的 PROD_DML 工单详情页（DIRECT 或 VIA_RELEASE，WAIT_RELEASE）；执行完成的发布单事件流。
 - 测试数据：D01。
 - Chrome 操作：
     1. 在 WAIT_RELEASE 工单详情页查看提示文案。
@@ -216,18 +216,18 @@
     3. 中英文文案一致切换。
 - 恢复/清理：恢复语言设置。
 
-### PVR-CONSIST-01 DIRECT 工单不可被发布单合并
+### PVR-CONSIST-01 DIRECT 工单不可被第二张发布单合并
 
-- 风险/目的：P0，确认 DIRECT 路径 PROD_DML 工单不出现在台账候选池，无法被发布单合并（资格互斥）。
-- 初始路由与状态：D02（DIRECT，WAIT_APPROVAL）。
+- 风险/目的：P0，确认 DIRECT 路径 PROD_DML 工单已被自动创建的单工单发布单占用，同一工单不会被第二张发布单重复合并。
+- 初始路由与状态：D02（DIRECT，WAIT_RELEASE，自动发布单 APPROVING）。
 - 测试数据：D02。
 - Chrome 操作：
-    1. 切到台账，确认 D02 不出现（DIRECT 不入池）。
-    2. 尝试在发布单重提弹窗候选区查找 D02，确认不存在。
+    1. 切到台账，尝试勾选 D02 与其他发布单一起转产，确认 D02 不可勾选或提示已被占用。
+    2. 在任意发布单重提弹窗候选区查找 D02，确认不存在。
 - 预期结果：
-    1. 台账无 D02 行。
+    1. D02 已绑定自动发布单，无法被第二张发布单合并（`uk_source_stmt` 占用）。
     2. 重提候选区无 D02。
-- 恢复/清理：拒绝/关闭 D02 工单。
+- 恢复/清理：完成或取消 D02 的自动发布单。
 
 ### PVR-CONSIST-02 无 process 行时进度区容错
 

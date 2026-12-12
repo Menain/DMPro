@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -33,6 +33,7 @@ import com.clougence.clouddm.console.web.constants.MfaAccountType;
 import com.clougence.clouddm.console.web.global.i18n.DmI18nUtils;
 import com.clougence.clouddm.console.web.model.vo.MfaCodeVO;
 import com.clougence.clouddm.platform.dal.access.AuthDal;
+import com.clougence.clouddm.platform.dal.model.auth.AccountBindType;
 import com.clougence.clouddm.platform.dal.model.auth.DmAuthMFADO;
 import com.clougence.clouddm.platform.dal.model.auth.DmAuthUserDO;
 import com.clougence.clouddm.platform.dal.model.auth.MfaStatus;
@@ -61,6 +62,10 @@ public class LoginMFAServiceImpl implements LoginMFAService {
         DmAuthUserDO userDO = authDal.userMapper().queryByUid(uid);
         if (userDO == null) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(MFA_USER_NOT_EXIST.name()));
+        }
+
+        if (userDO.getBindType() == AccountBindType.OIDC) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(MFA_OIDC_NOT_SUPPORTED.name()));
         }
 
         DmAuthMFADO userMfaDO = authDal.mfaMapper().queryByUid(uid);
@@ -106,6 +111,10 @@ public class LoginMFAServiceImpl implements LoginMFAService {
         DmAuthMFADO userMfaDO = authDal.mfaMapper().queryByUid(uid);
         if (userMfaDO == null || userMfaDO.getMfaStatus() != MfaStatus.ACTIVE || StringUtils.isBlank(userMfaDO.getMfaKey())) {
             throw new ErrorMessageException(DmI18nUtils.getMessage(MFA_SETTING_INVALID.name()));
+        }
+
+        if (userDO.getBindType() == AccountBindType.OIDC) {
+            throw new ErrorMessageException(DmI18nUtils.getMessage(MFA_OIDC_NOT_SUPPORTED.name()));
         }
 
         String newMfaKey = genMfaKey();

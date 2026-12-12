@@ -44,6 +44,9 @@ export function buildSidebarMenu({ myCatLog, myAuth, isDesktop, accountType, isM
     primary.push(linkItem('session', '/#/session', 'hui-hua-guan-li', 'icon-v2-List'));
     primary.push(linkItem('lockAnalysis', '/#/lockAnalysis', 'suo-fen-xi', 'icon-v2-LockSQL'));
     primary.push(linkItem('space', '/#/space', 'kong-jian-zhan-yong', 'icon-v2-measurement'));
+    // 表结构巡检与 POC 发布单：结果对所有登录账号开放，手动操作按钮按管理员身份隐藏。
+    primary.push(linkItem('/manager/schemaPatrol', '/#/manager/schemaPatrol', 'xun-jian-bao-gao', 'icon-v2-SCHEMA'));
+    primary.push(linkItem('/manager/pocSync', '/#/manager/pocSync', 'poc-sync-title', 'icon-v2-Mapping'));
   }
 
   const groups = [];
@@ -60,13 +63,14 @@ export function buildSidebarMenu({ myCatLog, myAuth, isDesktop, accountType, isM
   if (myCatLog.includes('CAT_RDP_DB_CHANGE_GOVERN')) {
     managementChildren.push(linkItem('/manager/permGroup', '/#/manager/permGroup', 'quan-xian-zu', 'icon-v2-MyAuth'));
     managementChildren.push(linkItem('/manager/dbPair', '/#/manager/dbPair', 'ku-ying-she', 'icon-v2-DataBase2'));
-    managementChildren.push(linkItem('/manager/schemaPatrol', '/#/manager/schemaPatrol', 'xun-jian-bao-gao', 'icon-v2-DataBase2'));
   }
   if (myAuth.includes('RDP_PRI_USER_KV_CONF_W')) {
+    managementChildren.push(linkItem('/system/opsDefaults', '/#/system/opsDefaults', 'yun-wei-zhen-duan-mo-ren-xiang', 'icon-v2-preference'));
     managementChildren.push(linkItem('/system/ghost', '/#/system/ghost/settings', 'wu-suo-jie-gou-bian-geng', 'icon-v2-cloud-change'));
   }
   if (accountType === 'PRIMARY_ACCOUNT' || isMaintainer === true) {
     managementChildren.push(linkItem('/system/sqlExecution', '/#/system/sqlExecution', 'sql-exec-title', 'icon-v2-DataBase2'));
+    managementChildren.push(linkItem('/manager/monitor', '/#/manager/monitor', 'platform-monitor-title', 'icon-v2-List'));
     managementChildren.push(linkItem('/manager/projectOwnership', '/#/manager/projectOwnership', 'ownership-title', 'icon-v2-DataBase2'));
   }
   if (hasLogSection) {

@@ -34,6 +34,10 @@ CloudDM supports MySQL, Oracle, MariaDB, PostgreSQL, IBM DB2, SQL Server, OceanB
 
 SQL auditing checks SQL before execution or delivery. It can warn about or block risky statements through audit rules, security policies, and data masking.
 
+### Why does a MySQL statement with DUAL fail with "Table DUAL does not exist"?
+
+`DUAL` is MySQL's virtual single-row table and has no data-source metadata. Earlier versions treated it as a regular table during pre-execution column lineage analysis, so the statement was rejected before it reached the database. The current version treats an unqualified `DUAL` as a virtual table and skips the metadata lookup; upgrade and restart the Console to run `SELECT ... FROM DUAL` normally.
+
 ### What workflow types does CloudDM support?
 
 CloudDM supports SQL audit workflows, permission tickets, and change workflows.

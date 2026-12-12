@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,4 +29,6 @@ public class OpenDbChangeReleaseCreateVO {
     private Long   releaseId;
     private String releaseNo;
     private Long   ticketId;   // release's dm_approval id (approval ticket)
+    /** Anonymous static read-only page; null when the public base URL is not configured. */
+    private String releaseLink;
 }

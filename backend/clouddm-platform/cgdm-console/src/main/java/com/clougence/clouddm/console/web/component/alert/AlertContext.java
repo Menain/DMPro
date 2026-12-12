@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -80,4 +80,23 @@ public class AlertContext {
     private String  bridgeError;
     /** DING_BRIDGE_OUTBOUND_FAILED: true = auto-retry exhausted or non-retryable (final copy). */
     private boolean bridgeFinal;
+
+    // ---- POC sync scenes (additive — earlier builders never read these) ----
+
+    /** POC_RELEASE_FAILED: the failed release number. */
+    private String  pocReleaseNo;
+    /** POC_RELEASE_FAILED: project group display name (falls back to its id). */
+    private String  pocProjectGroup;
+    /** POC_RELEASE_FAILED: failure cause, truncated by the caller. */
+    private String  pocDetail;
+    /** POC_PATROL_DRIFT: patrol run id. */
+    private Long    pocRunId;
+    /** POC_PATROL_DRIFT: unexplained difference count. */
+    private Integer pocUnexplained;
+
+    /**
+     * IM user ids to mention (scene-specific; currently DingTalk user ids for the POC scenes).
+     * Empty/null → the copy is broadcast without mentions.
+     */
+    private java.util.List<String> atTarget;
 }

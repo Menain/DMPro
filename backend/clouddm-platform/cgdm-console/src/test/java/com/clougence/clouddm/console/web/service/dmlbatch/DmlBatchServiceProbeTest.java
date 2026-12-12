@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -49,6 +49,7 @@ import com.clougence.clouddm.api.sidecar.session.execute.ResultList;
 import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
 import com.clougence.clouddm.base.metadata.ds.DataSourceType;
 import com.clougence.clouddm.console.web.component.config.RootUserConfig;
+import com.clougence.clouddm.console.web.component.dsconfig.DmDsService;
 import com.clougence.clouddm.console.web.component.dsconfig.mode.DsLevels;
 import com.clougence.clouddm.console.web.component.execute.QueryService;
 import com.clougence.clouddm.console.web.component.governance.TicketSegment;
@@ -101,6 +102,7 @@ public class DmlBatchServiceProbeTest {
     private DmlBatchServiceImpl     service;
     private QueryService            queryService;
     private SystemDal               systemDal;
+    private DmDsService             dmDsService;
     private AsyncTaskServiceService asyncTaskServiceService;
     private ExecutionDal            executionDal;
     private DmExecAsyncTaskMapper   asyncTaskMapper;
@@ -175,6 +177,7 @@ public class DmlBatchServiceProbeTest {
 
         queryService = mock(QueryService.class);
         systemDal = mock(SystemDal.class);
+        dmDsService = mock(DmDsService.class);
         asyncTaskServiceService = mock(AsyncTaskServiceService.class);
         executionDal = mock(ExecutionDal.class);
         asyncTaskMapper = mock(DmExecAsyncTaskMapper.class);
@@ -185,6 +188,7 @@ public class DmlBatchServiceProbeTest {
         ReflectionTestUtils.setField(diagnosticExecutor, "auditService", mock(AuditService.class));
         ReflectionTestUtils.setField(service, "diagnosticExecutor", diagnosticExecutor);
         ReflectionTestUtils.setField(service, "systemDal", systemDal);
+        ReflectionTestUtils.setField(service, "dmDsService", dmDsService);
         ReflectionTestUtils.setField(service, "asyncTaskServiceService", asyncTaskServiceService);
         ReflectionTestUtils.setField(service, "executionDal", executionDal);
         ReflectionTestUtils.setField(service, "queryTimeoutSeconds", 3L);
@@ -596,6 +600,16 @@ public class DmlBatchServiceProbeTest {
     }
 
     @Test
+    public void isBatchRouteSupportedDs_backfillsBlankVersionFromLiveConnection() {
+        DmDsDO ds = ds(DataSourceType.MySQL, "");
+        when(dmDsService.testConnect(DS_ID)).thenReturn("8.0.32");
+
+        assertTrue(service.isBatchRouteSupportedDs(ds));
+        assertEquals("8.0.32", ds.getVersion());
+        verify(dmDsService).updateDsVersion(DS_ID, "8.0.32");
+    }
+
+    @Test
     public void parseMajorVersion_toleratesPrefixesAndSingleNumbers() {
         assertEquals(Integer.valueOf(15), DmlBatchServiceImpl.parseMajorVersion("PostgreSQL 15.4 on x86_64"));
         assertEquals(Integer.valueOf(8), DmlBatchServiceImpl.parseMajorVersion("8.0.32-0ubuntu"));
@@ -915,6 +929,25 @@ public class DmlBatchServiceProbeTest {
         row.setBizType(DmlBatchService.BIZ_TYPE);
         row.setConfigData(JsonUtils.toJson(cfg));
         return row;
+    }
+
+    // ==================================================================================
+    // shape-gate schema resolution (PG: dbName is the Catalog, the prefix is a SCHEMA)
+    // ==================================================================================
+
+    @Test
+    public void shapeSchema_mysqlUsesTheDatabase() {
+        assertEquals("db1", service.shapeSchema(ds(DataSourceType.MySQL, "8.0.36"), "db1", null));
+        // a MySQL mapping schema field is irrelevant — schema == database
+        assertEquals("db1", service.shapeSchema(ds(DataSourceType.MySQL, "8.0.36"), "db1", "ignored"));
+    }
+
+    @Test
+    public void shapeSchema_pgUsesTheMappingSchemaThenPublic() {
+        DmDsDO pg = ds(DataSourceType.PostgreSQL, "15.4");
+        assertEquals("app_schema", service.shapeSchema(pg, "app_db", "app_schema"));
+        assertEquals("public", service.shapeSchema(pg, "app_db", null));
+        assertEquals("public", service.shapeSchema(pg, "app_db", "  "));
     }
 
     // ==================================================================================

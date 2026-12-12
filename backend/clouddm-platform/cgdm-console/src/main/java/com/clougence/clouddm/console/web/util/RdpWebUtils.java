@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +29,7 @@ import com.clougence.utils.StringUtils;
 
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.SneakyThrows;
@@ -205,5 +206,26 @@ public class RdpWebUtils {
             cookie.setPath("/");
         }
         return cookie;
+    }
+
+    /**
+     * Clear the login cookie in every scope it may have been written in.
+     * <p>
+     * Login uses {@link #newCookie} (Domain from login-cookie-domain / deploy context path), while
+     * older builds re-added the token on refresh as a host-only cookie. Browsers keep host-only and
+     * domain cookies as separate entries (RFC 6265bis storage model), so deleting only one of them
+     * leaves the other credential alive and the user stays signed in.
+     */
+    public static void clearCookie(HttpServletResponse response, String name) {
+        Cookie configured = newCookie(name, StringUtils.EMPTY, true, 0);
+        response.addCookie(configured);
+
+        if (StringUtils.isNotBlank(configured.getDomain())) {
+            Cookie hostOnly = new Cookie(name, StringUtils.EMPTY);
+            hostOnly.setHttpOnly(true);
+            hostOnly.setMaxAge(0);
+            hostOnly.setPath("/");
+            response.addCookie(hostOnly);
+        }
     }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -42,9 +42,34 @@ public class GovTicketV2CheckVO {
         private Integer             executionModelVersion;
         private String              errorMessage;  // populated when checkStatus == FAIL
 
+        // The statement a FAIL can be attributed to, so the submitter knows WHICH SQL to fix
+        // instead of only WHY. Additive; null on PASS and on failures that belong to the group
+        // shape rather than one statement (parse error, empty SQL, execution-plan rejection).
+        // failStmtIndex is 1-based in the exec_order domain (the dmlNoKeyReject.stmtIndex key);
+        // failStmtSql is the same ≤500-char preview caliber as StmtPreview.sql.
+        private Integer             failStmtIndex;
+        private String              failStmtSql;
+
         // Row estimation (design D3) — additive, null on legacy rows.
         private Long    estimatedRows;    // sum of per-statement EXPLAIN estimates
         private Boolean rowsEstimated;    // false if any statement failed/unsupported
+
+        // 1-based statement indexes whose EXPLAIN validation was skipped because they depend on an
+        // object introduced by an earlier statement of this same ticket and therefore absent from
+        // the target database at precheck time: a table this ticket creates, or a column an
+        // earlier ALTER TABLE adds. Additive; null/empty on legacy results. The skipped statements
+        // are NOT validated — the detail UI must show this list so reviewers do not read "no
+        // error" as "validated".
+        private List<Integer> precheckSkippedStatements;
+
+        // 1-based statement indexes the precheck's row-estimation walk did NOT analyze/EXPLAIN
+        // because the submit scale caps were hit: the per-ticket statement cap
+        // (approvalDmlExplainMaxStatements) or the per-statement size cap
+        // (approvalDmlExplainMaxStatementMegaByte). Additive; null/empty = every DML statement was
+        // walked. Distinct from precheckSkippedStatements (new-object dependency): deferred
+        // statements were never validated at all — the UI must say so, and the DML batch route
+        // never probes them (they stay on the direct execution chain).
+        private List<Integer> precheckDeferredStatements;
 
         // C12 D-06 (task 10-25-risk-recovery-signal-integrity, design D3): the PROVABLE change
         // target table objects (dot-joined qualified names from the precheck behavior analysis) —

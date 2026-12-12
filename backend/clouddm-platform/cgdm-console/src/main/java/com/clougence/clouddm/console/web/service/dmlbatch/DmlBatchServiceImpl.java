@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 杭州开云集致科技有限公司
+ * Copyright 2026 杭州城北
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +29,7 @@ import com.clougence.clouddm.api.sidecar.session.execute.ResultList;
 import com.clougence.clouddm.base.metadata.ds.DataSourceConfig;
 import com.clougence.clouddm.base.metadata.ds.DataSourceType;
 import com.clougence.clouddm.console.web.component.config.RootUserConfig;
+import com.clougence.clouddm.console.web.component.dsconfig.DmDsService;
 import com.clougence.clouddm.console.web.component.execute.asyntask.AsyncTaskConfig;
 import com.clougence.clouddm.console.web.component.governance.TicketSegment;
 import com.clougence.clouddm.console.web.component.opsdiag.DiagOpts;
@@ -164,6 +165,8 @@ public class DmlBatchServiceImpl implements DmlBatchService {
     @Resource
     private SystemDal               systemDal;
     @Resource
+    private DmDsService             dmDsService;
+    @Resource
     private AsyncTaskServiceService asyncTaskServiceService;
     @Resource
     private ExecutionDal            executionDal;
@@ -177,21 +180,55 @@ public class DmlBatchServiceImpl implements DmlBatchService {
         if (dsDO == null || dsDO.getDataSourceType() == null) {
             return false;
         }
+        DataSourceType dsType = dsDO.getDataSourceType();
+        if (dsType != DataSourceType.MySQL && dsType != DataSourceType.PostgreSQL) {
+            return false; // every other dialect (including the MySQL-wire variants) keeps the direct chain
+        }
         Integer major = parseMajorVersion(dsDO.getVersion());
+        if (major == null && StringUtils.isBlank(dsDO.getVersion())) {
+            // Older data sources may carry no version (the add/edit flow historically did not persist
+            // it). Detect it once from the live connection and persist, instead of staying silently
+            // disabled forever. Failure keeps the conservative status quo.
+            major = backfillVersion(dsDO);
+        }
         if (major == null) {
             // blank/unparsable version → conservative status quo (不路由不拒绝): the rewrite SPI
             // does NOT gate versions (N1a check 移交④), so the console gate is the ONLY guard —
             // an unknown version never routes
+            log.warn("[DmlBatch] data source {} version '{}' is not parsable; DML batch routing stays disabled",
+                dsDO.getId(), dsDO.getVersion());
             return false;
         }
-        if (dsDO.getDataSourceType() == DataSourceType.MySQL) {
+        if (dsType == DataSourceType.MySQL) {
             return major >= 8; // validated target MySQL 8.0; later majors share the grammar family
         }
-        if (dsDO.getDataSourceType() == DataSourceType.PostgreSQL) {
-            return major >= 15; // validated target PG 15 (PG majors are single-numbered since 10 —
-                                // "15", "15.4" and "PostgreSQL 15.4 on x86_64" all yield 15)
+        return major >= 15; // validated target PG 15 (PG majors are single-numbered since 10 —
+                            // "15", "15.4" and "PostgreSQL 15.4 on x86_64" all yield 15)
+    }
+
+    private Integer backfillVersion(DmDsDO dsDO) {
+        if (this.dmDsService == null || dsDO.getId() == null || dsDO.getId() <= 0) {
+            return null;
         }
-        return false; // every other dialect (including the MySQL-wire variants) keeps the direct chain
+        try {
+            String version = this.dmDsService.testConnect(dsDO.getId());
+            if (StringUtils.isBlank(version)) {
+                return null;
+            }
+            try {
+                this.dmDsService.updateDsVersion(dsDO.getId(), version);
+            } catch (Exception e) {
+                // Route on the detected version even when persistence fails (e.g. a read-only
+                // preview transaction); the next evaluation simply probes again.
+                log.warn("[DmlBatch] persist data source version failed, dsId={}: {}", dsDO.getId(), e.getMessage());
+            }
+            dsDO.setVersion(version);
+            log.info("[DmlBatch] backfilled data source version, dsId={}, version={}", dsDO.getId(), version);
+            return parseMajorVersion(version);
+        } catch (Exception e) {
+            log.warn("[DmlBatch] detect data source version failed, dsId={}: {}", dsDO.getId(), e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -476,6 +513,19 @@ public class DmlBatchServiceImpl implements DmlBatchService {
         } catch (Exception e) {
             return 1_000_000L;
         }
+    }
+
+    /** PG's built-in default schema (search_path fallback) when the mapping declares none. */
+    static final String PG_DEFAULT_SCHEMA = "public";
+
+    @Override
+    public String shapeSchema(DmDsDO dsDO, String dbName, String mappingSchema) {
+        if (dsDO != null && dsDO.getDataSourceType() == DataSourceType.MySQL) {
+            return dbName; // MySQL schema == database — the group dbName IS the schema
+        }
+        // PG: the group dbName is the Catalog; a statement's [schema.] prefix is a SCHEMA level.
+        // The mapping owns that schema; unset means the server's ordinary default, not the db name.
+        return StringUtils.isNotBlank(mappingSchema) ? mappingSchema : PG_DEFAULT_SCHEMA;
     }
 
     private int fetchInt(String key, int defaultValue) {
