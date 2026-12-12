@@ -4708,7 +4708,7 @@
   "gov-v2-submit": "提交",
   "gov-v2-check-pass": "通过",
   "gov-v2-precheck-skipped-object": "第 {0} 条语句依赖本工单先创建的表或新增的列，已跳过 EXPLAIN 可执行性校验",
-  "gov-v2-precheck-deferred": "第 {0} 条语句超出单次预检的估算上限（语句数或单条体积），未做 EXPLAIN 可执行性与影响行数校验",
+  "gov-v2-precheck-deferred": "第 {0} 条语句超出单次预检的估算限制（语句数、单条体积或 EXPLAIN 总时长），未做 EXPLAIN 可执行性与影响行数校验",
   "gov-v2-precheck-fail-stmt": "第 {0} 条语句",
   "gov-v2-precheck-forced-notice": "管理员已强制跳过预检，预检失败项仍保留在工单中",
   "gov-v2-admin-precheck-title": "预检处理（管理员）",

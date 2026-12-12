@@ -4726,7 +4726,7 @@
   "gov-v2-submit": "Submit",
   "gov-v2-check-pass": "Pass",
   "gov-v2-precheck-skipped-object": "Statement(s) {0} depend on a table or column this ticket introduces earlier; EXPLAIN validation was skipped",
-  "gov-v2-precheck-deferred": "Statement(s) {0} exceed the per-check estimation limit (statement count or statement size); EXPLAIN executability and row estimation were skipped",
+  "gov-v2-precheck-deferred": "Statement(s) {0} exceed the per-check estimation limit (statement count, statement size or total EXPLAIN time); EXPLAIN executability and row estimation were skipped",
   "gov-v2-precheck-fail-stmt": "Statement {0}",
   "gov-v2-precheck-forced-notice": "An administrator force-skipped the failed precheck; the FAIL verdicts remain on the ticket",
   "gov-v2-admin-precheck-title": "Precheck actions (administrator)",

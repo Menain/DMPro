@@ -103,6 +103,8 @@ final = max(语句类型等级, 预检命中等级, 预估行数等级)
 
 因此多库工单的行数维度可能因为累加而高于任一单库；而发布单只继承来源工单已经定好的等级。
 
+**deferred 组不参与累加**（2026-12-12）：组内只要有语句因预检规模上限或 30 秒 EXPLAIN 总预算被记为 `deferred`，该组就不发布 `estimatedRows`（`rowsEstimated=false`），跨组累加时按“行数未知”跳过该组，不把部分和当作组总数。`deferred` 语句序号照常通过 `precheckDeferredStatements` 返回。
+
 ## 6. 等级的用途与边界
 
 - 写入 `dm_approval.ticket_info` 的 `ApprovalMO.riskLevel` / `impactScope` / `impactScopeText`，随工单详情页展示。
